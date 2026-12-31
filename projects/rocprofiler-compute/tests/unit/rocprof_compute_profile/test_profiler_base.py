@@ -1636,6 +1636,63 @@ def test_sdk_kernel_filter_variables(
 
 
 @pytest.mark.parametrize(
+    "native_tool_path, options_getter, expected_settings",
+    [
+        pytest.param(
+            "/n/native.so",
+            "get_profiler_options",
+            {
+                "ROCPROF_COUNTERS": "",
+                "ROCPROF_ITERATION_MULTIPLEXING": "",
+                "ROCPROF_PC_SAMPLING_METHOD": "",
+                "ROCPROF_PC_SAMPLING_INTERVAL": "",
+            },
+            id="counters",
+        ),
+        pytest.param(
+            "/n/native.so",
+            "get_pc_sampling_profiler_options",
+            {
+                "ROCPROF_COUNTERS": "",
+                "ROCPROF_ITERATION_MULTIPLEXING": "",
+                "ROCPROF_PC_SAMPLING_METHOD": "stochastic",
+                "ROCPROF_PC_SAMPLING_INTERVAL": "1000",
+            },
+            id="pc_sampling",
+        ),
+        pytest.param(None, "get_profiler_options", {}, id="sdk_tool"),
+    ],
+)
+def test_sdk_attach_sends_unused_settings_empty(
+    tmp_path, monkeypatch, native_tool_path, options_getter, expected_settings
+):
+    """Only the native tool gets empty values, and they replace no real value."""
+    monkeypatch.setattr(
+        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_attach_tool_library",
+        lambda _pid: "/opt/sdk/tool.so",
+    )
+    args = _make_sanitize_args(
+        ["/bin/true"],
+        rocprofiler_sdk_tool_path=make_attach_sdk_tool_path(tmp_path),
+        output_directory=str(tmp_path),
+        attach_pid=42,
+        pc_sampling_method="stochastic",
+        pc_sampling_interval=1000,
+    )
+    args.remaining = ""
+    profiler = rocprofiler_sdk_profiler(args, profiler_mode="rocprofiler-sdk", soc=None)
+
+    options = getattr(profiler, options_getter)(native_tool_path=native_tool_path)
+
+    assert {
+        name: value
+        for name, value in options.items()
+        if name == "ROCPROF_COUNTERS"
+        or name.startswith(("ROCPROF_ITERATION", "ROCPROF_PC_SAMPLING"))
+    } == expected_settings
+
+
+@pytest.mark.parametrize(
     "trace_ml_api, expected_inject",
     [
         (["torch", "triton"], "--frameworks torch triton --"),

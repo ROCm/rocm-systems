@@ -34,6 +34,7 @@ from utils.counters.counter_file import flat_counters_in_perfmon_file
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import MEMBW_ANALYSIS_PANEL_ID, canonical_config_arch
 from utils.utils_counter_defs import extract_counters_and_variables
+from vendored import yaml
 
 # =============================================================================
 # Fixtures
@@ -341,6 +342,51 @@ def test_expand_tcc_no_templates(perfmon_config):
 
     # No templates: input unchanged
     assert result == inp
+
+
+# =============================================================================
+# perfmon_coalesce
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "attach_pid, expected_names",
+    [
+        pytest.param(None, ["TCC_HIT[0]", "TCC_MISS[0]"], id="launch"),
+        pytest.param(
+            42,
+            ["TCC_HIT[0]", "TCC_HIT[1]", "TCC_MISS[0]", "TCC_MISS[1]"],
+            id="attach",
+        ),
+    ],
+)
+def test_perfmon_coalesce_tcc_channel_definitions(
+    perfmon_config, tmp_path, monkeypatch, attach_pid, expected_names
+):
+    """A launch defines the collected channel counters. An attach defines every
+    channel counter of the metric library once."""
+    perfmon_config["TCC"] = 1  # the two collected counters need two passes
+    soc = _make_soc(perfmon_config, l2_banks=2)
+    soc.get_args().output_directory = str(tmp_path)
+    soc.get_args().attach_pid = attach_pid
+    soc._profile_library().metrics = {
+        "toy.hit_rate": {"formula": "SUM(TCC_HIT[::_1]) / SUM(TCC_MISS[::_1])"}
+    }
+    monkeypatch.setattr(soc, "_default_metric_ids", lambda: [])
+    monkeypatch.setattr(
+        soc, "get_rocprof_supported_counters", lambda: {"TCC_HIT", "TCC_MISS"}
+    )
+
+    soc.perfmon_coalesce({"TCC_HIT[0]", "TCC_MISS[0]"})
+
+    names = [
+        counter["name"]
+        for path in (tmp_path / "perfmon").glob("counter_def_*.yaml")
+        for counter in yaml.safe_load(path.read_text(encoding="utf-8"))[
+            "rocprofiler-sdk"
+        ]["counters"]
+    ]
+    assert sorted(names) == expected_names
 
 
 # =============================================================================

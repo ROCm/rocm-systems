@@ -1419,7 +1419,7 @@ def test_attach_errors_when_the_library_has_no_attach_functions(tmp_path, monkey
     [TREE_API, SINGLE_PROCESS_API, LEGACY_API],
     ids=["tree", "single_process", "legacy"],
 )
-def test_refused_attach_asks_for_the_settings_of_the_first_attach(
+def test_refused_attach_names_the_settings_that_cannot_change(
     tmp_path, monkeypatch, api
 ):
     make_shared_root_target(tmp_path, monkeypatch)
@@ -1428,7 +1428,7 @@ def test_refused_attach_asks_for_the_settings_of_the_first_attach(
     )
     monkeypatch.setattr(utils_profile, "console_error", raise_system_exit)
 
-    message = f"{api[0]} returned 1.*kernel filters and PC sampling settings"
+    message = f"{api[0]} returned 1.*choice between counters and PC sampling"
     with pytest.raises(SystemExit, match=message):
         run_attach(monkeypatch, attach_library, tmp_path)
 

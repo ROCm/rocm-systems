@@ -19,13 +19,8 @@ bool has_rocprof_prefix(std::string_view name)
 
 std::shared_ptr<const EnvironCache> EnvironCache::instance()
 {
-    static const std::shared_ptr<const EnvironCache> cache = snapshot();
+    static const std::shared_ptr<const EnvironCache> cache{new EnvironCache{environ}};
     return cache;
-}
-
-std::shared_ptr<const EnvironCache> EnvironCache::snapshot()
-{
-    return std::make_shared<const EnvironCache>(environ);
 }
 
 EnvironCache::EnvironCache(char** envp)

@@ -13,7 +13,7 @@
 #include "sdk_callbacks.h"
 #include "sdk_wrapper.h"
 
-// ROCm 7.0 has no attach support and no such header.
+// ROCm 7.0 and older have no attach support, so this header may be missing.
 #if __has_include(<rocprofiler-sdk/experimental/registration.h>)
 #    include <rocprofiler-sdk/experimental/registration.h>
 #endif
@@ -27,7 +27,6 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
-#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -35,39 +34,35 @@
 
 using namespace rocprofiler_compute_tool;
 
+// rocprof-compute uses this tool in one of two ways:
+// - Launch: rocprof-compute starts the application, and the tool is loaded with it.
+// - Attach: the application is already running, and the SDK loads the tool into it.
+//
+// An attach can be followed by:
+// - Detach: the tool stops collecting and writes its data. The SDK does not unload
+//   it, so the tool stays in the application until the application exits.
+// - Re-attach: a later attach to the same application. The SDK does not load the
+//   tool again, so the tool reads its new settings from the environment.
+
 namespace
 {
-enum class session_state_t : uint8_t
+/// What the SDK accepts only once, in tool_init. A re-attach cannot change it.
+struct sdk_setup_t
 {
-    Launched,
-    Attached,
-    // Attach mode with nothing to write: before tool_attach accepts, after tool_detach.
-    Detached
+    bool           collect_counters{false};
+    bool           trace_markers{false};
+    PcSamplingMode pc_sampling_mode{PcSamplingMode::Disabled};
+    uint64_t       pc_sampling_interval{0};
 };
 
-/// What a re-attach cannot change, because the counter profiles, the targeted
-/// kernels and PC sampling are set up from the first session.
-struct fixed_settings_t
+bool operator!=(const sdk_setup_t& lhs, const sdk_setup_t& rhs)
 {
-    std::set<std::set<std::string>> counter_groups;
-    std::string                     kernel_filter_include_regex;
-    std::string                     kernel_filter_range;
-    std::string                     pc_sampling_method;
-    std::string                     pc_sampling_interval;
-
-    bool operator!=(const fixed_settings_t& other) const
-    {
-        return std::tie(counter_groups,
-                        kernel_filter_include_regex,
-                        kernel_filter_range,
-                        pc_sampling_method,
-                        pc_sampling_interval) != std::tie(other.counter_groups,
-                                                          other.kernel_filter_include_regex,
-                                                          other.kernel_filter_range,
-                                                          other.pc_sampling_method,
-                                                          other.pc_sampling_interval);
-    }
-};
+    // A new field does not compile here until it is compared too.
+    const auto& [lhs_counters, lhs_markers, lhs_mode, lhs_interval] = lhs;
+    const auto& [rhs_counters, rhs_markers, rhs_mode, rhs_interval] = rhs;
+    return std::tie(lhs_counters, lhs_markers, lhs_mode, lhs_interval) !=
+           std::tie(rhs_counters, rhs_markers, rhs_mode, rhs_interval);
+}
 }  // namespace
 
 // Heap-allocated and never destroyed on purpose: rocprofiler-sdk calls our
@@ -86,10 +81,9 @@ static std::unique_ptr<tool_data_t>& g_tool_data       = *new std::unique_ptr<to
 static OutputRegistry&               g_output_registry = *new OutputRegistry{};
 static std::atomic<bool>             g_tool_shutting_down{false};
 static std::atomic<bool>             g_hsa_intercept_done{false};
-static fixed_settings_t&             g_first_session_settings = *new fixed_settings_t{};
-// Guards the session state, so tool_fini cannot free the records during a detach.
-static std::mutex      g_session_mutex;
-static session_state_t g_session_state{session_state_t::Launched};
+static sdk_setup_t                   g_sdk_setup;
+// The app can exit during a detach, so tool_detach and tool_fini can run at the same time.
+static std::mutex g_output_mutex;
 
 void test_knobs::set_input_parameters(const std::shared_ptr<InputParameters>& input_parameters)
 {
@@ -114,8 +108,7 @@ void test_knobs::reset_cfg()
     g_output_registry.reset();
     g_tool_shutting_down.store(false, std::memory_order_release);
     g_hsa_intercept_done.store(false, std::memory_order_release);
-    g_first_session_settings = {};
-    g_session_state          = session_state_t::Launched;
+    g_sdk_setup = {};
 }
 
 static std::string generate_output_filename(std::string_view output_path, std::string_view suffix)
@@ -131,7 +124,7 @@ static std::string generate_output_directory(std::string_view output_path, std::
         .string();
 }
 
-/// Names the output files of the session that starts now.
+/// Sets the paths of the output files, from the current output folder.
 static void set_output_paths(tool_data_t& tool_data)
 {
     const auto output_path = g_input_parameters->get_output_path();
@@ -146,22 +139,23 @@ static void set_output_paths(tool_data_t& tool_data)
                                             generate_output_directory(output_path, "src"));
 }
 
-static fixed_settings_t read_fixed_settings(InputParameters& input_parameters)
+static sdk_setup_t read_sdk_setup(InputParameters& input_parameters)
 {
-    return {parse_counter_groups(std::string{input_parameters.get_requested_counters()}),
-            std::string{input_parameters.get_kernel_filter_include_regex()},
-            std::string{input_parameters.get_kernel_filter_range()},
-            std::string{input_parameters.get_pc_sampling_method()},
-            std::string{input_parameters.get_pc_sampling_interval()}};
+    return {!input_parameters.get_requested_counters().empty(),
+            input_parameters.get_ml_api_trace() == "1",
+            parse_pc_sampling_mode(std::string{input_parameters.get_pc_sampling_method()}),
+            parse_pc_sampling_interval(input_parameters.get_pc_sampling_interval())};
 }
+
+static void read_settings(tool_data_t* tool_data);
 
 static bool is_attach()
 {
     return !g_input_parameters->get_attach_pid().empty();
 }
 
-/// Runs a part of the setup and returns whether it succeeded. A failure stops a
-/// launch, but it must not stop the application that an attach profiles.
+/// Runs a part of the setup and returns whether it succeeded. If the setup fails, a
+/// launch stops. An attach only prints the error, so the application keeps running.
 template<typename Setup>
 static bool run_setup(const Setup& setup)
 {
@@ -329,22 +323,18 @@ void on_hsa_runtime_loaded(rocprofiler_intercept_table_t /*type*/,
         return;
 
     record_gpu_agents(static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get());
-    // In an attach, tool_attach tries a failed start again and returns the error.
-    run_setup([] { g_sdk_wrapper->start_context(get_post_hsa_ctx()); });
+    // In an attach, tool_attach starts to collect, after it has read the settings.
+    if (!is_attach())
+        g_sdk_wrapper->start_context(get_post_hsa_ctx());
 }
 
-static void set_up_services(void* user_data)
+static void set_up_services(const sdk_setup_t& setup, void* user_data)
 {
-    if (is_attach())
-    {
-        std::lock_guard<std::mutex> lock(g_session_mutex);
-        g_session_state = session_state_t::Detached;
-    }
-
     g_sdk_wrapper->create_context(&get_post_hsa_ctx());
     g_sdk_wrapper->create_context(&get_pre_hsa_ctx());
 
-    // An attach reports the loaded kernels before on_hsa_runtime_loaded runs.
+    // In an attach, the SDK reports the loaded kernels before it calls
+    // on_hsa_runtime_loaded. This context must already be running by then.
     g_sdk_wrapper->configure_callback_tracing_service(get_pre_hsa_ctx(),
                                                       ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT,
                                                       nullptr,
@@ -364,7 +354,7 @@ static void set_up_services(void* user_data)
     // Declare counters before HSA loads so the SDK picks the legacy intercept path;
     // queue interposition (the default) cannot collect counters.
     auto* tool_data_ptr = static_cast<std::unique_ptr<tool_data_t>*>(user_data);
-    if (!tool_data_ptr->get()->requested_counters.empty())
+    if (setup.collect_counters)
     {
         g_sdk_wrapper->configure_callback_dispatch_counting_service(get_post_hsa_ctx(),
                                                                     dispatch_callback,
@@ -373,7 +363,7 @@ static void set_up_services(void* user_data)
                                                                     user_data);
     }
 
-    if (tool_data_ptr->get()->trace_markers)
+    if (setup.trace_markers)
     {
         // Ranges and marks; roctxGetThreadId opens no range.
         constexpr std::array<rocprofiler_tracing_operation_t, 3> marker_operations{
@@ -413,8 +403,8 @@ static void set_up_services(void* user_data)
         {
             std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts PC sampling. See the "
                          "warnings above.\n";
-            // A launch stops before a run without samples. In an attach, tool_attach
-            // returns the error instead.
+            // Without samples, a launch stops here. In an attach, tool_attach returns
+            // the error.
             if (!is_attach())
                 std::exit(EXIT_FAILURE);
             tool_data_ptr->get()->setup_failed = true;
@@ -428,7 +418,8 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
 {
     assert(user_data);
     std::clog << "[rocprofiler-compute] In tool init\n";
-    if (!run_setup([user_data] { set_up_services(user_data); }))
+    // The SDK ignores the return value of tool_init, so tool_attach returns the error.
+    if (!run_setup([user_data] { set_up_services(g_sdk_setup, user_data); }))
         static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get()->setup_failed = true;
     return 0;
 }
@@ -436,6 +427,24 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
 void generate_output(tool_data_t* tool_data)
 {
     g_output_registry.generate_all(*tool_data);
+}
+
+/// Deletes the data and the output file names of one attach. Keeps the kernel names,
+/// because the SDK reports each kernel only once.
+void clear_attach_data(tool_data_t& tool_data)
+{
+    std::lock_guard<std::mutex> lock(tool_data.mut);
+    tool_data.counter_records.clear();
+    tool_data.dispatch_records.clear();
+    tool_data.marker_records.clear();
+
+    // The writers skip a file without a name, so tool_fini writes nothing more.
+    tool_data.output_filename.clear();
+    tool_data.dispatch_filename.clear();
+    tool_data.kernel_symbols_filename.clear();
+    tool_data.agents_filename.clear();
+    tool_data.markers_filename.clear();
+    tool_data.pc_sampling->set_output_paths({}, {}, {});
 }
 
 void tool_fini(void* user_data)
@@ -446,41 +455,68 @@ void tool_fini(void* user_data)
     rocprofiler_stop_context(get_post_hsa_ctx());
     rocprofiler_stop_context(get_pre_hsa_ctx());
 
-    std::lock_guard<std::mutex> lock(g_session_mutex);
+    std::lock_guard<std::mutex> lock(g_output_mutex);
     auto* tool_data_ptr = static_cast<std::unique_ptr<tool_data_t>*>(user_data);
-    if (g_session_state != session_state_t::Detached)
-        generate_output(tool_data_ptr->get());
+    generate_output(tool_data_ptr->get());
 
     tool_data_ptr->reset();
 }
 
-/// Starts an attach session. A non-zero return makes the SDK fail the attach.
+/// Applies the settings of an attach and starts its contexts. Returns whether it
+/// succeeded.
+static bool start_attach(tool_data_t&                    tool_data,
+                         const rocprofiler_context_id_t* context_ids,
+                         uint64_t                        context_ids_length)
+{
+    if (tool_data.setup_failed)
+        return false;
+
+    g_input_parameters->reload();
+    if (read_sdk_setup(*g_input_parameters) != g_sdk_setup)
+    {
+        std::cerr << "[rocprofiler-compute] ERROR: A re-attach cannot change the PC sampling "
+                     "settings, or switch between counters and PC sampling. Restart the "
+                     "application to change them.\n";
+        return false;
+    }
+
+    set_output_paths(tool_data);
+    {
+        // The application can load a kernel at the same time.
+        std::lock_guard<std::mutex> lock(tool_data.mut);
+        read_settings(&tool_data);
+        tool_data.target_kernel_ids.clear();
+        for (const auto& [kernel_id, symbol] : tool_data.kernel_symbols)
+            add_target_kernel(tool_data, kernel_id);
+    }
+    // The counters can be new, and --kernel-iteration-range counts from 1 in each attach.
+    g_sdk_callbacks->reset();
+
+    return run_setup(
+        [&]
+        {
+            for (uint64_t i = 0; i < context_ids_length; ++i)
+            {
+                if (!g_sdk_wrapper->is_context_active(context_ids[i]))
+                    g_sdk_wrapper->start_context(context_ids[i]);
+            }
+        });
+}
+
+/// Starts to collect data for an attach. If this does not return 0, the SDK fails
+/// the attach.
 int tool_attach(rocprofiler_context_id_t* context_ids, uint64_t context_ids_length, void* user_data)
 {
     try
     {
         assert(user_data);
-        std::lock_guard<std::mutex> lock(g_session_mutex);
+        std::lock_guard<std::mutex> lock(g_output_mutex);
         auto* tool_data = static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get();
-        if (!tool_data || tool_data->setup_failed)
+        if (!tool_data)
             return -1;
-
-        g_input_parameters->reload();
-        if (read_fixed_settings(*g_input_parameters) != g_first_session_settings)
-        {
-            std::cerr << "[rocprofiler-compute] ERROR: Cannot re-attach with other counters, "
-                         "kernel filters or PC sampling settings than the first attach.\n";
-            return -1;
-        }
-
-        set_output_paths(*tool_data);
-        for (uint64_t i = 0; i < context_ids_length; ++i)
-        {
-            if (!g_sdk_wrapper->is_context_active(context_ids[i]))
-                g_sdk_wrapper->start_context(context_ids[i]);
-        }
-        g_session_state = session_state_t::Attached;
-        return 0;
+        if (start_attach(*tool_data, context_ids, context_ids_length))
+            return 0;
+        clear_attach_data(*tool_data);
     }
     catch (const std::exception& error)
     {
@@ -493,27 +529,20 @@ int tool_attach(rocprofiler_context_id_t* context_ids, uint64_t context_ids_leng
     return -1;
 }
 
-/// Ends an attach session. The SDK has already stopped the contexts and waited
-/// for their callbacks.
+/// Writes the data of an attach. The SDK has already stopped the collection, so no
+/// new data arrives.
 void tool_detach(void* user_data)
 {
     try
     {
         assert(user_data);
-        std::lock_guard<std::mutex> lock(g_session_mutex);
+        std::lock_guard<std::mutex> lock(g_output_mutex);
         auto* tool_data = static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get();
-        if (!tool_data || g_session_state != session_state_t::Attached)
+        if (!tool_data)
             return;
 
         generate_output(tool_data);
-        {
-            std::lock_guard<std::mutex> records_lock(tool_data->mut);
-            tool_data->counter_records.clear();
-            tool_data->dispatch_records.clear();
-            tool_data->marker_records.clear();
-        }
-        g_sdk_callbacks->reset_session();
-        g_session_state = session_state_t::Detached;
+        clear_attach_data(*tool_data);
     }
     catch (...)
     {
@@ -527,19 +556,23 @@ std::unique_ptr<tool_data_t> create_tool_data(rocprofiler_client_id_t* /*id*/)
 {
     auto tool_data = std::make_unique<tool_data_t>();
 
-    tool_data->trace_markers = g_input_parameters->get_ml_api_trace() == "1";
-
     const auto pc_sampling_method = g_input_parameters->get_pc_sampling_method();
     if (!pc_sampling_method.empty())
     {
         pc_sampling_settings_t settings;
-        settings.mode = parse_pc_sampling_mode(std::string{pc_sampling_method});
-        settings.interval = parse_pc_sampling_interval(g_input_parameters->get_pc_sampling_interval());
+        settings.mode          = g_sdk_setup.pc_sampling_mode;
+        settings.interval      = g_sdk_setup.pc_sampling_interval;
         tool_data->pc_sampling = std::make_shared<pc_sampling_feature_t>(std::move(settings),
                                                                          g_sdk_wrapper);
     }
     set_output_paths(*tool_data);
+    read_settings(tool_data.get());
+    return tool_data;
+}
 
+/// Reads the settings that a re-attach can change.
+static void read_settings(tool_data_t* tool_data)
+{
     // ROCPROF_COUNTERS env. var. is a string like "pmc: counter1 counter2 ..."
     tool_data->requested_counters = std::string{g_input_parameters->get_requested_counters()};
 
@@ -559,6 +592,7 @@ std::unique_ptr<tool_data_t> create_tool_data(rocprofiler_client_id_t* /*id*/)
     if (!v_str.empty() && v_str.back() == ']')
         v_str.pop_back();
     // Parse the range string into vector of pairs
+    tool_data->kernel_filter_ranges.clear();
     std::istringstream ss{v_str};
     for (std::string token; std::getline(ss, token, ',');)
     {
@@ -586,8 +620,6 @@ std::unique_ptr<tool_data_t> create_tool_data(rocprofiler_client_id_t* /*id*/)
                       << std::endl;
         }
     }
-
-    return tool_data;
 }
 
 rocprofiler_tool_configure_result_t* rocprofiler_configure(uint32_t                 version,
@@ -616,9 +648,9 @@ rocprofiler_tool_configure_result_t* rocprofiler_configure(uint32_t             
     {
         const auto create_configure_data = [id]
         {
-            g_tool_data              = create_tool_data(id);
-            g_first_session_settings = read_fixed_settings(*g_input_parameters);
-            auto* tool_data_ptr      = &g_tool_data;
+            g_sdk_setup         = read_sdk_setup(*g_input_parameters);
+            g_tool_data         = create_tool_data(id);
+            auto* tool_data_ptr = &g_tool_data;
 
             g_output_registry.register_writer(std::make_shared<CsvCountersWriter>());
             g_output_registry.register_writer(std::make_shared<DispatchWriter>());
@@ -646,7 +678,6 @@ rocprofiler_tool_configure_result_t* rocprofiler_configure(uint32_t             
 }
 
 #if __has_include(<rocprofiler-sdk/experimental/registration.h>)
-// The SDK also calls this on a normal launch, right after rocprofiler_configure.
 rocprofiler_tool_configure_attach_result_t* rocprofiler_configure_attach(uint32_t /*version*/,
                                                                          const char* /*runtime_version*/,
                                                                          uint32_t /*priority*/,

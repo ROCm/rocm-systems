@@ -74,7 +74,12 @@ void MockInputParameters::set_ml_api_trace(const std::string& value)
 
 std::string_view MockInputParameters::get_attach_pid()
 {
-    return rocprofiler_compute_tool::EnvInputParameters::kDefaultAttachPid;
+    return std::string_view{m_attach_pid};
+}
+
+void MockInputParameters::set_attach_pid(const std::string& pid)
+{
+    m_attach_pid = pid;
 }
 
 void MockInputParameters::reload() {}
@@ -436,20 +441,6 @@ const std::vector<MockCountersWriter::write_counters_info>& MockCountersWriter::
     return m_write_counters_args;
 }
 
-FakeEnvironCache::FakeEnvironCache(values_t values)
-    : rocprofiler_compute_tool::EnvironCache{nullptr}
-    , m_values{std::move(values)}
-{
-}
-
-std::optional<std::string_view> FakeEnvironCache::get(std::string_view name) const
-{
-    const auto value = m_values.find(name);
-    if (value == m_values.end())
-        return std::nullopt;
-    return std::string_view{value->second};
-}
-
 RecordingOutputWriter::RecordingOutputWriter(std::string name)
     : m_name{std::move(name)}
 {
@@ -457,15 +448,19 @@ RecordingOutputWriter::RecordingOutputWriter(std::string name)
 
 void RecordingOutputWriter::write(rocprofiler_compute_tool::tool_data_t& tool_data)
 {
-    written_session_t session;
-    session.output_filename = tool_data.output_filename;
+    // Like every writer of the tool, it skips a file without a name.
+    if (tool_data.output_filename.empty())
+        return;
+
+    output_t output;
+    output.filename = tool_data.output_filename;
     for (const auto& record : tool_data.counter_records)
-        session.counter_dispatch_ids.push_back(record.dispatch_id);
+        output.counter_dispatch_ids.push_back(record.dispatch_id);
     for (const auto& record : tool_data.dispatch_records)
-        session.dispatch_ids.push_back(record.dispatch_id);
+        output.dispatch_ids.push_back(record.dispatch_id);
     for (const auto& record : tool_data.marker_records)
-        session.marker_messages.push_back(record.message);
-    m_sessions.push_back(std::move(session));
+        output.marker_messages.push_back(record.message);
+    m_outputs.push_back(std::move(output));
 }
 
 std::string_view RecordingOutputWriter::name() const
@@ -473,9 +468,9 @@ std::string_view RecordingOutputWriter::name() const
     return m_name;
 }
 
-const std::vector<RecordingOutputWriter::written_session_t>& RecordingOutputWriter::get_sessions() const
+const std::vector<RecordingOutputWriter::output_t>& RecordingOutputWriter::get_outputs() const
 {
-    return m_sessions;
+    return m_outputs;
 }
 
 void MockCodeObjectWriter::start_code_obj(size_t obj_id, uint64_t /*load_base*/)

@@ -132,15 +132,14 @@ struct tool_data_t
     std::vector<marker_record_t>                         marker_records;
     std::set<uint64_t>                                   target_kernel_ids{};
     bool                                                 iteration_multiplexing{false};
-    bool                                                 trace_markers{false};
     pc_sampling_feature_t::ptr pc_sampling{std::make_shared<pc_sampling_feature_t>()};
     /// The setup of an attach failed, so tool_attach returns an error.
     bool setup_failed{false};
 };
 
-/// Splits a ROCPROF_COUNTERS value such as "pmc: a b,pmc: c" into its counter
-/// groups. They are sets because the value has no fixed counter order.
-std::set<std::set<std::string>> parse_counter_groups(const std::string& requested_counters);
+/// Collects counters for a kernel if it matches the kernel filter, or if there is no
+/// filter. The caller holds tool_data.mut.
+void add_target_kernel(tool_data_t& tool_data, uint64_t kernel_id);
 
 class SdkCallbacks
 {
@@ -169,8 +168,7 @@ public:
                                       size_t                        num_headers,
                                       void*                         callback_data) = 0;
 
-    /// Forgets how often each kernel was dispatched, so a new attach counts from one.
-    virtual void reset_session() = 0;
+    virtual void reset() = 0;
 };
 
 class SdkCallbacksImpl : public SdkCallbacks
@@ -198,7 +196,7 @@ public:
                               size_t                        num_headers,
                               void*                         callback_data) override;
 
-    void reset_session() override;
+    void reset() override;
 
 private:
     /// A ROCTX range between its open and its close. The message is copied at
@@ -225,6 +223,7 @@ private:
     std::mutex                                 m_open_ranges_mutex;
     std::unordered_map<uint64_t, open_range_t> m_open_ranges_by_correlation_id{};
 
+    static std::vector<std::string> split_by_regex(const std::string& s, const std::string& regex_pattern);
     static std::string range_message(const rocprofiler_callback_tracing_record_t& record);
 };
 }  // namespace rocprofiler_compute_tool

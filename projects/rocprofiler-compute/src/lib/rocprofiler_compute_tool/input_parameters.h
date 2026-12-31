@@ -4,7 +4,6 @@
 
 #include "environ_cache.h"
 
-#include <functional>
 #include <memory>
 #include <string_view>
 
@@ -15,7 +14,8 @@ class InputParameters
 public:
     virtual ~InputParameters() = default;
 
-    /// Reads the environment again. Views returned before this are invalid.
+    /// Reads the variables again, because each attach sends new values. Strings
+    /// returned by the getters before this call are no longer valid.
     virtual void reload() = 0;
 
     virtual std::string_view get_output_path()                 = 0;
@@ -26,15 +26,13 @@ public:
     virtual std::string_view get_pc_sampling_method()          = 0;
     virtual std::string_view get_pc_sampling_interval()        = 0;
     virtual std::string_view get_ml_api_trace()                = 0;
-    /// Empty unless the tool was loaded by an attach.
+    /// The process to attach to. Empty in a launch.
     virtual std::string_view get_attach_pid() = 0;
 };
 
 class EnvInputParameters : public InputParameters
 {
 public:
-    using snapshot_source_t = std::function<std::shared_ptr<const EnvironCache>()>;
-
     static constexpr std::string_view kDefaultOutputPath{"./"};
     static constexpr std::string_view kDefaultRequestedCounters{""};
     static constexpr std::string_view kDefaultIterationMultiplexing{""};
@@ -45,8 +43,7 @@ public:
     static constexpr std::string_view kDefaultMlApiTrace{""};
     static constexpr std::string_view kDefaultAttachPid{""};
 
-    explicit EnvInputParameters(std::shared_ptr<const EnvironCache> environ = EnvironCache::instance(),
-                                snapshot_source_t take_snapshot = &EnvironCache::snapshot);
+    explicit EnvInputParameters(std::shared_ptr<const EnvironCache> environ = EnvironCache::instance());
     void             reload() override;
     std::string_view get_output_path() override;
     std::string_view get_requested_counters() override;
@@ -62,6 +59,5 @@ private:
     std::string_view get(std::string_view env_var_name, std::string_view default_value);
 
     std::shared_ptr<const EnvironCache> m_environ;
-    snapshot_source_t                   m_take_snapshot;
 };
 }  // namespace rocprofiler_compute_tool

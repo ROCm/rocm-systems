@@ -57,7 +57,7 @@ public:
 
     bool enabled() const { return m_enabled; }
 
-    /// Names the files that later writes produce.
+    /// Sets the paths of the PC sampling output files.
     void set_output_paths(std::filesystem::path samples_path,
                           std::filesystem::path code_object_info_path,
                           std::filesystem::path source_snapshot_path);

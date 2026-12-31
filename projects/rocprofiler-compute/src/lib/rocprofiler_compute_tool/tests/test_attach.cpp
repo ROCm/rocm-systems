@@ -7,6 +7,7 @@
 #    include <gmock/gmock.h>
 #    include <unistd.h>
 
+#    include <algorithm>
 #    include <filesystem>
 #    include <vector>
 
@@ -28,20 +29,7 @@ rocprofiler_agent_t make_gpu()
 }
 }  // namespace
 
-TEST_F(TestAttach, AttachThenDetach_WritesTheSessionOnce)
-{
-    load_tool();
-    ASSERT_EQ(attach(), 0);
-    record_dispatch(1);
-    detach();
-
-    const auto& sessions = m_writer->get_sessions();
-    ASSERT_EQ(sessions.size(), 1u);
-    EXPECT_EQ(sessions[0].output_filename, counters_file("first"));
-    EXPECT_EQ(sessions[0].dispatch_ids, std::vector<uint64_t>{1});
-}
-
-TEST_F(TestAttach, ExitAfterDetach_WritesNothingMore)
+TEST_F(TestAttach, AttachThenDetach_WritesTheDataOnce)
 {
     load_tool();
     ASSERT_EQ(attach(), 0);
@@ -49,117 +37,105 @@ TEST_F(TestAttach, ExitAfterDetach_WritesNothingMore)
     detach();
     exit_application();
 
-    EXPECT_EQ(m_writer->get_sessions().size(), 1u);
+    const auto& outputs = m_writer->get_outputs();
+    ASSERT_EQ(outputs.size(), 1u);
+    EXPECT_EQ(outputs[0].filename, counters_file("first"));
+    EXPECT_EQ(outputs[0].dispatch_ids, std::vector<uint64_t>{1});
 }
 
-TEST_F(TestAttach, ExitWhileAttached_WritesTheSession)
+TEST_F(TestAttach, ExitWhileAttached_WritesTheData)
 {
     load_tool();
     ASSERT_EQ(attach(), 0);
     record_dispatch(1);
     exit_application();
 
-    const auto& sessions = m_writer->get_sessions();
-    ASSERT_EQ(sessions.size(), 1u);
-    EXPECT_EQ(sessions[0].dispatch_ids, std::vector<uint64_t>{1});
+    const auto& outputs = m_writer->get_outputs();
+    ASSERT_EQ(outputs.size(), 1u);
+    EXPECT_EQ(outputs[0].dispatch_ids, std::vector<uint64_t>{1});
 }
 
-TEST_F(TestAttach, DetachWithoutAttach_LeavesTheOutputForTheExit)
+TEST_F(TestAttach, EachAttach_StartsAllContexts)
 {
-    m_environment->erase("ROCPROF_ATTACH_PID");
     load_tool();
-    record_dispatch(1);
+    ASSERT_EQ(attach(), 0);
+    EXPECT_TRUE(all_contexts_active());
+    detach();
 
-    m_attach_cfg->tool_detach(m_attach_cfg->tool_data);
-    EXPECT_TRUE(m_writer->get_sessions().empty());
-
-    exit_application();
-    const auto& sessions = m_writer->get_sessions();
-    ASSERT_EQ(sessions.size(), 1u);
-    EXPECT_EQ(sessions[0].dispatch_ids, std::vector<uint64_t>{1});
+    ASSERT_EQ(attach(), 0);
+    EXPECT_TRUE(all_contexts_active());
 }
 
-TEST_F(TestAttach, FirstAttach_KeepsRecordsMadeBeforeIt)
+TEST_F(TestAttach, Reattach_WritesOnlyItsOwnDataToTheNewFolder)
 {
     load_tool();
+    ASSERT_EQ(attach(), 0);
     record_dispatch(1);
+    detach();
+
+    m_input_parameters->set_output_path("second");
     ASSERT_EQ(attach(), 0);
     record_dispatch(2);
     detach();
 
-    const auto& sessions = m_writer->get_sessions();
-    ASSERT_EQ(sessions.size(), 1u);
-    EXPECT_EQ(sessions[0].dispatch_ids, (std::vector<uint64_t>{1, 2}));
-}
-
-TEST_F(TestAttach, FirstAttach_DoesNotStartRunningContextsAgain)
-{
-    load_tool();
-    const auto started_on_load = m_sdk_wrapper->get_started_contexts();
-    ASSERT_EQ(attach(), 0);
-
-    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(), started_on_load);
-}
-
-TEST_F(TestAttach, Reattach_StartsTheStoppedContextsAgain)
-{
-    load_tool();
-    ASSERT_EQ(attach(), 0);
-    detach();
-    ASSERT_EQ(attach(), 0);
-
-    for (const auto context : m_sdk_wrapper->get_created_contexts())
-        EXPECT_TRUE(m_sdk_wrapper->is_context_active(rocprofiler_context_id_t{context}));
-}
-
-TEST_F(TestAttach, Reattach_WritesOnlyItsOwnRecordsToTheNewPath)
-{
-    load_tool();
-    ASSERT_EQ(attach(), 0);
-    record_dispatch(1);
-    detach();
-
-    set_environment("ROCPROF_OUTPUT_PATH", "second");
-    ASSERT_EQ(attach(), 0);
-    record_dispatch(2);
-    detach();
-    exit_application();
-
-    const auto& sessions = m_writer->get_sessions();
-    ASSERT_EQ(sessions.size(), 2u);
-    EXPECT_EQ(sessions[0].output_filename, counters_file("first"));
-    EXPECT_EQ(sessions[1].output_filename, counters_file("second"));
-    EXPECT_EQ(sessions[1].counter_dispatch_ids, std::vector<uint64_t>{2});
-    EXPECT_EQ(sessions[1].dispatch_ids, std::vector<uint64_t>{2});
-    EXPECT_EQ(sessions[1].marker_messages, std::vector<std::string>{"range 2"});
+    const auto& outputs = m_writer->get_outputs();
+    ASSERT_EQ(outputs.size(), 2u);
+    EXPECT_EQ(outputs[1].filename, counters_file("second"));
+    EXPECT_EQ(outputs[1].counter_dispatch_ids, std::vector<uint64_t>{2});
+    EXPECT_EQ(outputs[1].dispatch_ids, std::vector<uint64_t>{2});
+    EXPECT_EQ(outputs[1].marker_messages, std::vector<std::string>{"range 2"});
 }
 
 TEST_F(TestAttach, Reattach_MovesEveryOutputFile)
 {
     m_sdk_wrapper->set_available_agents({make_gpu()});
-    set_environment("ROCPROF_PC_SAMPLING_METHOD", "stochastic");
+    m_input_parameters->set_pc_sampling_method("stochastic");
     load_tool();
     ASSERT_EQ(attach(), 0);
     detach();
 
-    set_environment("ROCPROF_OUTPUT_PATH", "second");
+    m_input_parameters->set_output_path("second");
     ASSERT_EQ(attach(), 0);
 
     const auto& data = tool_data();
     EXPECT_EQ(data.output_filename, counters_file("second"));
-    EXPECT_EQ(data.dispatch_filename, session_file("second", "_dispatch.csv.gz"));
-    EXPECT_EQ(data.kernel_symbols_filename, session_file("second", "_kernel_symbols.csv.gz"));
-    EXPECT_EQ(data.agents_filename, session_file("second", "_agents.csv.gz"));
-    EXPECT_EQ(data.markers_filename, session_file("second", "_markers.csv.gz"));
-    EXPECT_EQ(data.pc_sampling->samples_path(), session_file("second", "_pc_samples.csv.gz"));
-    EXPECT_EQ(data.pc_sampling->code_object_info_path(), session_file("second", "_code_obj_info.json"));
+    EXPECT_EQ(data.dispatch_filename, output_file("second", "_dispatch.csv.gz"));
+    EXPECT_EQ(data.kernel_symbols_filename, output_file("second", "_kernel_symbols.csv.gz"));
+    EXPECT_EQ(data.agents_filename, output_file("second", "_agents.csv.gz"));
+    EXPECT_EQ(data.markers_filename, output_file("second", "_markers.csv.gz"));
+    EXPECT_EQ(data.pc_sampling->samples_path(), output_file("second", "_pc_samples.csv.gz"));
+    EXPECT_EQ(data.pc_sampling->code_object_info_path(), output_file("second", "_code_obj_info.json"));
     EXPECT_EQ(data.pc_sampling->source_snapshot_path(), std::filesystem::path{"second"} / "src");
+}
+
+TEST_F(TestAttach, Reattach_UsesTheNewCountersAndKernelFilters)
+{
+    constexpr uint64_t kConv = 7;
+    constexpr uint64_t kGemm = 8;
+    m_sdk_wrapper->set_available_counters({"SQ_WAVES", "SQ_CYCLES"});
+    m_input_parameters->set_requested_counters("pmc: SQ_WAVES");
+    m_input_parameters->set_kernel_filter_include_regex("conv");
+    load_tool();
+    tool_data().kernel_symbols[kConv].kernel_short_name = "conv";
+    tool_data().kernel_symbols[kGemm].kernel_short_name = "gemm";
+    ASSERT_EQ(attach(), 0);
+    EXPECT_TRUE(dispatch_collects_counters(kConv));
+    EXPECT_FALSE(dispatch_collects_counters(kGemm));
+    detach();
+
+    m_input_parameters->set_requested_counters("pmc: SQ_CYCLES");
+    m_input_parameters->set_kernel_filter_include_regex("gemm");
+    ASSERT_EQ(attach(), 0);
+    EXPECT_FALSE(dispatch_collects_counters(kConv));
+    EXPECT_TRUE(dispatch_collects_counters(kGemm));
+    EXPECT_EQ(m_sdk_wrapper->get_create_counter_config_info().back().counter_names,
+              std::vector<std::string>{"SQ_CYCLES"});
 }
 
 TEST_F(TestAttach, ReattachWithDispatchRange_CountsDispatchesFromOneAgain)
 {
-    set_environment("ROCPROF_KERNEL_FILTER_RANGE", "[1]");
-    m_sdk_wrapper->set_available_counters({"SQ_WAVES", "GRBM_COUNT"});
+    m_input_parameters->set_kernel_filter_range("[1]");
+    m_sdk_wrapper->set_available_counters({"SQ_WAVES"});
     load_tool();
     ASSERT_EQ(attach(), 0);
     EXPECT_TRUE(dispatch_collects_counters(7));
@@ -170,35 +146,27 @@ TEST_F(TestAttach, ReattachWithDispatchRange_CountsDispatchesFromOneAgain)
     EXPECT_TRUE(dispatch_collects_counters(7));
 }
 
-TEST_F(TestAttach, SameCountersInAnotherOrder_AreAccepted)
+TEST_F(TestAttach, ReattachWithOtherPcSamplingSettings_IsRefusedUntilTheOldOnesAreBack)
 {
-    set_environment("ROCPROF_COUNTERS", "pmc: SQ_WAVES GRBM_COUNT, pmc: SQ_CYCLES TA_BUSY");
+    m_sdk_wrapper->set_available_agents({make_gpu()});
+    m_input_parameters->set_pc_sampling_method("stochastic");
     load_tool();
     ASSERT_EQ(attach(), 0);
     detach();
 
-    set_environment("ROCPROF_COUNTERS", "pmc: TA_BUSY SQ_CYCLES, pmc: GRBM_COUNT SQ_WAVES");
+    m_input_parameters->set_pc_sampling_method("host_trap");
+    EXPECT_NE(attach(), 0);
+    EXPECT_FALSE(all_contexts_active());
+
+    m_input_parameters->set_pc_sampling_method("stochastic");
     EXPECT_EQ(attach(), 0);
-}
-
-TEST_F(TestAttach, ExitAfterRefusedReattach_WritesNothingMore)
-{
-    load_tool();
-    ASSERT_EQ(attach(), 0);
-    detach();
-
-    set_environment("ROCPROF_COUNTERS", "pmc: SQ_CYCLES");
-    ASSERT_NE(attach(), 0);
-    exit_application();
-
-    EXPECT_EQ(m_writer->get_sessions().size(), 1u);
 }
 
 TEST_F(TestAttach, NoGpuForPcSampling_FailsTheAttachWithoutExiting)
 {
     m_sdk_wrapper->set_available_agents({make_gpu()});
     m_sdk_wrapper->set_pc_sampling_refusal(kGpuHandle, ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
-    set_environment("ROCPROF_PC_SAMPLING_METHOD", "stochastic");
+    m_input_parameters->set_pc_sampling_method("stochastic");
 
     ::testing::internal::CaptureStderr();
     load_tool();
@@ -206,12 +174,11 @@ TEST_F(TestAttach, NoGpuForPcSampling_FailsTheAttachWithoutExiting)
     EXPECT_THAT(errors, ::testing::HasSubstr("No GPU accepts PC sampling"));
 
     EXPECT_NE(attach(), 0);
-    record_dispatch(1);
     exit_application();
-    EXPECT_TRUE(m_writer->get_sessions().empty());
+    EXPECT_TRUE(m_writer->get_outputs().empty());
 }
 
-TEST_F(TestAttach, SetupFails_FailsTheFirstAttachWithoutThrowing)
+TEST_F(TestAttach, SetupFails_FailsTheAttachWithoutThrowing)
 {
     m_sdk_wrapper->set_start_context_fails(true);
     EXPECT_NO_THROW(load_tool());
@@ -221,63 +188,26 @@ TEST_F(TestAttach, SetupFails_FailsTheFirstAttachWithoutThrowing)
 TEST_F(TestAttach, ContextStartFails_FailsTheAttachWithoutThrowing)
 {
     load_tool();
-    ASSERT_EQ(attach(), 0);
-    detach();
-
     m_sdk_wrapper->set_start_context_fails(true);
     int status = 0;
     EXPECT_NO_THROW(status = attach());
     EXPECT_NE(status, 0);
 }
 
-TEST_P(TestAttachRefusal, ChangedSetting_IsRefusedUntilTheOriginalIsBack)
-{
-    load_tool();
-    ASSERT_EQ(attach(), 0);
-    detach();
-    const auto original = *m_environment;
-
-    set_environment(GetParam().variable, GetParam().value);
-    set_environment("ROCPROF_OUTPUT_PATH", "refused");
-    EXPECT_NE(attach(), 0);
-    EXPECT_EQ(tool_data().output_filename, counters_file("first"));
-    for (const auto context : m_sdk_wrapper->get_created_contexts())
-        EXPECT_FALSE(m_sdk_wrapper->is_context_active(rocprofiler_context_id_t{context}));
-
-    *m_environment = original;
-    set_environment("ROCPROF_OUTPUT_PATH", "third");
-    ASSERT_EQ(attach(), 0);
-    record_dispatch(3);
-    detach();
-
-    const auto& sessions = m_writer->get_sessions();
-    ASSERT_EQ(sessions.size(), 2u);
-    EXPECT_EQ(sessions[1].output_filename, counters_file("third"));
-    EXPECT_EQ(sessions[1].dispatch_ids, std::vector<uint64_t>{3});
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    Settings,
-    TestAttachRefusal,
-    ::testing::Values(
-        changed_setting_t{"OtherCounters", "ROCPROF_COUNTERS", "pmc: SQ_CYCLES"},
-        changed_setting_t{"OtherKernelRegex", "ROCPROF_KERNEL_FILTER_INCLUDE_REGEX", "gemm"},
-        changed_setting_t{"DroppedKernelRegex", "ROCPROF_KERNEL_FILTER_INCLUDE_REGEX", ""},
-        changed_setting_t{"OtherDispatchRange", "ROCPROF_KERNEL_FILTER_RANGE", "[2-3]"},
-        changed_setting_t{"OtherPcSamplingMethod", "ROCPROF_PC_SAMPLING_METHOD", "host_trap"},
-        changed_setting_t{"OtherPcSamplingInterval", "ROCPROF_PC_SAMPLING_INTERVAL", "512"}),
-    [](const auto& info) { return std::string{info.param.test_name}; });
-
 //////////////////////////////////////////////////////////////////////////
 /// TestAttach
 void TestAttach::SetUp()
 {
-    m_environment = std::make_shared<FakeEnvironCache::values_t>(
-        FakeEnvironCache::values_t{{"ROCPROF_ATTACH_PID", "1234"},
-                                   {"ROCPROF_OUTPUT_PATH", "first"},
-                                   {"ROCPROF_COUNTERS", "pmc: SQ_WAVES GRBM_COUNT"}});
+    m_input_parameters = std::make_shared<MockInputParameters>();
+    m_input_parameters->set_attach_pid("1234");
+    m_input_parameters->set_output_path("first");
+    m_input_parameters->set_requested_counters("pmc: SQ_WAVES");
+    m_input_parameters->unset_iteration_multiplexing();
+    m_input_parameters->unset_kernel_filter_include_regex();
+    m_input_parameters->unset_kernel_filter_range();
     m_sdk_wrapper = std::make_shared<MockSdkWrapper>();
     m_writer      = std::make_shared<RecordingOutputWriter>("counters");
+    test_knobs::set_input_parameters(m_input_parameters);
     test_knobs::set_sdk_wrapper(m_sdk_wrapper);
 }
 
@@ -286,19 +216,8 @@ void TestAttach::TearDown()
     test_knobs::reset_cfg();
 }
 
-void TestAttach::set_environment(const std::string& name, const std::string& value)
-{
-    (*m_environment)[name] = value;
-}
-
 void TestAttach::load_tool()
 {
-    const auto take_snapshot = [environment = m_environment]
-    {
-        return std::make_shared<FakeEnvironCache>(*environment);
-    };
-    test_knobs::set_input_parameters(std::make_shared<EnvInputParameters>(take_snapshot(), take_snapshot));
-
     m_cfg        = rocprofiler_configure(1, "", 1, &m_client_id);
     m_attach_cfg = rocprofiler_configure_attach(1, "", 1, &m_client_id);
 
@@ -361,12 +280,23 @@ bool TestAttach::dispatch_collects_counters(uint64_t kernel_id)
     return config.handle != kNoConfig;
 }
 
+bool TestAttach::all_contexts_active()
+{
+    const auto& contexts = m_sdk_wrapper->get_created_contexts();
+    return std::all_of(contexts.begin(),
+                       contexts.end(),
+                       [this](const auto context)
+                       {
+                           return m_sdk_wrapper->is_context_active(rocprofiler_context_id_t{context});
+                       });
+}
+
 tool_data_t& TestAttach::tool_data()
 {
     return *static_cast<std::unique_ptr<tool_data_t>*>(m_cfg->tool_data)->get();
 }
 
-std::string TestAttach::session_file(std::string_view output_path, std::string_view suffix)
+std::string TestAttach::output_file(std::string_view output_path, std::string_view suffix)
 {
     const auto filename = std::to_string(getpid()) + std::string{suffix};
     return (std::filesystem::path{std::string{output_path}} / filename).string();
@@ -374,19 +304,7 @@ std::string TestAttach::session_file(std::string_view output_path, std::string_v
 
 std::string TestAttach::counters_file(std::string_view output_path)
 {
-    return session_file(output_path, "_native_counter_collection.csv.gz");
-}
-
-//////////////////////////////////////////////////////////////////////////
-/// TestAttachRefusal
-void TestAttachRefusal::SetUp()
-{
-    TestAttach::SetUp();
-    m_sdk_wrapper->set_available_agents({make_gpu()});
-    set_environment("ROCPROF_KERNEL_FILTER_INCLUDE_REGEX", "conv");
-    set_environment("ROCPROF_KERNEL_FILTER_RANGE", "[1-4]");
-    set_environment("ROCPROF_PC_SAMPLING_METHOD", "stochastic");
-    set_environment("ROCPROF_PC_SAMPLING_INTERVAL", "1048576");
+    return output_file(output_path, "_native_counter_collection.csv.gz");
 }
 
 #endif

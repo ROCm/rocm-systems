@@ -87,20 +87,17 @@ TEST_F(TestEnvironCache, DuplicateEnvironEntries_FirstWins)
               std::optional<std::string_view>{std::string_view{"/tmp/first"}});
 }
 
-TEST_F(TestEnvironCache, EnvInputParametersReload_ReadsTheNewSnapshot)
+TEST_F(TestEnvironCache, EnvInputParametersReload_ReadsTheCurrentEnvironment)
 {
     Envp               first{{"ROCPROF_OUTPUT_PATH=/tmp/first"}};
-    Envp               second{{"ROCPROF_OUTPUT_PATH=/tmp/second", "ROCPROF_ATTACH_PID=42"}};
-    EnvInputParameters input_parameters{std::make_shared<EnvironCache>(first.data()),
-                                        [&second]
-                                        { return std::make_shared<EnvironCache>(second.data()); }};
-    EXPECT_EQ(input_parameters.get_output_path(), std::string_view{"/tmp/first"});
-    EXPECT_EQ(input_parameters.get_attach_pid(), EnvInputParameters::kDefaultAttachPid);
+    EnvInputParameters input_parameters{std::make_shared<EnvironCache>(first.data())};
+    ASSERT_EQ(input_parameters.get_output_path(), std::string_view{"/tmp/first"});
 
+    ::setenv("ROCPROF_OUTPUT_PATH", "/tmp/second", 1);
     input_parameters.reload();
+    ::unsetenv("ROCPROF_OUTPUT_PATH");
 
     EXPECT_EQ(input_parameters.get_output_path(), std::string_view{"/tmp/second"});
-    EXPECT_EQ(input_parameters.get_attach_pid(), std::string_view{"42"});
 }
 
 TEST_F(TestEnvironCache, EnvInputParametersInjectedCache_ReturnsInjectedValues)

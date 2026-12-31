@@ -435,45 +435,59 @@ class OmniSoC_Base:
         # Output to files
         for f in output_files:
             pmc_filename = workload_perfmon_dir / f"pmc_perf_{f.name}.yaml"
-            counter_def_filename = workload_perfmon_dir / f"counter_def_{f.name}.yaml"
-
-            pmc = []
-            counter_def: Dict[str, Any] = {}
-
-            for ctr in [
+            pmc = [
                 ctr for block_name in f.blocks for ctr in f.blocks[block_name].elements
-            ]:
-                pmc.append(ctr)
-                # Add TCC channel counters definitions
-                if is_tcc_channel_counter(ctr):
-                    counter_name = ctr.split("[")[0]
-                    idx = int(ctr.split("[")[1].split("]")[0])
-                    xcd_idx = idx // int(self._mspec.l2_banks)
-                    channel_idx = idx % int(self._mspec.l2_banks)
-                    expression = (
-                        f"select({counter_name},"
-                        f"[DIMENSION_XCC=[{xcd_idx}], "
-                        f"DIMENSION_INSTANCE=[{channel_idx}]])"
-                    )
-                    description = (
-                        f"{counter_name} on {xcd_idx}th XCC and {channel_idx}th channel"
-                    )
-                    counter_def = add_counter_extra_config_input_yaml(
-                        counter_def,
-                        ctr,
-                        description,
-                        expression,
-                        [self.__arch],
-                    )
+            ]
 
             # Write counters to file
             with open(pmc_filename, "w", encoding="utf-8") as fd:
                 fd.write(yaml.dump({"jobs": [{"pmc": pmc}]}, sort_keys=False))
 
-            # Write counter definitions to file
-            if counter_def:
-                with open(counter_def_filename, "w", encoding="utf-8") as fp:
-                    fp.write(yaml.dump(counter_def, sort_keys=False))
+            if not self.get_args().attach_pid:
+                self._write_tcc_channel_definitions(
+                    workload_perfmon_dir / f"counter_def_{f.name}.yaml", pmc
+                )
+
+        # rocprofiler-sdk reads the definitions only on the first attach.
+        if self.get_args().attach_pid:
+            library = self._profile_library()
+            all_counters = library.get_counters_for_metrics(list(library.metrics))
+            self._write_tcc_channel_definitions(
+                workload_perfmon_dir / f"counter_def_{output_files[0].name}.yaml",
+                sorted(self._expand_tcc_template_counters(all_counters)),
+            )
+
+    def _write_tcc_channel_definitions(
+        self, counter_def_filename: Path, counters: List[str]
+    ) -> None:
+        """Write the definitions of the TCC channel counters in counters, if any."""
+        counter_def: Dict[str, Any] = {}
+        for ctr in counters:
+            if not is_tcc_channel_counter(ctr):
+                continue
+            counter_name = ctr.split("[")[0]
+            idx = int(ctr.split("[")[1].split("]")[0])
+            xcd_idx = idx // int(self._mspec.l2_banks)
+            channel_idx = idx % int(self._mspec.l2_banks)
+            expression = (
+                f"select({counter_name},"
+                f"[DIMENSION_XCC=[{xcd_idx}], "
+                f"DIMENSION_INSTANCE=[{channel_idx}]])"
+            )
+            description = (
+                f"{counter_name} on {xcd_idx}th XCC and {channel_idx}th channel"
+            )
+            counter_def = add_counter_extra_config_input_yaml(
+                counter_def,
+                ctr,
+                description,
+                expression,
+                [self.__arch],
+            )
+
+        if counter_def:
+            with open(counter_def_filename, "w", encoding="utf-8") as fp:
+                fp.write(yaml.dump(counter_def, sort_keys=False))
 
     # ----------------------------------------------------
     # Required methods to be implemented by child classes

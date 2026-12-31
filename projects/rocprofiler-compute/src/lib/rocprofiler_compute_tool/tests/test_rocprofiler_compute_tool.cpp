@@ -395,7 +395,7 @@ TEST_F(TestRocprofilerComputeTool, OnToolInit_ConfiguresDispatchCountingService)
     EXPECT_TRUE(args.record_callback_args != nullptr);
 }
 
-// An attach reports the loaded kernels only to contexts that run before HSA loads.
+// In an attach, the SDK reports the loaded kernels only to contexts that already run.
 TEST_F(TestRocprofilerComputeTool, OnToolInit_TracesCodeObjectsInTheContextItStarts)
 {
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);

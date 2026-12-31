@@ -4,20 +4,20 @@
 
 #include "environ_cache.h"
 
+#include <unistd.h>
+
 #include <utility>
 
 using namespace rocprofiler_compute_tool;
 
-EnvInputParameters::EnvInputParameters(std::shared_ptr<const EnvironCache> environ,
-                                       snapshot_source_t                   take_snapshot)
+EnvInputParameters::EnvInputParameters(std::shared_ptr<const EnvironCache> environ)
     : m_environ{std::move(environ)}
-    , m_take_snapshot{std::move(take_snapshot)}
 {
 }
 
 void EnvInputParameters::reload()
 {
-    m_environ = m_take_snapshot();
+    m_environ = std::make_shared<const EnvironCache>(environ);
 }
 
 std::string_view EnvInputParameters::get(std::string_view env_var_name, std::string_view default_value)

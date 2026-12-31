@@ -18,53 +18,27 @@ using code_object_load_data_t = rocprofiler_callback_tracing_code_object_load_da
 using kernel_dispatch_data_t  = rocprofiler_callback_tracing_kernel_dispatch_data_t;
 using marker_data_t           = rocprofiler_callback_tracing_marker_api_data_t;
 
-namespace
+void rocprofiler_compute_tool::add_target_kernel(tool_data_t& tool_data, uint64_t kernel_id)
 {
-std::vector<std::string> split_by_regex(const std::string& s, const std::string& regex_pattern)
-{
-    std::vector<std::string> tokens;
-    std::regex               re(regex_pattern);
-
-    // -1 indicates to return the submatches that are not part of the delimiter
-    // itself
-    std::sregex_token_iterator iter(s.begin(), s.end(), re, -1);
-    std::sregex_token_iterator end;
-
-    while (iter != end)
+    if (tool_data.kernel_filter_include_regex.empty())
     {
-        // Ensure that empty strings resulting from consecutive delimiters are not
-        // added
-        if (!iter->str().empty())
-        {
-            tokens.push_back(*iter);
-        }
-        ++iter;
+        tool_data.target_kernel_ids.insert(kernel_id);
+        return;
     }
-    return tokens;
-}
-}  // namespace
 
-std::set<std::set<std::string>> rocprofiler_compute_tool::parse_counter_groups(const std::string& requested_counters)
-{
-    std::set<std::set<std::string>> counter_groups;
-    for (const std::string& counters_str : split_by_regex(requested_counters, "[,]"))
+    try
     {
-        if (!counters_str.empty())
-        {
-            auto pos = counters_str.find(':');
-            if (pos != std::string::npos)
-            {
-                std::istringstream    ss(counters_str.substr(pos + 1));
-                std::set<std::string> counters;
-                for (std::string token; ss >> token;)
-                {
-                    counters.insert(token);
-                }
-                counter_groups.insert(counters);
-            }
-        }
+        const auto&      kernel_name = tool_data.kernel_symbols[kernel_id].kernel_short_name;
+        const std::regex re(tool_data.kernel_filter_include_regex);
+        if (!kernel_name.empty() && std::regex_search(kernel_name, re))
+            tool_data.target_kernel_ids.insert(kernel_id);
     }
-    return counter_groups;
+    catch (const std::regex_error& e)
+    {
+        std::cerr << "[rocprofiler-compute] [" << __FUNCTION__
+                  << "] ERROR: Invalid regex in ROCPROF_KERNEL_FILTER_INCLUDE_REGEX: "
+                  << tool_data.kernel_filter_include_regex << " : " << e.what() << std::endl;
+    }
 }
 
 SdkCallbacksImpl::SdkCallbacksImpl(const std::shared_ptr<SdkWrapper>& sdk_wrapper)
@@ -177,7 +151,25 @@ void SdkCallbacksImpl::create_counter_collection_profile(
     rocprofiler_agent_id_t                                                      agent_id,
     std::unordered_map<uint64_t, std::vector<rocprofiler_counter_config_id_t>>& profile_cache) const
 {
-    const auto counters_to_collect = parse_counter_groups(tool->requested_counters);
+    // get counters to collect
+    std::set<std::set<std::string>> counters_to_collect;
+    for (const std::string& counters_str : split_by_regex(tool->requested_counters, "[,]"))
+    {
+        if (!counters_str.empty())
+        {
+            auto pos = counters_str.find(':');
+            if (pos != std::string::npos)
+            {
+                std::istringstream    ss(counters_str.substr(pos + 1));
+                std::set<std::string> counters;
+                for (std::string token; ss >> token;)
+                {
+                    counters.insert(token);
+                }
+                counters_to_collect.insert(counters);
+            }
+        }
+    }
 
     // Get available counters for this agent
     std::vector<rocprofiler_counter_id_t> gpu_counters;
@@ -407,42 +399,46 @@ void SdkCallbacksImpl::tool_tracing_callback(rocprofiler_callback_tracing_record
         symbol.accum_vgpr_count = data->accum_vgpr_count;
         symbol.sgpr_count       = data->sgpr_count;
 
-        // check if regex can be found in kernel name matches regex from tool data,
-        // if matches store kernel id
         // Lock before modifying target_kernel_ids
         std::lock_guard<std::mutex> lock(tool->mut);
         tool->kernel_symbols[data->kernel_id] = std::move(symbol);
-        if (!tool->kernel_filter_include_regex.empty())
-        {
-            try
-            {
-                const auto& kernel_name = tool->kernel_symbols[data->kernel_id].kernel_short_name;
-
-                std::regex re(tool->kernel_filter_include_regex);
-                if (!kernel_name.empty() && std::regex_search(kernel_name, re))
-                {
-                    tool->target_kernel_ids.insert(data->kernel_id);
-                }
-            }
-            catch (const std::regex_error& e)
-            {
-                std::cerr << "[rocprofiler-compute] [" << __FUNCTION__
-                          << "] ERROR: Invalid regex in ROCPROF_KERNEL_FILTER_INCLUDE_REGEX: "
-                          << tool->kernel_filter_include_regex << " : " << e.what() << std::endl;
-            }
-        }
-        // If no regex specified, collect for all kernels
-        else
-        {
-            tool->target_kernel_ids.insert(data->kernel_id);
-        }
+        add_target_kernel(*tool, data->kernel_id);
     }
 }
 
-void SdkCallbacksImpl::reset_session()
+void SdkCallbacksImpl::reset()
 {
-    std::unique_lock<std::shared_mutex> lock(m_kernel_id_iteration_mutex);
-    m_kernel_dispatch_count_by_kernel_id.clear();
+    {
+        std::unique_lock<std::shared_mutex> lock(m_kernel_id_iteration_mutex);
+        m_kernel_dispatch_count_by_kernel_id.clear();
+    }
+    std::unique_lock<std::shared_mutex> lock(m_mutex);
+    m_profile_cache_per_agent.clear();
+    m_iteration_multiplexing_per_agent.clear();
+}
+
+std::vector<std::string> SdkCallbacksImpl::split_by_regex(const std::string& s,
+                                                          const std::string& regex_pattern)
+{
+    std::vector<std::string> tokens;
+    std::regex               re(regex_pattern);
+
+    // -1 indicates to return the submatches that are not part of the delimiter
+    // itself
+    std::sregex_token_iterator iter(s.begin(), s.end(), re, -1);
+    std::sregex_token_iterator end;
+
+    while (iter != end)
+    {
+        // Ensure that empty strings resulting from consecutive delimiters are not
+        // added
+        if (!iter->str().empty())
+        {
+            tokens.push_back(*iter);
+        }
+        ++iter;
+    }
+    return tokens;
 }
 
 std::string SdkCallbacksImpl::range_message(const rocprofiler_callback_tracing_record_t& record)

@@ -641,8 +641,9 @@ def _attach_and_detach(new_env: Dict[str, str], options: Dict[str, Any]) -> None
             console_error(
                 f"Error attaching to process {pid}, "
                 f"{api.attach_name} returned {attach_status}. "
-                "If you attached to this process before, use the same counters, "
-                "kernel filters and PC sampling settings, or restart the process."
+                "If you attached to this process before, note that the PC sampling "
+                "settings, and the choice between counters and PC sampling, cannot "
+                "change after the first attach. Restart the process to change them."
             )
 
         duration = os.environ.get("ROCPROF_ATTACH_DURATION", None)

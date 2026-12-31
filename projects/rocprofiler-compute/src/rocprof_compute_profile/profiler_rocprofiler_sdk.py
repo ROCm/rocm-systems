@@ -172,6 +172,12 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
             # An earlier attach leaves its filters set in the process.
             options.setdefault("ROCPROF_KERNEL_FILTER_INCLUDE_REGEX", "")
             options.setdefault("ROCPROF_KERNEL_FILTER_RANGE", "")
+            if native_tool_path:
+                # The SDK tool may reject an empty value, so it does not get these.
+                options.setdefault("ROCPROF_COUNTERS", "")
+                options.setdefault("ROCPROF_ITERATION_MULTIPLEXING", "")
+                options.setdefault("ROCPROF_PC_SAMPLING_METHOD", "")
+                options.setdefault("ROCPROF_PC_SAMPLING_INTERVAL", "")
         else:
             options["APP_CMD"] = app_cmd
         return options

@@ -90,6 +90,15 @@ def check_dispatched_kernels_have_symbols(workload_dir):
         assert set(dispatches["kernel_id"]) <= set(symbols["kernel_id"])
 
 
+def read_collected_counters(workload_dir):
+    """Return the names of all counters in the workload."""
+    return {
+        name
+        for artifact in find_native_artifacts(Path(workload_dir))
+        for name in pd.read_csv(artifact.counters)["counter_name"]
+    }
+
+
 @pytest.mark.parametrize("attach_workload", ["app", "shell"], indirect=True)
 def test_live_attach_detach_set(
     binary_handler_profile_rocprof_compute,
@@ -119,10 +128,35 @@ def test_live_attach_detach_set(
         common.clean_output_dir(config["cleanup"], workload_dir)
 
 
-def test_live_reattach_with_another_set_is_refused(
+def test_live_reattach_with_another_set(
     binary_handler_profile_rocprof_compute,
     attach_workload,
 ):
+    """A second attach collects its own counters, not the ones of the first."""
+    counters = []
+    for metric_set in (common.SINGLE_PASS_SET, OTHER_SINGLE_PASS_SET):
+        workload_dir = common.get_output_dir(param_id=metric_set)
+        code, _stdout, _stderr = attach_and_profile(
+            binary_handler_profile_rocprof_compute,
+            attach_workload,
+            workload_dir,
+            ["--set", metric_set],
+        )
+
+        assert code == 0
+        counters.append(read_collected_counters(workload_dir))
+        common.clean_output_dir(config["cleanup"], workload_dir)
+
+    assert counters[1] - counters[0]
+
+
+def test_live_reattach_with_pc_sampling_is_refused(
+    binary_handler_profile_rocprof_compute,
+    soc,
+    attach_workload,
+):
+    """An attach that collected counters cannot be followed by PC sampling."""
+    integration_common.skip_unsupported_pc_sampling_soc(soc, is_stochastic=True)
     first_dir = common.get_output_dir(param_id="first")
     second_dir = common.get_output_dir(param_id="second")
 
@@ -137,7 +171,7 @@ def test_live_reattach_with_another_set_is_refused(
         binary_handler_profile_rocprof_compute,
         attach_workload,
         second_dir,
-        ["--set", OTHER_SINGLE_PASS_SET],
+        ["--experimental", "--pc-sampling"],
     )
 
     assert code != 0
