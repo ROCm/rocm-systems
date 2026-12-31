@@ -3,7 +3,7 @@
 Python bindings for the [ROCm Communication Collectives Library
 (RCCL)](https://github.com/ROCm/rocm-systems/tree/develop/projects/rccl), AMD's drop-in replacement for
 NVIDIA NCCL on ROCm. This package is a fork of the upstream NVIDIA
-[nccl4py](https://github.com/NVIDIA/nccl/tree/master/bindings/nccl4py)
+[nccl4py](https://github.com/NVIDIA/nccl/tree/master/bindings/python/nccl4py)
 v0.2.0 and provides both low-level Cython bindings and a high-level
 Pythonic API for RCCL collective operations.
 
@@ -47,7 +47,44 @@ Pythonic API for RCCL collective operations.
 
 ## Installation
 
-`pip install .` is the supported install path on ROCm:
+> **PyPI carries NVIDIA's `nccl4py` under this same name, at a higher
+> version** (0.7.0 against this port's 0.2.0), so `pip install nccl4py`
+> installs the CUDA package. A plain `==0.2.0` or a range is no
+> protection either: upstream has a 0.2.0 of its own, so the requirement
+> matches both sides and quietly resolves to NVIDIA's whenever this port
+> has no wheel for that interpreter, or its index is not in the set.
+> Only the exact local version can never be satisfied from PyPI:
+>
+> No index serves this wheel yet, so take it from a run of the
+> `RCCL M2N wheels` workflow (`gh run download <run id> --repo
+> ROCm/rocm-systems`, or the run's Artifacts panel) and point pip at
+> that directory. The ROCm index stays, for the SDK the wheel pins:
+>
+> ```bash
+> pip install --find-links ./rccl-m2n-wheels-rocm-<SDK version> \
+>   --extra-index-url https://nightly.repo.amd.com/rocm/core/whl-next/ \
+>   --pre "nccl4py[device-gfx942]==0.2.0+rocm<SDK version>"
+> ```
+>
+> `<SDK version>` is the ROCm build the wheel was made against, as in
+> `0.2.0+rocm10.3.0a20261203`, and it is also in the artifact's name.
+> The wheel pins `rocm[libraries]` to that same build and refuses any
+> other at import.
+>
+> The `device-<target>` extra is not optional in practice.
+> `rocm[libraries]` is host code only, and the GPU code objects live in
+> `rocm-sdk-device-<target>`; without one the first RCCL kernel fails with
+> `HIP failure: 'invalid device function'`. Pick the one for the GPUs in
+> the machine — `device-gfx90a`, `device-gfx942` or `device-gfx950` — and
+> it forwards to `rocm[device-<target>]==<SDK version>`.
+>
+> Should NVIDIA's `nccl-extensions` land beside this port anyway, the
+> import refuses with the installed and the expected version and the
+> command that puts the pair back (`check_companion` in
+> `nccl/_rocm_companion.py`). Left to itself the mix fails much later
+> and names neither package.
+
+`pip install .` is the supported install path from a source tree on ROCm:
 
 ```bash
 pip install .
@@ -141,4 +178,4 @@ overhead.
 
 - [RCCL](https://github.com/ROCm/rccl)
 - [RCCL documentation](https://rocm.docs.amd.com/projects/rccl/en/latest/)
-- [Upstream NVIDIA nccl4py](https://github.com/NVIDIA/nccl/tree/master/bindings/nccl4py)
+- [Upstream NVIDIA nccl4py](https://github.com/NVIDIA/nccl/tree/master/bindings/python/nccl4py)

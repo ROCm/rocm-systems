@@ -28,14 +28,55 @@ REQUIRED_SYMBOLS = (
 
 _HINT = (
     "nccl.m2n needs the RCCL that libnccl_m2n.so was built against, loaded before torch. "
-    "Load it first with LD_PRELOAD=<librccl.so.1> and NCCL_M2N_RCCL_LIBRARY=<same path> with "
-    "projects/rccl/bindings/nccl_m2n/rocm on PYTHONPATH (test-only sitecustomize.py); "
-    "see projects/rccl/contrib/nccl_m2n/scripts/README.md."
+    "A wheel built against the ROCm SDK preloads it through nccl/_extensions/_rocm_init.py. "
+    "Against a source RCCL, set NCCL_M2N_RCCL_LIBRARY=<librccl.so.1> and LD_PRELOAD=<same path>, "
+    "and put bindings/nccl_m2n/rocm on PYTHONPATH: LD_PRELOAD alone leaves torch free to map its "
+    "own RCCL by absolute path, and that startup hook is what stops it. "
+    "See projects/rccl/contrib/nccl_m2n/scripts/README.md."
 )
 
 
 # Written next to the bundled library by the build (contrib/nccl_m2n/scripts/build.sh).
 GPU_ARCHS_FILE = "gpu_archs.txt"
+
+
+def check_companion(
+    companion: str, required: str, this: str, this_version: str, reinstall: str,
+    targets: tuple[str, ...] = ("gfx90a", "gfx942", "gfx950"),
+) -> None:
+    """Raise ImportError when the installed ``companion`` is not the one ``this`` needs.
+
+    ``nccl-extensions`` and ``nccl4py`` are both names NVIDIA publishes on PyPI, at higher
+    versions than this port's, and both distributions unpack into the same ``nccl`` namespace.
+    So a bare ``pip install`` of either replaces one half of the pair with CUDA code, which then
+    fails several imports later with something that names neither package. Say it here instead.
+
+    ``reinstall`` is the nccl-extensions local version the fix should name, which puts both
+    halves back whichever one is wrong, and ``targets`` the architectures this build
+    actually shipped a device extra for, since a run may select any subset.
+
+    The companion being absent is not an error: it is either a plain missing dependency, which
+    reports itself, or nccl4py installed on its own, which is supported.
+    """
+    import importlib.metadata as metadata
+
+    try:
+        found = metadata.version(companion)
+    except metadata.PackageNotFoundError:
+        return
+    if found == required:
+        return
+    raise ImportError(
+        f"{companion} {found} is installed, but {this} {this_version} needs "
+        f"{companion} {required}. PyPI carries NVIDIA's CUDA {companion} under the same name at "
+        f"a higher version, so a bare `pip install {companion}` replaces the ROCm port with it. "
+        "Reinstall the pair by its exact local version, from the directory the two wheels "
+        "are in, with the ROCm index for the SDK they pin:\n"
+        f'    pip install --find-links <wheel directory> --extra-index-url <ROCm index> '
+        f'--pre "nccl-extensions[device-{targets[0]}]=={reinstall}"\n'
+        f"({', '.join('device-' + t for t in targets)}, for the GPUs in this machine. "
+        "No index serves these wheels yet, so they come from a RCCL M2N wheels run.)"
+    )
 
 
 def _version_string(code: int) -> str:
@@ -203,6 +244,7 @@ __all__ = [
     "GPU_ARCHS_FILE",
     "MIN_RCCL_VERSION_CODE",
     "REQUIRED_SYMBOLS",
+    "check_companion",
     "check_gpu_archs",
     "check_loaded_library",
     "check_rccl",

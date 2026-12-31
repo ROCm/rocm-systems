@@ -14,6 +14,12 @@ export M2N_RCCL_HOME=$(readlink -m "${M2N_RCCL_HOME:-$WORK/rccl-install}")
 [[ -f $M2N_RCCL_HOME/include/nccl_device.h ]] || { echo "M2N_RCCL_HOME=$M2N_RCCL_HOME is not an RCCL install" >&2; exit 1; }
 OUT=$(readlink -m "${1:-$WORK/wheelhouse}")
 export CIBW_BUILD=${CIBW_BUILD:-cp310-* cp311-* cp312-* cp313-* cp314-*}
+# RFC0019: both wheels take this build as their local version label, pin it, and preload its
+# librccl. Empty, including set to empty on purpose, means a developer build against a system
+# ROCm, which declares no SDK dependency. Not derived from M2N_ROCM_DEVEL_VERSION, which only
+# pins the compiler: M2N_RCCL_HOME may hold an independently built RCCL, and a wheel must not
+# pin and preload an SDK's RCCL that is not the one libnccl_m2n.so was linked against.
+export ROCM_SDK_VERSION=${ROCM_SDK_VERSION-}
 # The RCCL install is mounted at the same path; host network because the default bridge may lack DNS.
 export CIBW_CONTAINER_ENGINE="docker; create_args: --network=host -v $M2N_RCCL_HOME:$M2N_RCCL_HOME:ro"
 # cibuildwheel copies its {project} into the container: stage only what the build needs, in the projects/rccl layout.
@@ -24,7 +30,8 @@ tar -C "$P" --exclude=build --exclude=__pycache__ --exclude='*.egg-info' -cf - b
   tar -C "$S" -xf -
 cd "$S"
 ${CIBUILDWHEEL:-cibuildwheel} --platform linux --output-dir "$OUT" bindings/nccl_m2n
-# The RCCL nccl4py port nccl.m2n depends on, for the same Python versions.
-CIBW_ENVIRONMENT="SETUPTOOLS_SCM_PRETEND_VERSION=${NCCL4PY_VERSION:-0.2.0+rocm}" CIBW_SKIP="*-musllinux_*" CIBW_ARCHS=x86_64 \
+# The RCCL nccl4py port nccl.m2n depends on, for the same Python versions. It takes the same
+# architecture list, so both wheels advertise one set of device extras.
+CIBW_ENVIRONMENT="ROCM_SDK_VERSION=$ROCM_SDK_VERSION M2N_GPU_ARCHS='$M2N_GPU_ARCHS'" CIBW_SKIP="*-musllinux_*" CIBW_ARCHS=x86_64 \
   CIBW_MANYLINUX_X86_64_IMAGE=manylinux_2_28 ${CIBUILDWHEEL:-cibuildwheel} --platform linux --output-dir "$OUT" bindings/nccl4py
 ls "$OUT"
