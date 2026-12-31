@@ -11,6 +11,7 @@ set(AMD_SMI_LIBS_TARGET "${AMD_SMI}_lib")
 set(CPACK_PACKAGE_NAME amd-smi-lib CACHE STRING "")
 
 set(BUILD_SHARED_LIBS ON CACHE BOOL "Build shared library (.so) or not.")
+option(AMDSMINIC_BUILD_SHARED_LIBS "Build amdsminic as a shared library" OFF)
 
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/" CACHE INTERNAL "Default module path.")
 ## Include common cmake modules
@@ -126,6 +127,12 @@ if(BUILD_PYTHON_WHEEL AND NOT BUILD_SHARED_LIBS)
     message(
         FATAL_ERROR
         "BUILD_PYTHON_WHEEL=ON requires BUILD_SHARED_LIBS=ON: the wheel ships a .so (libamd_smi_python.so) and the py-interface subdirectory only enters when BUILD_SHARED_LIBS=ON."
+    )
+endif()
+if(BUILD_PYTHON_WHEEL AND AMDSMINIC_BUILD_SHARED_LIBS)
+    message(
+        FATAL_ERROR
+        "BUILD_PYTHON_WHEEL=ON is incompatible with AMDSMINIC_BUILD_SHARED_LIBS=ON: shared amdsminic linkage is not supported for Python wheels because libamdsminic.so is not bundled in the wheel."
     )
 endif()
 

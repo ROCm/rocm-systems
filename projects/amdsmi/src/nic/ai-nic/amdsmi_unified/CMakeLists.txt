@@ -107,7 +107,17 @@ else()
     message(STATUS "libnl-3 not found: building without netlink transport backend")
 endif()
 
-add_library(amdsminic ${CPP_SRCS})
+if(AMDSMINIC_BUILD_SHARED_LIBS)
+    add_library(amdsminic SHARED ${CPP_SRCS})
+    set_target_properties(
+        amdsminic
+        PROPERTIES
+            VERSION "${SO_VERSION_STRING}"
+            SOVERSION "${MAJOR}"
+    )
+else()
+    add_library(amdsminic STATIC ${CPP_SRCS})
+endif()
 
 set_target_properties(
     amdsminic
