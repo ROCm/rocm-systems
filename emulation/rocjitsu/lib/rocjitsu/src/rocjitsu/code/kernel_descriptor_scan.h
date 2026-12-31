@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/kernel_descriptor_abi.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -41,6 +42,35 @@ inline constexpr uint64_t kKernargPreloadSkipBytes = 256;
 [[nodiscard]] std::optional<std::vector<uint64_t>>
 kernel_hardware_entry_candidates(const KernelDescriptorInfo &kernel, rocjitsu::IsaFamily arch,
                                  uint64_t text_size);
+
+/// @brief Whether @p symbol is an object ROCr loads as a kernel descriptor: an STT_OBJECT named
+/// `*.kd`, a bare `.kd` included, of any size and any binding but local. ROCr also loads a `.kd`
+/// of type STT_AMDGPU_HSA_KERNEL, which this does not match. @p strtab is the symbol table's
+/// string table.
+[[nodiscard]] bool declares_kernel_descriptor(const Elf64_Sym &symbol,
+                                              std::span<const char> strtab);
+
+/// @brief Whether the scan reads @p symbol as a kernel descriptor: a 64-byte object named
+/// `<kernel>.kd` with a nonempty kernel name, global or, when @p include_weak is set, weak.
+[[nodiscard]] bool names_kernel_descriptor(const Elf64_Sym &symbol, std::span<const char> strtab,
+                                           bool include_weak);
+
+/// @brief Virtual address of the kernel entry that the descriptor at @p file_offset names: the
+/// value of @p symbol plus the descriptor's signed entry offset. Empty when the descriptor does
+/// not fit in @p image or the sum is not representable.
+[[nodiscard]] std::optional<uint64_t> kernel_descriptor_entry_vaddr(std::span<const uint8_t> image,
+                                                                    uint64_t file_offset,
+                                                                    const Elf64_Sym &symbol);
+
+/// @brief File offset of the 64-byte kernel descriptor that @p symbol names.
+/// @details Empty unless the section the symbol names exists, has file bytes (not SHT_NOBITS), lies
+/// inside an image of @p image_size bytes, and holds the whole descriptor from the symbol's value.
+/// A descriptor near its section's end therefore cannot reach into the next section, a symbol
+/// without a section names no descriptor, and a zero-fill section's nominal file offset, which
+/// may be another section's, is never read as one.
+[[nodiscard]] std::optional<uint64_t>
+kernel_descriptor_file_offset(std::span<const Elf64_Shdr> sections, uint64_t image_size,
+                              const Elf64_Sym &symbol);
 
 /// @brief Locate every ".kd" descriptor whose entry lands in a selected executable section.
 ///

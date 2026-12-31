@@ -45,8 +45,9 @@ amdgpu::MesEngine *SoC::mes_engine() {
 }
 
 void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
-  if (session == statistics_ && gpu_index == statistics_gpu_index_)
+  if (session == statistics_ && gpu_index == statistics_gpu_index_) {
     return;
+  }
   if (execution_statistics_) {
     execution_statistics_->onShutdown();
     [[maybe_unused]] const bool removed = plugin_group_->remove(execution_statistics_);
@@ -55,14 +56,17 @@ void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
   }
   statistics_ = std::move(session);
   statistics_gpu_index_ = gpu_index;
-  if (statistics_)
+  if (statistics_) {
     statistics_->value.register_gpu(gpu_index);
+  }
   const auto scope = [&](std::string path) {
     return statistics_ ? statistics_->value.scope(std::move(path), gpu_index) : nullptr;
   };
-  for (amdgpu::Xcd *xcd : xcds_)
-    if (amdgpu::L2Cache *cache = xcd->l2_cache())
+  for (amdgpu::Xcd *xcd : xcds_) {
+    if (amdgpu::L2Cache *cache = xcd->l2_cache()) {
       cache->set_statistics(scope(cache->full_path()));
+    }
+  }
   for (amdgpu::ComputeUnitCore *cu : all_cus()) {
     cu->set_statistics(scope(cu->full_path()));
     cu->l1_scalar().set_statistics(scope(cu->full_path() + ".l1_scalar"));
@@ -112,10 +116,12 @@ void SoC::release_vm_resources() {
   queue_registry_.close_all();
   for_each_cp([](amdgpu::CommandProcessor *cp) { cp->shutdown(); });
   sdma_queue_scheduler_.shutdown();
-  for (amdgpu::ComputeUnitCore *cu : all_cus())
+  for (amdgpu::ComputeUnitCore *cu : all_cus()) {
     cu->finish_statistics();
-  if (execution_statistics_)
+  }
+  if (execution_statistics_) {
     execution_statistics_->onShutdown();
+  }
 }
 
 util::Result SoC::add_xcd(amdgpu::Xcd *xcd, util::DiagnosticEmitter emit_error) {
@@ -369,13 +375,15 @@ SoC::make_compute_plan(uint32_t /*ordinal*/, amdgpu::QueuePacketFormat /*format*
 }
 
 void SoC::set_plugin_group(std::shared_ptr<ExecutionPluginGroup> plugin_group) {
-  if (plugin_group && plugin_group == plugin_group_ && (!statistics_ || execution_statistics_))
+  if (plugin_group && plugin_group == plugin_group_ && (!statistics_ || execution_statistics_)) {
     return;
+  }
   ExecutionStatistics *incoming_statistics = nullptr;
   if (statistics_ && ExecutionStatistics::requested(statistics_->value)) {
     // Admission is a pre-run operation. Never append to the shared empty singleton.
-    if (!plugin_group || plugin_group == ExecutionPluginGroup::empty_group())
+    if (!plugin_group || plugin_group == ExecutionPluginGroup::empty_group()) {
       plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    }
     auto adapter = std::make_unique<ExecutionStatistics>(statistics_, statistics_gpu_index_);
     incoming_statistics = adapter.get();
     if (!plugin_group->add(std::move(adapter))) {
@@ -384,8 +392,9 @@ void SoC::set_plugin_group(std::shared_ptr<ExecutionPluginGroup> plugin_group) {
       util::Logger::warn("statistics adapter rejected: reserved plugin name rocjitsu_statistics");
     }
   }
-  if (execution_statistics_)
+  if (execution_statistics_) {
     execution_statistics_->onShutdown();
+  }
   execution_statistics_ = incoming_statistics;
   plugin_group_ = plugin_group ? plugin_group : ExecutionPluginGroup::empty_group();
   for (auto *xcd : xcds_) {

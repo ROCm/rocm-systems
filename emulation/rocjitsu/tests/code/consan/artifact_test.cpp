@@ -168,8 +168,9 @@ protected:
     facts_.original = {.sha256 = digest(original_), .bytes = original_.size()};
     facts_.prepared = {.sha256 = digest(prepared_), .bytes = prepared_.size()};
     for (ImageEntryFacts &entry : facts_.entries) {
-      if (!entry.selected)
+      if (!entry.selected) {
         continue;
+      }
       entry.selected->code_object_abi = abi;
       entry.selected->original = facts_.original;
       entry.selected->prepared = facts_.prepared;

@@ -131,8 +131,9 @@ inline bool rdna_non_depth_comparison(const VectorMemState &d) {
 // A non-depth comparison routes a zero integer texel through DST_SEL.
 inline std::array<uint32_t, 4> non_depth_comparison_result(const VectorMemState &d, bool gather) {
   std::array<uint32_t, 4> result{};
-  for (unsigned i = 0; i < d.buffer_components; ++i)
+  for (unsigned i = 0; i < d.buffer_components; ++i) {
     result[i] = ((d.buffer_selectors >> (gather ? 0 : 3 * i)) & 7u) == 1;
+  }
   return result;
 }
 
@@ -152,18 +153,21 @@ inline float rdna_depth_reference(const VectorMemState &d, float reference) {
 // Keep it below the midpoint for direct D16 conversion, e.g. 65519/65535.
 inline uint32_t rdna_unfiltered_d16_bits(const BufferFormat &format, uint32_t bits) {
   if ((format.number == BufferNumberFormat::Unorm || format.number == BufferNumberFormat::Snorm) &&
-      (bits & 0x7f801fffu) == 0x3f001000u)
+      (bits & 0x7f801fffu) == 0x3f001000u) {
     return bits - 1;
+  }
   return bits;
 }
 
 inline uint16_t d16_load_component(const VectorMemState &d, uint32_t bits) {
   const auto &format = d.decoded_buffer_format;
-  if (rdna_non_depth_comparison(d))
+  if (rdna_non_depth_comparison(d)) {
     return static_cast<uint16_t>(bits);
+  }
   if (buffer_format_is_integer(format.number)) {
-    if (d.buffer_format_encoding == BufferFormatEncoding::Gfx9)
+    if (d.buffer_format_encoding == BufferFormatEncoding::Gfx9) {
       return static_cast<uint16_t>(bits);
+    }
     return format.number == BufferNumberFormat::Uint
                ? static_cast<uint16_t>(std::min(bits, 0xffffu))
                : static_cast<uint16_t>(std::clamp(std::bit_cast<int32_t>(bits), -32768, 32767));
@@ -171,17 +175,20 @@ inline uint16_t d16_load_component(const VectorMemState &d, uint32_t bits) {
 
   const float value = std::bit_cast<float>(bits);
   if (format.number == BufferNumberFormat::Float && format.widths[0] == 32 && !d.image_bc &&
-      !d.image_bc_format)
+      !d.image_bc_format) {
     return util::f32_to_f16_rtz(value);
+  }
 
   // A 16-bit USCALED code can exceed the largest finite binary16 value.
   if (rdna_format(d.buffer_format_encoding) && format.number == BufferNumberFormat::Uscaled &&
-      format.widths[0] == 16)
+      format.widths[0] == 16) {
     return util::f32_to_f16(std::min(value, 65504.0f));
+  }
   if (rdna_format(d.buffer_format_encoding) && (!d.image_sample || d.image_sample->transfer) &&
       (!d.image_sampling || !d.graphics_sample || d.graphics_sample->gather ||
-       d.graphics_sample->tap_count < 4))
+       d.graphics_sample->tap_count < 4)) {
     return util::f32_to_f16(std::bit_cast<float>(rdna_unfiltered_d16_bits(format, bits)));
+  }
   return util::f32_to_f16(value);
 }
 

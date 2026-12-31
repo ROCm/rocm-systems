@@ -258,8 +258,9 @@ QueueReconfigureResult GpuQueueRegistry::reconfigure_queue(QueueHandle handle,
 
 QueueCuSelectionStatus GpuQueueRegistry::set_cu_mask(QueueHandle handle, const QueueCuMask &mask) {
   OperationLease queue = acquire_operation(handle);
-  if (!queue)
+  if (!queue) {
     return QueueCuSelectionStatus::Stale;
+  }
   std::lock_guard control(queue->control_mutex);
   return queue->binding->set_cu_mask(mask);
 }

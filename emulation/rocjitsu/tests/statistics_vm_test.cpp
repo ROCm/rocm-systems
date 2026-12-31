@@ -5,6 +5,9 @@
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/rocjitsu.h"
 #include "rocjitsu/stats/statistics.h"
+#include "rocjitsu/vm/amdgpu/command_processor.h"
+#include "rocjitsu/vm/amdgpu/dispatch_entry.h"
+#include "rocjitsu/vm/amdgpu/xcd_shard.h"
 #include "rocjitsu/vm/api.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
 #include "rocjitsu/vm/topology_assembly.h"
@@ -22,6 +25,7 @@
 #include <limits>
 #include <memory>
 #include <sstream>
+#include <string>
 #include <sys/mman.h>
 #include <thread>
 #include <utility>
@@ -30,7 +34,7 @@
 namespace {
 
 std::string statistics_vm_config(const std::string &directory, bool enabled = true,
-                                 uint32_t num_gpus = 2) {
+                                 uint32_t num_gpus = 2, uint32_t num_xcds = 1) {
   return std::format(R"({{
     "config_version": 1,
     "num_threads":1,"cpu_dispatch_threads":1,
@@ -41,13 +45,13 @@ std::string statistics_vm_config(const std::string &directory, bool enabled = tr
       "num_cu_per_sh":1,"num_sdma_engines":0,"local_mem_size":1048576}}}}}},
     "topology":{{"root":{{"name":"soc","type":"soc","children":[
       {{"name":"vram","type":"gpu_memory"}},
-      {{"name":"xcd0","type":"xcd","children":[
+      {{"name":"xcd[0:{}]","type":"xcd","children":[
         {{"name":"l2","type":"l2_cache"}},
         {{"name":"cp","type":"command_processor"}},
         {{"name":"se0","type":"shader_engine","children":[
           {{"name":"cu0","type":"compute_unit"}}]}}]}}]}}}}
   }})",
-                     enabled, directory, num_gpus);
+                     enabled, directory, num_gpus, num_xcds);
 }
 
 TEST(StatisticsVmTest, PassiveConfigDoesNotOpenOutputAndAllGpusShareSession) {
@@ -238,10 +242,11 @@ TEST(StatisticsVmTest, UnreadComputeRingsMakeQuiescentRunIncompleteWithoutChangi
     });
     ASSERT_NE(registration, 0u);
     cp->set_queue_debug_suspended(1, 0, true);
-    if (format == QueuePacketFormat::Pm4)
+    if (format == QueuePacketFormat::Pm4) {
       ASSERT_EQ(cp->notify_pm4_queue_doorbell(registration, 1), QueueSubmissionStatus::Accepted);
-    else
+    } else {
       cp->notify_queue_doorbell(registration, 0);
+    }
     ASSERT_EQ(rj_vm_run(vm.get(), nullptr), ROCJITSU_STATUS_SUCCESS);
     ASSERT_EQ(vm->engine->last_exit().reason, simdojo::ExitReason::COMPLETED);
     EXPECT_EQ(memory->read64(kReadPointer), 0u);
@@ -312,8 +317,9 @@ TEST(StatisticsVmTest, KfdClosePreservesUnreadWorkBeforeCancellingQueues) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (submitted &&
                std::atomic_ref<uint32_t>(pointers.read).load(std::memory_order_acquire) == 0 &&
-               std::chrono::steady_clock::now() < deadline)
+               std::chrono::steady_clock::now() < deadline) {
           std::this_thread::yield();
+        }
         rocjitsu::request_vm_shutdown(vm.get(), "statistics queue drain test");
         runner.join();
         EXPECT_EQ(run_status, ROCJITSU_STATUS_SUCCESS);
@@ -468,8 +474,9 @@ TEST(StatisticsVmTest, DisablingSessionUnbindsEveryGpuCacheAndComputeUnit) {
   std::vector<stats::ScopeHandle> scopes;
   for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
     rocjitsu::SoC *soc = vm->vm->soc(gpu);
-    for (rocjitsu::amdgpu::Xcd *xcd : soc->xcds())
+    for (rocjitsu::amdgpu::Xcd *xcd : soc->xcds()) {
       scopes.push_back(session->value.scope(xcd->l2_cache()->full_path(), gpu));
+    }
     for (rocjitsu::amdgpu::ComputeUnitCore *cu : soc->all_cus()) {
       scopes.push_back(session->value.scope(cu->full_path(), gpu));
       scopes.push_back(session->value.scope(cu->full_path() + ".l1_scalar", gpu));
@@ -506,8 +513,9 @@ TEST(StatisticsVmTest, DisablingSessionUnbindsEveryGpuCacheAndComputeUnit) {
   };
   const auto snapshot = [&] {
     std::ostringstream output;
-    for (const stats::ScopeHandle &scope : scopes)
+    for (const stats::ScopeHandle &scope : scopes) {
       scope->value.write_samples(output);
+    }
     return output.str();
   };
   ASSERT_NO_FATAL_FAILURE(access());
@@ -517,10 +525,126 @@ TEST(StatisticsVmTest, DisablingSessionUnbindsEveryGpuCacheAndComputeUnit) {
   ASSERT_TRUE(
       vm->vm->initialize_statistics(disabled, "node", simdojo::ExecMode::FUNCTIONAL).succeeded());
   EXPECT_FALSE(vm->vm->statistics());
-  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu)
+  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
     EXPECT_FALSE(vm->vm->soc(gpu)->statistics());
+  }
   ASSERT_NO_FATAL_FAILURE(access());
   EXPECT_EQ(snapshot(), before_disable);
+}
+
+TEST(StatisticsVmTest, PeerFanoutEntriesOnlyMarkIncompleteForUnpublishedWorkOrFaults) {
+  using namespace rocjitsu::amdgpu;
+  struct PeerCase {
+    const char *name;
+    DispatchPacketKind kind = DispatchPacketKind::Kernel;
+    uint32_t grid_wgs = 1;
+    bool published = false;
+    bool faulted = false;
+    bool expect_complete = true;
+  };
+  constexpr PeerCase cases[] = {
+      {.name = "empty kernel share"},
+      {.name = "barrier replica", .kind = DispatchPacketKind::NonKernel, .grid_wgs = 0},
+      {.name = "published kernel share", .grid_wgs = 2, .published = true},
+      {.name = "unpublished kernel share", .grid_wgs = 2, .expect_complete = false},
+      {.name = "unpublished PM4 indirect-buffer replica",
+       .kind = DispatchPacketKind::NonKernel,
+       .grid_wgs = 2,
+       .expect_complete = false},
+      {.name = "published PM4 indirect-buffer replica",
+       .kind = DispatchPacketKind::NonKernel,
+       .grid_wgs = 2,
+       .published = true},
+      {.name = "faulted empty kernel share", .faulted = true, .expect_complete = false},
+  };
+  for (const PeerCase &test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    for (const bool drain_inbox : {false, true}) {
+      if (test_case.published && !drain_inbox) {
+        continue;
+      }
+      SCOPED_TRACE(drain_inbox ? "drained queue" : "fanout inbox");
+      rocjitsu::test::ScopedTempDirectory temporary;
+      ASSERT_TRUE(temporary.initialize("rocjitsu-stats-peer-fanout-"));
+      const std::string json = statistics_vm_config(temporary.path(), true, 1, 2);
+      alignas(4096) std::array<uint8_t, 4096> ring{};
+      struct alignas(64) AqlPointers {
+        uint64_t read = 0;
+        uint64_t write = 0;
+      } pointers;
+      rj_vm_t *raw = nullptr;
+      ASSERT_EQ(rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_LOCAL, &raw),
+                ROCJITSU_STATUS_SUCCESS);
+      std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, rj_vm_destroy);
+      ASSERT_EQ(vm->soc->num_xcds(), 2u);
+      rocjitsu::SimulatedKfd *driver = vm->vm->driver();
+      kfd_ioctl_create_queue_args queue{};
+      queue.gpu_id = 9420;
+      queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+      queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+      queue.ring_size = sizeof(ring);
+      queue.read_pointer_address = reinterpret_cast<uint64_t>(&pointers.read);
+      queue.write_pointer_address = reinterpret_cast<uint64_t>(&pointers.write);
+      queue.queue_percentage = 100;
+      ASSERT_EQ(driver->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
+      const uint32_t pid = driver->local_process_id();
+      CommandProcessor *peer = vm->soc->xcd(1)->command_processor();
+      ASSERT_NE(peer, nullptr);
+      ASSERT_FALSE(vm->soc->has_pending_statistics_work(pid, queue.queue_id));
+
+      DispatchEntry entry{};
+      entry.dispatch_id = 1;
+      entry.queue_id = queue.queue_id;
+      entry.process_id = pid;
+      entry.kind = test_case.kind;
+      entry.fanout_peer = true;
+      if (test_case.grid_wgs != 0) {
+        entry.grid_completion = std::make_shared<GridCompletion>();
+        entry.grid_completion->grid_wgs = test_case.grid_wgs;
+        if (entry.is_non_kernel()) {
+          entry.aql_pm4_ib_address = 0x1000;
+          entry.aql_pm4_ib_dwords = 1;
+          entry.total_wgs = entry.dispatched_wgs = 1;
+        } else {
+          entry.total_wgs = test_case.grid_wgs;
+          entry.apply_shard(XcdShard(1, 2));
+        }
+        if (test_case.faulted) {
+          entry.grid_completion->mark_faulted();
+        }
+        if (test_case.published) {
+          entry.dispatched_wgs = entry.completed_wgs = entry.total_wgs;
+          entry.grid_share_published = true;
+          EXPECT_FALSE(entry.grid_completion->publish_share(entry.total_wgs));
+        }
+        if (test_case.expect_complete) {
+          const uint32_t owner_wgs = test_case.grid_wgs - entry.total_wgs;
+          ASSERT_TRUE(entry.grid_completion->publish_share(owner_wgs));
+        }
+      }
+      peer->accept_fanout_shard(std::move(entry));
+
+      if (drain_inbox) {
+        peer->drain_fanout_inbox_for_test();
+      }
+      EXPECT_EQ(peer->has_pending_statistics_work(pid, queue.queue_id), !test_case.expect_complete);
+      EXPECT_EQ(vm->soc->has_pending_statistics_work(pid, queue.queue_id),
+                !test_case.expect_complete);
+
+      vm->vm->statistics()->value.mark_run_complete();
+      const std::string output_path = vm->vm->statistics()->value.output_path();
+      kfd_ioctl_destroy_queue_args destroy{};
+      destroy.queue_id = queue.queue_id;
+      ASSERT_EQ(driver->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+      ASSERT_EQ(rj_vm_destroy_checked(vm.get()), ROCJITSU_STATUS_SUCCESS);
+      (void)vm.release();
+      std::ifstream input(output_path);
+      const std::string output{std::istreambuf_iterator<char>(input), {}};
+      EXPECT_NE(output.find(std::format("\"record\":\"session_end\",\"complete\":{}",
+                                        test_case.expect_complete)),
+                std::string::npos);
+    }
+  }
 }
 
 } // namespace

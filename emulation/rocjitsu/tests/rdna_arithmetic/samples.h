@@ -39,8 +39,9 @@ public:
   uint64_t trapsts = capture_hash_seed;
 
   void add(const Form &form) {
-    for (auto word : form.encoding())
+    for (auto word : form.encoding()) {
       registers = capture_hash_word(registers, word);
+    }
   }
   void add(std::span<const uint32_t> state) {
     for (unsigned i = 0; i < state.size(); ++i) {
@@ -94,8 +95,9 @@ constexpr uint32_t kGfx11OnlyMode = 0x300;
 inline void registers(uint32_t *p, unsigned w, unsigned sample, bool scalar, bool matrix,
                       bool gfx12) {
   const uint32_t seed = mix(sample + 1);
-  for (unsigned j = 0; j < 8; j++)
+  for (unsigned j = 0; j < 8; j++) {
     p[j] = mix(seed + j);
+  }
   if (scalar && sample < std::size(kEdge)) {
     p[4] = kEdge[sample];
     p[6] = kEdge[(sample * 17 + 3) % std::size(kEdge)];
@@ -114,9 +116,10 @@ inline void registers(uint32_t *p, unsigned w, unsigned sample, bool scalar, boo
   p[13] = sample % 7 == 6 ? 0x42 : 0;
   p[14] = sample & 1;
   p[15] = 2;
-  if (scalar)
+  if (scalar) {
     return;
-  for (unsigned r = 0; r < kInputVgprs; r++)
+  }
+  for (unsigned r = 0; r < kInputVgprs; r++) {
     for (unsigned lane = 0; lane < w; lane++) {
       // GFX11 WMMA requires A and B replicated every 16 lanes.
       const unsigned l = matrix && !gfx12 && r >= 8 && r < 24 ? lane % 16 : lane;
@@ -126,19 +129,22 @@ inline void registers(uint32_t *p, unsigned w, unsigned sample, bool scalar, boo
         // Sparse WMMA uses v24 for eight ordered pairs of distinct two-bit indices.
         constexpr uint32_t pairs[] = {4, 8, 12, 9, 13, 14};
         value = 0;
-        for (unsigned n = 0; n < 8; ++n)
+        for (unsigned n = 0; n < 8; ++n) {
           value |= pairs[mix(x + n) % std::size(pairs)] << (4 * n);
+        }
       }
       p[kScalarWords + w * r + lane] = value;
     }
+  }
 }
 
 // One 64-byte triangle node, one 64-byte Box16 and one 128-byte Box32.
 inline std::array<uint32_t, 64> nodes() {
   std::array<uint32_t, 64> data{};
   constexpr float vertices[] = {0, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 2, 1};
-  for (unsigned j = 0; j < std::size(vertices); j++)
+  for (unsigned j = 0; j < std::size(vertices); j++) {
     data[j] = std::bit_cast<uint32_t>(vertices[j]);
+  }
   data[15] = 0x09090909;
   for (unsigned i = 0; i < 4; i++) {
     data[16 + i] = data[32 + i] = 8 * i + 16;
@@ -147,8 +153,9 @@ inline std::array<uint32_t, 64> nodes() {
     data[21 + 3 * i] = 0x3c003c00;
     data[22 + 3 * i] = 0x40003c00;
     const float bounds[] = {-1, -1, float(4 - i), 1, 1, float(5 - i)};
-    for (unsigned j = 0; j < std::size(bounds); j++)
+    for (unsigned j = 0; j < std::size(bounds); j++) {
       data[36 + 6 * i + j] = std::bit_cast<uint32_t>(bounds[j]);
+    }
   }
   // The last child's near Z lies one ULP beyond a unit ray extent.
   // Adjacent samples alternate GROW while keeping that extent fixed.
@@ -207,8 +214,9 @@ inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view 
   for (unsigned l = 0; l < w; l++) {
     const unsigned tag = (l + sample) % 6;
     reg(8, l) = (tag < 4 ? 0 : tag == 4 ? 8 : 16) | tag;
-    if (wide)
+    if (wide) {
       reg(9, l) = pointer_flags ? (mix(l + sample) & 1023) << 22 : 0;
+    }
     reg(extent, l) = std::bit_cast<uint32_t>(float(1 + (sample / 2) % 6));
     reg(origin, l) = std::bit_cast<uint32_t>(float(l % 13) * 0.125f);
     reg(origin + 1, l) = std::bit_cast<uint32_t>(float(l % 5) * 0.25f);
@@ -241,8 +249,9 @@ public:
   Samples(unsigned w, bool gfx12, bool scalar, bool matrix = false)
       : count(scalar ? 128 : 20), in(kScalarWords + (scalar ? 0 : kInputVgprs * w)),
         out(kScalarWords + (scalar ? 0 : kOutputVgprs * w)), inputs(count * in) {
-    for (unsigned i = 0; i < count; i++)
+    for (unsigned i = 0; i < count; i++) {
       registers(inputs.data() + i * in, w, i, scalar, matrix, gfx12);
+    }
   }
 
   void setup_image(unsigned w, GraphicsIsa isa, const Instruction &inst, const Form &form) {
@@ -263,12 +272,15 @@ public:
       : scalar(w, gfx12, true), vector(w, gfx12, false), matrix(w, gfx12, false, true),
         image(w, gfx12, false), gfx12(gfx12) {}
   Samples &batch(const Instruction &ins) {
-    if (ins.name.starts_with("S_") || ins.name.starts_with("V_S_"))
+    if (ins.name.starts_with("S_") || ins.name.starts_with("V_S_")) {
       return scalar;
-    if (ins.name.starts_with(gfx12 ? "V_SWMMAC_" : "V_WMMA_"))
+    }
+    if (ins.name.starts_with(gfx12 ? "V_SWMMAC_" : "V_WMMA_")) {
       return matrix;
-    if (ins.name.starts_with("IMAGE_"))
+    }
+    if (ins.name.starts_with("IMAGE_")) {
       return image;
+    }
     return vector;
   }
 };

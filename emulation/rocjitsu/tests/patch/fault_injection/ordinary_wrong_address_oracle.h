@@ -52,8 +52,10 @@ inline std::vector<uint8_t> make_ordinary_address_fallthrough_elf(const Ordinary
   image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   const uint64_t text_size = words.size() * sizeof(uint32_t);
   if (!add_ordinary_function_symbol(image, 0, split_functions ? 24 : text_size, "test_kernel") ||
-      (split_functions && !add_ordinary_function_symbol(image, 24, text_size - 24, "cache_helper")))
+      (split_functions &&
+       !add_ordinary_function_symbol(image, 24, text_size - 24, "cache_helper"))) {
     return {};
+  }
   return image;
 }
 
@@ -86,8 +88,9 @@ rdna4_ordinary_address_parity_cases(const OrdinaryTargetCase &fixture) {
     const uint64_t offset = shared ? 512 : 0;
     std::vector<uint8_t> image =
         shared ? make_shared_ordinary_elf(fixture) : make_ordinary_elf(fixture);
-    if (!zero_ordinary_function_size(image, offset))
+    if (!zero_ordinary_function_size(image, offset)) {
       image.clear();
+    }
     cases.push_back({.image = std::move(image),
                      .kernel = shared ? "test_kernel0" : "test_kernel",
                      .offset = offset,
@@ -124,8 +127,9 @@ inline std::vector<uint8_t> make_cdna5_ordinary_address_elf(const OrdinaryTarget
 inline std::array<uint32_t, 3> modern_ordinary_address_words(const OrdinaryTargetCase &fixture,
                                                              uint32_t scope = 2, int32_t offset = 0,
                                                              bool modifiers = false) {
-  if (fixture.arch == IsaFamily::Cdna5)
+  if (fixture.arch == IsaFamily::Cdna5) {
     return cdna5_ordinary_address_words(scope, offset, modifiers);
+  }
   const uint8_t flag = static_cast<uint8_t>(modifiers);
   return rdna4::build_vglobal(rdna4::kGlobalLoadB32Vglobal,
                               {.saddr = 4,
@@ -152,23 +156,29 @@ inline std::vector<uint8_t> make_modern_ordinary_address_elf(const OrdinaryTarge
 inline std::optional<uint64_t> ordinary_emitted_guest(const Section &text, uint64_t source_offset,
                                                       rj_code_target_id_t target) {
   if (source_offset > text.size() || text.size() - source_offset < 4 ||
-      source_offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 4)
+      source_offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 4) {
     return std::nullopt;
+  }
   uint32_t word = 0;
   std::memcpy(&word, text.data() + source_offset, sizeof(word));
   std::unique_ptr<Decoder> decoder = Decoder::create(default_isa_target_registry(), target);
-  if (!decoder)
+  if (!decoder) {
     return std::nullopt;
+  }
   const DecodeResult decoded = decoder->decode_window(std::span(&word, 1), source_offset);
-  if (decoded.failed() || decoded.value()->size() != 4 || decoded.value()->mnemonic() != "s_branch")
+  if (decoded.failed() || decoded.value()->size() != 4 ||
+      decoded.value()->mnemonic() != "s_branch") {
     return std::nullopt;
+  }
   const std::optional<int64_t> delta = decoded.value()->branch_offset_bytes();
   const int64_t base = static_cast<int64_t>(source_offset + 4);
-  if (!delta || (*delta > 0 && base > std::numeric_limits<int64_t>::max() - *delta))
+  if (!delta || (*delta > 0 && base > std::numeric_limits<int64_t>::max() - *delta)) {
     return std::nullopt;
+  }
   const int64_t destination = base + *delta;
-  if (destination < 0 || static_cast<uint64_t>(destination) > text.size())
+  if (destination < 0 || static_cast<uint64_t>(destination) > text.size()) {
     return std::nullopt;
+  }
   return static_cast<uint64_t>(destination);
 }
 
@@ -178,11 +188,13 @@ inline bool ordinary_wrong_address_output_matches(const FaultMutationContext &so
                                                   uint64_t selected_offset, uint32_t byte_delta,
                                                   std::span<const uint8_t> candidate) {
   if (source.source().text_sections().size() != 1 || byte_delta == 0 || byte_delta % 4 != 0 ||
-      byte_delta > 0x7fffff)
+      byte_delta > 0x7fffff) {
     return false;
+  }
   const Section &original_text = *source.source().text_sections().front();
-  if (selected_offset > original_text.size() || original_text.size() - selected_offset < 12)
+  if (selected_offset > original_text.size() || original_text.size() - selected_offset < 12) {
     return false;
+  }
   const auto *original = reinterpret_cast<const uint8_t *>(original_text.data());
   std::array<uint32_t, 3> original_words = {};
   std::memcpy(original_words.data(), original + selected_offset, sizeof(original_words));
@@ -190,8 +202,9 @@ inline bool ordinary_wrong_address_output_matches(const FaultMutationContext &so
   const int64_t old_offset = encoded >= 0x800000u ? static_cast<int64_t>(encoded) - 0x1000000
                                                   : static_cast<int64_t>(encoded);
   const int64_t next = old_offset + byte_delta;
-  if (next < -0x800000 || next > 0x7fffff || next % 4 != 0)
+  if (next < -0x800000 || next > 0x7fffff || next % 4 != 0) {
     return false;
+  }
   std::array<uint32_t, 3> expected_words = original_words;
   expected_words[2] =
       (original_words[2] & 0xffu) | ((static_cast<uint32_t>(next) & 0xffffffu) << 8);
@@ -203,27 +216,32 @@ inline bool ordinary_wrong_address_output_matches(const FaultMutationContext &so
       .offset = selected_offset, .expected = expected_source, .replacement = replacement}};
   const IsaTargetDescriptor *target =
       default_isa_target_registry().find(source.source().target_id());
-  if (!target)
+  if (!target) {
     return false;
+  }
   const std::optional<std::vector<uint8_t>> expected =
       expected_replacement_image(source.source(), edits, target->family);
-  if (!expected || !std::ranges::equal(*expected, candidate))
+  if (!expected || !std::ranges::equal(*expected, candidate)) {
     return false;
+  }
   const FaultMutationContext mutant(candidate);
   if (!mutant.source().is_valid() || mutant.source().text_sections().size() != 1 ||
       mutant.source().target_id() != source.source().target_id() ||
-      !descriptors_preserved(source, mutant))
+      !descriptors_preserved(source, mutant)) {
     return false;
+  }
   const Section &text = *mutant.source().text_sections().front();
   const std::optional<uint64_t> guest =
       ordinary_emitted_guest(text, selected_offset, source.source().target_id());
-  if (!guest || *guest > text.size() || text.size() - *guest < 16)
+  if (!guest || *guest > text.size() || text.size() - *guest < 16) {
     return false;
+  }
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), source.source().target_id());
   if (!decoder || !branch_reaches(*decoder, text, selected_offset, *guest) ||
-      !branch_reaches(*decoder, text, *guest + 12, selected_offset + 12))
+      !branch_reaches(*decoder, text, *guest + 12, selected_offset + 12)) {
     return false;
+  }
   std::array<uint32_t, 3> guest_words = {};
   std::memcpy(guest_words.data(), text.data() + *guest, sizeof(guest_words));
   const DecodeResult before = decoder->decode_window(original_words, selected_offset);
@@ -234,8 +252,9 @@ inline bool ordinary_wrong_address_output_matches(const FaultMutationContext &so
       before.value()->opcode() != after.value()->opcode() ||
       before.value()->num_src_operands() != after.value()->num_src_operands() ||
       before.value()->num_dst_operands() != after.value()->num_dst_operands() ||
-      guest_words != expected_words)
+      guest_words != expected_words) {
     return false;
+  }
   for (int index = 0; index < before.value()->num_operands(); ++index) {
     const Operand *old_operand =
         index < before.value()->num_src_operands()
@@ -248,8 +267,9 @@ inline bool ordinary_wrong_address_output_matches(const FaultMutationContext &so
     if (!old_operand || !new_operand ||
         old_operand->encoding_value() != new_operand->encoding_value() ||
         old_operand->size_bits() != new_operand->size_bits() ||
-        old_operand->decoded_vgpr() != new_operand->decoded_vgpr())
+        old_operand->decoded_vgpr() != new_operand->decoded_vgpr()) {
       return false;
+    }
   }
   return true;
 }

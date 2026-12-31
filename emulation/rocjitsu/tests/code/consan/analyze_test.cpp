@@ -710,8 +710,9 @@ TEST_F(ConSanAnalysis, DualCoincidentReadsCountConcreteRequestsAndAttributeRetai
         EXPECT_EQ(read.offset, 3 * width);
         EXPECT_EQ(read.width, width);
         EXPECT_LE(read.range_id, 1u);
-        if (read.range_id <= 1)
+        if (read.range_id <= 1) {
           read_range_mask |= 1u << read.range_id;
+        }
         EXPECT_EQ(write.site, 1u);
         EXPECT_EQ(write.access, AccessKind::Write);
         EXPECT_EQ(write.wave, 1u);
@@ -996,8 +997,9 @@ TEST_F(ConSanAnalysis, AtomicOverlapUsesOrdinaryPeersAndRetainsTheSavedAccessRol
   };
   // The atomic covers [4, 8). Exercise the equal-range bucket and both sides
   // of the range sweep, including an adjacent ordinary access.
-  for (const AccessKind ordinary : {AccessKind::Read, AccessKind::Write})
-    for (const PeerRange peer : {PeerRange{4, 4, true}, {0, 8, true}, {6, 2, true}, {8, 4, false}})
+  for (const AccessKind ordinary : {AccessKind::Read, AccessKind::Write}) {
+    for (const PeerRange peer :
+         {PeerRange{4, 4, true}, {0, 8, true}, {6, 2, true}, {8, 4, false}}) {
       for (const uint32_t atomic_site : {0u, 1u}) {
         SCOPED_TRACE(::testing::Message()
                      << "atomic site " << atomic_site << " peer " << uint32_t(ordinary)
@@ -1031,12 +1033,15 @@ TEST_F(ConSanAnalysis, AtomicOverlapUsesOrdinaryPeersAndRetainsTheSavedAccessRol
                     std::string::npos);
         }
       }
+    }
+  }
 }
 
 TEST_F(ConSanAnalysis, AtomicPeersAndSameWaveOrdinaryAccessDoNotFormCandidates) {
   Manifest &manifest = test::manifest(capture_.header);
-  for (auto &site : manifest.sites)
+  for (auto &site : manifest.sites) {
     site.access = AccessKind::Atomic;
+  }
   workgroups(1, 950, 64);
   access(0, 0, 1, 4, 3);
   access(1, 1, 1, 4, 3);
@@ -1592,8 +1597,9 @@ TEST_F(ConSanAnalysis, AtomicOrdinaryOverlapRequiresACompleteBarrierWitnessToBeO
   access(1, 1, 1);
   barrier();
   for (const bool complete : {true, false}) {
-    if (!complete)
+    if (!complete) {
       wire::write_u32(capture_.executions[0].report, completion(1) + wire::kSyncCommit, 0);
+    }
     const auto result = analyze();
     ASSERT_TRUE(result.succeeded()) << error_.message();
     const auto &execution = result.value().executions.front();
@@ -1672,8 +1678,9 @@ TEST_F(ConSanAnalysis, SelectedSharedPremiseSurvivesBothCompleteAndMissingOrderi
   flat.original_size = flat.prepared_guest_size = 12;
   barrier();
   for (const bool completed : {true, false}) {
-    if (!completed)
+    if (!completed) {
       wire::write_u32(capture_.executions.front().report, completion(1) + wire::kSyncCommit, 0);
+    }
     const auto result = analyze();
     ASSERT_TRUE(result.succeeded()) << error_.message();
     const auto &execution = result.value().executions.front();
@@ -2157,18 +2164,21 @@ TEST_F(ConSanAnalysis, TensorOrderingRequiresTheIdleWavesCompletionInBothDirecti
 
     // Wave 2 participates in the WG barrier without recording any accesses.
     wire::write_u32(report, row(2) + wire::kRowFinalPhase, 1);
-    for (uint32_t wave = 0; wave < 3; ++wave)
+    for (uint32_t wave = 0; wave < 3; ++wave) {
       wire::write_u32(report, completion(wave) + wire::kSyncParticipants, 3);
+    }
 
     enum class Witness { Complete, Absent, WrongOccurrence };
     for (const Witness witness : {Witness::Complete, Witness::Absent, Witness::WrongOccurrence}) {
       SCOPED_TRACE(static_cast<unsigned>(witness));
       auto slot = report.begin() + completion(2);
       std::copy_n(report.begin() + completion(1), kSyncRecordBytes, slot);
-      if (witness == Witness::Absent)
+      if (witness == Witness::Absent) {
         std::fill_n(slot, kSyncRecordBytes, 0);
-      if (witness == Witness::WrongOccurrence)
+      }
+      if (witness == Witness::WrongOccurrence) {
         wire::write_u32(report, completion(2) + wire::kSyncOccurrence, 2);
+      }
       const auto result = analyze();
       ASSERT_TRUE(result.succeeded()) << error_.message();
       const auto &execution = result.value().executions.front();
@@ -2356,8 +2366,9 @@ TEST_F(ConSanAnalysis, DamagedAcyclicStoreReservationKeepsCollisionAndCrossWaveW
       wire::write_u32(report, record(0, 0, 1) + wire::kRecordFlags, 0);
     }
     for (const bool peer : {false, true}) {
-      if (peer)
+      if (peer) {
         access(1, 1, 1);
+      }
       const FailureOr<LdsRaceResult> result =
           analyze({.examples = 0, .suppress_uniform_store_collisions = true});
       ASSERT_TRUE(result.succeeded()) << error_.message();
@@ -2386,8 +2397,9 @@ TEST_F(ConSanAnalysis, RepeatedStoreUsesCommittedOccurrenceIdentityForDamagedBan
   access(0, 0, 1, 4, 2, 1);
   wire::write_u32(report, record(0, 0, 1) + wire::kRecordFlags, 0);
   for (const bool identified : {true, false}) {
-    if (!identified)
+    if (!identified) {
       wire::write_u32(report, record(0, 0, 1) + wire::kRecordCommit, 0);
+    }
     const FailureOr<LdsRaceResult> result =
         analyze({.examples = 0, .suppress_uniform_store_collisions = true});
     ASSERT_TRUE(result.succeeded()) << error_.message();
@@ -3460,25 +3472,29 @@ TEST_F(ConSanAnalysis, FreshCliSeparatesResultsFromRequestedExitPolicies) {
     file.close();
     ASSERT_TRUE(file);
     std::string baseline;
-    for (const bool fail_on_findings : {false, true})
+    for (const bool fail_on_findings : {false, true}) {
       for (const bool require_complete : {false, true}) {
         SCOPED_TRACE(fail_on_findings);
         SCOPED_TRACE(require_complete);
         std::vector<std::string> command = {CONSAN_ANALYZER_FIXTURE, "capture.bin"};
-        if (fail_on_findings)
+        if (fail_on_findings) {
           command.emplace_back("--fail-on-findings");
-        if (require_complete)
+        }
+        if (require_complete) {
           command.emplace_back("--require-complete");
+        }
         std::vector<char *> arguments;
-        for (std::string &argument : command)
+        for (std::string &argument : command) {
           arguments.push_back(argument.data());
+        }
         arguments.push_back(nullptr);
         const pid_t child = ::fork();
         ASSERT_GE(child, 0);
         if (child == 0) {
           const int output = ::open(output_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
-          if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0)
+          if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0) {
             std::_Exit(90);
+          }
           ::close(output);
           ::execv(arguments.front(), arguments.data());
           std::_Exit(91);
@@ -3499,16 +3515,19 @@ TEST_F(ConSanAnalysis, FreshCliSeparatesResultsFromRequestedExitPolicies) {
         EXPECT_NE(rendered.find(std::string("\"verdict\":\"") +
                                 (findings ? "findings" : "no_observed_findings") + "\""),
                   std::string::npos);
-        if (performed == "performed")
+        if (performed == "performed") {
           EXPECT_NE(rendered.find("\"valid_observations\":" + std::to_string(observations)),
                     std::string::npos);
-        else
+        } else {
           EXPECT_NE(rendered.find("\"executions\":[]"), std::string::npos);
-        if (!fail_on_findings && !require_complete)
+        }
+        if (!fail_on_findings && !require_complete) {
           baseline = rendered;
-        else
+        } else {
           EXPECT_EQ(rendered, baseline);
+        }
       }
+    }
   };
   // An executed dispatch with no committed LDS observations still ran analysis.
   execute("performed", true, 0, false);
@@ -3632,9 +3651,10 @@ TEST_F(ConSanAnalysis, MixedLdsScopesReplayWithPerEntryOrderingAndRenderIdentity
   // Each execution uses its own scope-dependent row layout.
   EXPECT_LT(layout.value().row_stride, stride_);
   stride_ = layout.value().row_stride;
-  for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave)
+  for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave) {
     wire::write_u32(execution.report, row(wave) + wire::kRowStatus,
                     wire::kRowEntered | wire::kRowExited);
+  }
   capture_.executions.push_back(std::move(execution));
   access(0, 0, 1, 0, 1, 0, 1);
   access(1, 1, 1, 0, 1, 0, 1);

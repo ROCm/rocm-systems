@@ -50,12 +50,14 @@ constexpr std::optional<DstFormat> format_of(uint32_t elem_size, uint32_t num_el
                                              bool sign_extend, bool d16_hi, bool d16_lo) {
   const uint32_t stride = elem_size * num_elems;
   if (elem_size >= 4) {
-    if (elem_size % 4 != 0 || stride == 0 || stride > kMaxStride)
+    if (elem_size % 4 != 0 || stride == 0 || stride > kMaxStride) {
       return std::nullopt;
+    }
     return DstFormat{.elem_size = 4, .num_elems = static_cast<uint8_t>(stride / 4)};
   }
-  if ((elem_size != 1 && elem_size != 2) || num_elems != 1 || (d16_hi && d16_lo))
+  if ((elem_size != 1 && elem_size != 2) || num_elems != 1 || (d16_hi && d16_lo)) {
     return std::nullopt;
+  }
   return DstFormat{.elem_size = static_cast<uint8_t>(elem_size),
                    .num_elems = 1,
                    .sign_extend = sign_extend,
@@ -81,16 +83,20 @@ constexpr uint32_t array_format(const DstFormat &f) {
     }
   }
   if (f.elem_size == 1) {
-    if (f.d16_hi)
+    if (f.d16_hi) {
       return f.sign_extend ? RJ_INTERNAL_ARRAY_WB_D16_HI_I8 : RJ_INTERNAL_ARRAY_WB_D16_HI_U8;
-    if (f.d16_lo)
+    }
+    if (f.d16_lo) {
       return f.sign_extend ? RJ_INTERNAL_ARRAY_WB_D16_LO_I8 : RJ_INTERNAL_ARRAY_WB_D16_LO_U8;
+    }
     return f.sign_extend ? RJ_INTERNAL_ARRAY_WB_I8 : RJ_INTERNAL_ARRAY_WB_U8;
   }
-  if (f.d16_hi)
+  if (f.d16_hi) {
     return RJ_INTERNAL_ARRAY_WB_D16_HI_B16;
-  if (f.d16_lo)
+  }
+  if (f.d16_lo) {
     return RJ_INTERNAL_ARRAY_WB_D16_LO_B16;
+  }
   return f.sign_extend ? RJ_INTERNAL_ARRAY_WB_I16 : RJ_INTERNAL_ARRAY_WB_U16;
 }
 
