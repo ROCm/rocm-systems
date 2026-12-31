@@ -178,6 +178,7 @@ __global__ void CountFillMismatches(const unsigned char* dst, Region region, siz
 // Sets `region` of `base` with `api` and waits for the memset to complete.
 void DoMemset(MemsetApi api, unsigned char* base, const Region& region, hipStream_t stream) {
   unsigned char* const dst = base + region.start;
+  const hipDeviceptr_t dptr = reinterpret_cast<hipDeviceptr_t>(dst);
   const size_t count = region.width;
   switch (api) {
     case MemsetApi::kMemset:
@@ -187,22 +188,22 @@ void DoMemset(MemsetApi api, unsigned char* base, const Region& region, hipStrea
       HIP_CHECK(hipMemsetAsync(dst, kValue8, count, stream));
       break;
     case MemsetApi::kMemsetD8:
-      HIP_CHECK(hipMemsetD8(dst, kValue8, count));
+      HIP_CHECK(hipMemsetD8(dptr, kValue8, count));
       return;
     case MemsetApi::kMemsetD8Async:
-      HIP_CHECK(hipMemsetD8Async(dst, kValue8, count, stream));
+      HIP_CHECK(hipMemsetD8Async(dptr, kValue8, count, stream));
       break;
     case MemsetApi::kMemsetD16:
-      HIP_CHECK(hipMemsetD16(dst, kValue16, count));
+      HIP_CHECK(hipMemsetD16(dptr, kValue16, count));
       return;
     case MemsetApi::kMemsetD16Async:
-      HIP_CHECK(hipMemsetD16Async(dst, kValue16, count, stream));
+      HIP_CHECK(hipMemsetD16Async(dptr, kValue16, count, stream));
       break;
     case MemsetApi::kMemsetD32:
-      HIP_CHECK(hipMemsetD32(dst, static_cast<int>(kValue32), count));
+      HIP_CHECK(hipMemsetD32(dptr, static_cast<int>(kValue32), count));
       return;
     case MemsetApi::kMemsetD32Async:
-      HIP_CHECK(hipMemsetD32Async(dst, static_cast<int>(kValue32), count, stream));
+      HIP_CHECK(hipMemsetD32Async(dptr, static_cast<int>(kValue32), count, stream));
       break;
     case MemsetApi::kMemset2D:
       HIP_CHECK(hipMemset2D(dst, region.pitch, kValue8, region.width, region.height));
@@ -211,25 +212,25 @@ void DoMemset(MemsetApi api, unsigned char* base, const Region& region, hipStrea
       HIP_CHECK(hipMemset2DAsync(dst, region.pitch, kValue8, region.width, region.height, stream));
       break;
     case MemsetApi::kMemsetD2D8:
-      HIP_CHECK(hipMemsetD2D8(dst, region.pitch, kValue8, region.width, region.height));
+      HIP_CHECK(hipMemsetD2D8(dptr, region.pitch, kValue8, region.width, region.height));
       return;
     case MemsetApi::kMemsetD2D8Async:
       HIP_CHECK(
-          hipMemsetD2D8Async(dst, region.pitch, kValue8, region.width, region.height, stream));
+          hipMemsetD2D8Async(dptr, region.pitch, kValue8, region.width, region.height, stream));
       break;
     case MemsetApi::kMemsetD2D16:
-      HIP_CHECK(hipMemsetD2D16(dst, region.pitch, kValue16, region.width, region.height));
+      HIP_CHECK(hipMemsetD2D16(dptr, region.pitch, kValue16, region.width, region.height));
       return;
     case MemsetApi::kMemsetD2D16Async:
       HIP_CHECK(
-          hipMemsetD2D16Async(dst, region.pitch, kValue16, region.width, region.height, stream));
+          hipMemsetD2D16Async(dptr, region.pitch, kValue16, region.width, region.height, stream));
       break;
     case MemsetApi::kMemsetD2D32:
-      HIP_CHECK(hipMemsetD2D32(dst, region.pitch, kValue32, region.width, region.height));
+      HIP_CHECK(hipMemsetD2D32(dptr, region.pitch, kValue32, region.width, region.height));
       return;
     case MemsetApi::kMemsetD2D32Async:
       HIP_CHECK(
-          hipMemsetD2D32Async(dst, region.pitch, kValue32, region.width, region.height, stream));
+          hipMemsetD2D32Async(dptr, region.pitch, kValue32, region.width, region.height, stream));
       break;
     case MemsetApi::kMemset3D:
       HIP_CHECK(hipMemset3D(make_hipPitchedPtr(dst, region.pitch, region.width, region.rows),
