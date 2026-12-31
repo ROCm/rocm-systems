@@ -392,14 +392,34 @@ def _rank_1_dies_in_barrier(rank, nranks, uid, backend, barrier):
     return "done"
 
 
+RUN_RANKS_ENV = ("NCCL_GIN_TYPE", "NCCL_CUMEM_ENABLE")
+
+
 def _run_ranks_harness(monkeypatch):
     """The harness, with the variables run_ranks sets restored after the test."""
-    for var in ("NCCL_GIN_TYPE", "NCCL_CUMEM_ENABLE"):
-        if var in os.environ:
-            monkeypatch.setenv(var, os.environ[var])
-        else:
-            monkeypatch.delenv(var, raising=False)
+    for var in RUN_RANKS_ENV:
+        value = os.environ.get(var)
+        # delenv alone records nothing to restore when the variable is unset.
+        monkeypatch.setenv(var, value or "")
+        if value is None:
+            monkeypatch.delenv(var)
     return _harness(monkeypatch)
+
+
+@pytest.mark.parametrize("value", [None, "0"])
+def test_run_ranks_env_is_restored(value):
+    """What run_ranks sets does not outlive the test, whether or not it was set before."""
+    want = dict.fromkeys(RUN_RANKS_ENV, value)
+    with pytest.MonkeyPatch.context() as outer:
+        for var in RUN_RANKS_ENV:
+            outer.setenv(var, value or "")
+            if value is None:
+                outer.delenv(var)
+        with pytest.MonkeyPatch.context() as inner:
+            _run_ranks_harness(inner)
+            assert {var: os.environ.get(var) for var in RUN_RANKS_ENV} == want
+            os.environ.update(dict.fromkeys(RUN_RANKS_ENV, "1"))
+        assert {var: os.environ.get(var) for var in RUN_RANKS_ENV} == want
 
 
 def test_run_ranks_reports_a_dead_rank(monkeypatch):
