@@ -107,7 +107,6 @@ jobs:
 
           repository = os.environ["GITHUB_REPOSITORY"]
           ref = os.environ["GITHUB_REF"]
-          commit = os.environ["GITHUB_SHA"]
           category = "/workflow:amdsmi-codeql/language:cpp"
           api = f"{os.environ['GITHUB_API_URL']}/repos/{repository}/code-scanning/alerts"
 
@@ -144,7 +143,7 @@ jobs:
           for alert in alerts:
               instances = pages(f"{api}/{alert['number']}/instances", {"ref": ref})
               if any(instance["state"] == "open" and instance["category"] == category
-                     and instance["commit_sha"] == commit for instance in instances):
+                for instance in instances):
                   open_alerts.append(alert["number"])
 
           if open_alerts:
