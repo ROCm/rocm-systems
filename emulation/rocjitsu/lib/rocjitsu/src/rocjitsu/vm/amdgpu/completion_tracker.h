@@ -30,6 +30,8 @@ class L2Cache;
 /// phase so retrying a guest write cannot repeat an observation.
 class DispatchObservers {
 public:
+  [[nodiscard]] bool empty() const { return plugins_.empty(); }
+
   void add(std::shared_ptr<ExecutionPlugin> plugin) {
     if (plugin) {
       plugins_.push_back(std::move(plugin));

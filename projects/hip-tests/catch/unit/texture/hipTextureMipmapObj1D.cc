@@ -296,7 +296,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_hipTextureMipmapObj1D_Check_hipReadModeElementType, 
                    ushort, int, uint, float, char1, uchar1, short1, ushort1, int1, uint1, float1,
                    char2, uchar2, short2, ushort2, int2, uint2, float2, char4, uchar4, short4,
                    ushort4, int4, uint4, float4) {
-  CHECK_IMAGE_SUPPORT
+  CHECK_TEXTURE_SAMPLING_SUPPORT
 
   SECTION(
       "hipTextureMipmapObj1D_Check - hipReadModeElementType, hipFilterModePoint, "
@@ -345,7 +345,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_hipTextureMipmapObj1D_Check_hipReadModeElementType, 
 HIP_TEMPLATE_TEST_CASE(Unit_hipTextureMipmapObj1D_Check_hipReadModeNormalizedFloat, char, uchar, short,
                    ushort, char1, uchar1, short1, ushort1, char2, uchar2, short2, ushort2, char4,
                    uchar4, short4, ushort4) {
-  CHECK_IMAGE_SUPPORT
+  CHECK_TEXTURE_SAMPLING_SUPPORT
 
   SECTION(
       "hipTextureMipmapObj1D_Check - hipReadModeNormalizedFloat, hipFilterModePoint, "
@@ -418,7 +418,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_hipTextureMipmapObj1D_Check_hipReadModeNormalizedFlo
  */
 HIP_TEMPLATE_TEST_CASE(Unit_hipTextureMipmapObj1D_Check_hipReadModeElementType_float_only, float,
                    float1, float2, float4) {
-  CHECK_IMAGE_SUPPORT
+  CHECK_TEXTURE_SAMPLING_SUPPORT
 
   SECTION(
       "hipTextureMipmapObj1D_Check - hipReadModeElementType, hipFilterModeLinear, "

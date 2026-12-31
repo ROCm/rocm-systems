@@ -439,6 +439,7 @@ def test_dot4_formats_and_c_modifiers(name):
         )
     )
     assert_routes_to(body, 'rj_internal_arith_' + name.lower())
+    assert body.masked_ternary
     assert 'inst_.neg & 4' in body and 'RJ_INTERNAL_ARITH_DOT_NEG_C' in body
     assert 'inst_.neg_hi & 4' in body and 'RJ_INTERNAL_ARITH_DOT_ABS_C' in body
     assert 'arithmetic_flags()' in body

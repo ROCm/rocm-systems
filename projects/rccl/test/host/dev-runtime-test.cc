@@ -7186,6 +7186,35 @@ TEST_F(WindowDeregisterNonSymTest, StreamCreateFails_LeavesWindowRegistered) {
   EXPECT_EQ(comm->devrState.winSortedCount, 1);
 }
 
+// The retry after that failure picks up where it stopped: the MR it already
+// released is not released again.
+TEST_F(WindowDeregisterNonSymTest, RetryAfterStreamCreateFails_ReleasesMrOnce) {
+  ncclWindow_t winDev = RegisterOne(kUserPtr);
+  comm->devrState.winSorted[0].win->rmaHostWins[0] = reinterpret_cast<void*>(0x1);
+  ScopedHook rmaDereg(g_devrRmaProxyDeregister, [](ncclComm*, void*[]) { return ncclSuccess; });
+  {
+    ScopedHook create(g_hipStreamCreateWithFlags, [](hipStream_t*, unsigned int) { return hipErrorInvalidValue; });
+    ASSERT_NE(windowDeregisterNonSym(comm, winDev), ncclSuccess);
+  }
+
+  EXPECT_EQ(windowDeregisterNonSym(comm, winDev), ncclSuccess);
+  EXPECT_EQ(rmaDereg.calls, 1);
+  EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Branch: the local deregister fails after the shadow entry is freed. The error
+// is reported, but the window is dropped: its handle is dead, and a window left
+// on the list would be torn down again by a retry or by finalize.
+TEST_F(WindowDeregisterNonSymTest, LocalDeregisterFails_DropsWindowAndReportsError) {
+  ncclWindow_t winDev = RegisterOne(kUserPtr);
+  ScopedHook dereg(g_devrNcclCommDeregister, [](const ncclComm_t, void*) { return ncclSystemError; });
+
+  EXPECT_EQ(windowDeregisterNonSym(comm, winDev), ncclSystemError);
+  ASSERT_EQ(comm->devrState.winSortedCount, 0);
+  EXPECT_EQ(windowDeregisterNonSym(comm, winDev), ncclInvalidArgument);
+  EXPECT_EQ(dereg.calls, 1);
+}
+
 // Branch: under forceCleanup a failed stream create still releases the shadow
 // entry, on the default stream, and waits for that stream before going on; the
 // failure is still reported.
@@ -8215,13 +8244,32 @@ TEST_F(CommWindowDeregisterImplTest, NonSymmetric_RoutesToNonSymTeardown) {
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
 }
 
-// Branch: an unregistered handle is rejected by the teardown it routes to,
-// and that error reaches the caller rather than being swallowed here.
-TEST_F(CommWindowDeregisterImplTest, NonSymmetricUnknownWindow_PropagatesError) {
+// Branch: a handle this communicator never registered is the caller's error. The
+// shadow pool must not see it: with no window registered the pool has no table.
+TEST_F(CommWindowDeregisterImplTest, NonSymmetricUnknownWindow_ReturnsInvalidArgumentWithoutPoolLookup) {
   comm->symmetricSupport = 0;
   ncclWindow_vidmem stranger{};
+  ScopedHook toHost(g_devrShadowPoolToHost, [](ncclShadowPool*, void*, void**) { return ncclInternalError; });
 
-  EXPECT_NE(ncclCommWindowDeregister_impl(comm, &stranger), ncclSuccess);
+  EXPECT_EQ(ncclCommWindowDeregister_impl(comm, &stranger), ncclInvalidArgument);
+  EXPECT_EQ(toHost.calls, 0);
+}
+
+// Branch: a second deregister of the same handle is the caller's error too, and
+// leaves the other windows registered. winDev sorts after other, so the lookup
+// has to return its index and not just the first one.
+TEST_F(CommWindowDeregisterImplTest, NonSymmetricTwice_ReturnsInvalidArgument) {
+  comm->symmetricSupport = 0;
+  ncclWindow_t winDev = nullptr;
+  ncclWindow_t other = nullptr;
+  ASSERT_EQ(windowRegisterNonSym(comm, reinterpret_cast<void*>(0x200000), 4096, 0, nullptr, &winDev), ncclSuccess);
+  ASSERT_EQ(windowRegisterNonSym(comm, kUserPtr, 4096, 0, nullptr, &other), ncclSuccess);
+  ASSERT_EQ(ncclCommWindowDeregister_impl(comm, winDev), ncclSuccess);
+  ASSERT_EQ(comm->devrState.winSortedCount, 1);
+  ASSERT_EQ(comm->devrState.winSorted[0].win->vidmem, other);
+
+  EXPECT_EQ(ncclCommWindowDeregister_impl(comm, winDev), ncclInvalidArgument);
+  EXPECT_EQ(comm->devrState.winSortedCount, 1);
 }
 
 // The symmetric arm needs a real symmetric window to tear down, so it borrows
@@ -8262,6 +8310,36 @@ TEST_F(CommWindowDeregisterImplSymTest, SymmetricStreamCreateFails_LeavesWindowA
   EXPECT_EQ(comm->devrState.winSortedCount, 1);  // teardown was skipped
   EXPECT_EQ(setDev.calls, 2);                    // restored via fail_dev
   EXPECT_EQ(mode.calls, 2);
+}
+
+// Branch: a handle this communicator never registered is rejected before the
+// device is switched or the shadow pool consulted, and the capture mode is put
+// back.
+TEST_F(CommWindowDeregisterImplSymTest, SymmetricUnknownWindow_ReturnsInvalidArgumentWithoutPoolLookup) {
+  comm->symmetricSupport = 1;
+  ncclWindow_vidmem stranger{};
+  ScopedHook mode(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode*) { return hipSuccess; });
+  ScopedHook setDev(g_hipSetDevice, [](int) { return hipSuccess; });
+  ScopedHook toHost(g_devrShadowPoolToHost, [](ncclShadowPool*, void*, void**) { return ncclInternalError; });
+
+  EXPECT_EQ(ncclCommWindowDeregister_impl(comm, &stranger), ncclInvalidArgument);
+  EXPECT_EQ(toHost.calls, 0);
+  EXPECT_EQ(setDev.calls, 0);
+  EXPECT_EQ(mode.calls, 2);
+}
+
+// Branch: a second deregister of the same handle, with another window still live.
+TEST_F(CommWindowDeregisterImplSymTest, SymmetricTwice_ReturnsInvalidArgument) {
+  comm->symmetricSupport = 1;
+  ncclWindow_vidmem* winDev = MakeWindow(reinterpret_cast<void*>(0x100000));
+  ncclWindow_vidmem* other = MakeWindow(reinterpret_cast<void*>(0x200000));
+  ScopedHook mode(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode*) { return hipSuccess; });
+  ScopedHook setDev(g_hipSetDevice, [](int) { return hipSuccess; });
+  ASSERT_EQ(ncclCommWindowDeregister_impl(comm, winDev), ncclSuccess);
+
+  EXPECT_EQ(ncclCommWindowDeregister_impl(comm, winDev), ncclInvalidArgument);
+  ASSERT_EQ(comm->devrState.winSortedCount, 1);
+  EXPECT_EQ(comm->devrState.winSorted[0].win->vidmem, other);
 }
 
 

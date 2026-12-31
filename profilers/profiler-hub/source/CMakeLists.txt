@@ -2,9 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 set(profiler-hub_sources
-    ${CMAKE_CURRENT_LIST_DIR}/writer.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/writer_impl.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/insert_validator.cpp
     ${CMAKE_CURRENT_LIST_DIR}/json_serializers.cpp
     ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
     ${CMAKE_CURRENT_LIST_DIR}/reader_impl.hpp
@@ -117,11 +114,11 @@ target_include_directories(
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/common
 )
 
-find_package(Threads REQUIRED)
 target_link_libraries(profiler-hub-objects PRIVATE Threads::Threads)
 
 add_subdirectory(queries)
 add_subdirectory(data_storage)
+add_subdirectory(writer)
 
 # Link queries library to profiler-hub-objects (for compile-time includes)
 target_link_libraries(profiler-hub-objects PRIVATE profiler-hub_queries)

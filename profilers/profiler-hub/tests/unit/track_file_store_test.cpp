@@ -29,7 +29,10 @@ struct cache_fixture_t
 
     cache_fixture_t()
     {
-        root = std::filesystem::temp_directory_path() / "profiler-hub-track-store-test";
+        // ctest runs each test in its own process, so tests must not share a directory.
+        const auto* test_info = ::testing::UnitTest::GetInstance()->current_test_info();
+        root                  = std::filesystem::temp_directory_path() /
+               (std::string{ "profiler-hub-track-store-test_" } + test_info->name());
         std::filesystem::remove_all(root);
         config = root / "config";
         std::filesystem::create_directories(config);
