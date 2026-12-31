@@ -11,6 +11,7 @@
 #include "core/demangler.hpp"
 #include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
+#include "core/trace_cache/callstack_decoder.hpp"
 #include "core/trace_cache/counter_records.hpp"
 #include "core/trace_cache/counter_schema_table.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
@@ -41,6 +42,7 @@
 #include <string>
 #include <string_view>
 #include <sys/types.h>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -82,11 +84,13 @@ public:
      * @param agent_mngr     Agents the cached samples refer to.
      * @param output         Database file the writer flushes to.
      * @param writer         Writer bound to @p output.path; must not be null.
+     * @param callstack_skipped_module_prefixes Passed to the call-stack decoder.
      * @throws std::invalid_argument if @p writer is null.
      */
     rocpd_processor_t(std::shared_ptr<metadata_registry> metadata,
                       std::shared_ptr<agent_manager> agent_mngr, rocpd_output output,
-                      std::unique_ptr<writer_t> writer);
+                      std::unique_ptr<writer_t> writer,
+                      std::vector<std::string>  callstack_skipped_module_prefixes);
 
     void prepare_for_processing() override;
     void finalize_processing() override;
@@ -102,6 +106,7 @@ public:
     void handle(const kfd_sample& sample) override;
     void handle(const parsed_counter_sample& sample) override;
     void handle(const gap_marker& gap) override;
+    void handle(const callstack_chunk& sample) override;
 
 private:
     /** One rocpd counter of a schema column, resolved once before processing. The views
@@ -147,11 +152,22 @@ private:
     [[nodiscard]] const agent& find_counter_agent(agent_type  type,
                                                   std::size_t index) const;
 
+    // Writes one slice of the call-stack sampler on its thread's track.
+    // Throws std::logic_error for a thread missing from the metadata: the sampler
+    // registers each thread before its first sample (on_attach_fn).
+    void handle_callstack_slice(const backtrace_region_sample& slice);
+
     std::shared_ptr<metadata_registry> m_metadata;
     std::shared_ptr<agent_manager>     m_agent_manager;
     std::unique_ptr<writer_t>          m_writer;
     rocpd_output                       m_output;
     counter_schema_table<counter_slot> m_counters;
+
+    // Declared after m_metadata, which its constructor reads.
+    callstack_decoder m_callstack_decoder;
+    // Threads registered from the metadata, by tid; true once the thread's
+    // call-stack track is registered too.
+    std::unordered_map<std::uint64_t, bool> m_callstack_track_registered;
 };
 
 namespace rocpd_detail
@@ -512,6 +528,40 @@ rocpd_processor_t<Policy>::handle(const backtrace_region_sample& bts)
 
 template <typename Policy>
 void
+rocpd_processor_t<Policy>::handle(const callstack_chunk& sample)
+{
+    m_callstack_decoder.feed(sample);
+}
+
+template <typename Policy>
+void
+rocpd_processor_t<Policy>::handle_callstack_slice(const backtrace_region_sample& slice)
+{
+    auto const known_thread = m_callstack_track_registered.find(slice.thread_id);
+    if(known_thread == m_callstack_track_registered.end())
+    {
+        throw std::logic_error(fmt::format(
+            "call-stack slice of thread {}, which is missing from the metadata",
+            slice.thread_id));
+    }
+
+    auto& track_registered = known_thread->second;
+    if(!track_registered)
+    {
+        typename types::track_info_t track_info;
+        track_info.name       = slice.track_name;
+        track_info.node_id    = node_info::get_instance().id;
+        track_info.process_id = m_metadata->get_process_info().pid;
+        track_info.thread_id  = slice.thread_id;
+        m_writer->register_track_info(track_info);
+        track_registered = true;
+    }
+
+    handle(slice);
+}
+
+template <typename Policy>
+void
 rocpd_processor_t<Policy>::handle(const in_time_sample& its)
 {
     const auto& process_info = m_metadata->get_process_info();
@@ -719,15 +769,19 @@ rocpd_processor_t<Policy>::handle(const kfd_sample& kfd)
 }
 
 template <typename Policy>
-rocpd_processor_t<Policy>::rocpd_processor_t(std::shared_ptr<metadata_registry> metadata,
-                                             std::shared_ptr<agent_manager> agent_mngr,
-                                             rocpd_output                   output,
-                                             std::unique_ptr<writer_t>      writer)
+rocpd_processor_t<Policy>::rocpd_processor_t(
+    std::shared_ptr<metadata_registry> metadata,
+    std::shared_ptr<agent_manager> agent_mngr, rocpd_output output,
+    std::unique_ptr<writer_t> writer,
+    std::vector<std::string>  callstack_skipped_module_prefixes)
 : sample_processor_interface()
 , m_metadata(std::move(metadata))
 , m_agent_manager(std::move(agent_mngr))
 , m_writer(std::move(writer))
 , m_output(std::move(output))
+, m_callstack_decoder(
+      [this](const backtrace_region_sample& slice) { handle_callstack_slice(slice); },
+      std::move(callstack_skipped_module_prefixes))
 {
     if(!m_writer)
     {
@@ -882,6 +936,7 @@ rocpd_processor_t<Policy>::register_threads(
         thread_info.node_id           = node_id;
         thread_info.process_id        = process_info.pid;
         m_writer->register_thread_info(thread_info);
+        m_callstack_track_registered.emplace(t_info.thread_id, false);
     }
 }
 

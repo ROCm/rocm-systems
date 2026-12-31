@@ -6,9 +6,12 @@
 #include <chrono>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <pthread.h>
 #include <ratio>
+#include <sys/syscall.h>
 #include <thread>
 #include <time.h>
+#include <unistd.h>
 
 namespace
 {
@@ -28,6 +31,12 @@ read_boottime_ns()
     EXPECT_EQ(clock_gettime(CLOCK_BOOTTIME, &specs), 0);
     return static_cast<std::uint64_t>(specs.tv_sec) * std::nano::den +
            static_cast<std::uint64_t>(specs.tv_nsec);
+}
+
+pid_t
+current_tid()
+{
+    return static_cast<pid_t>(::syscall(SYS_gettid));
 }
 
 // Keeps the calling thread on the CPU for @p wall_time of wall-clock time.
@@ -88,4 +97,27 @@ TEST(thread_cpu_test, counts_only_the_calling_thread)
     new_thread.join();
 
     EXPECT_LT(new_thread_time, spinning_thread_time);
+}
+
+TEST(thread_cpu_test, clockid_from_tid_is_the_one_that_pthread_gives)
+{
+    clockid_t expected{};
+    ASSERT_EQ(pthread_getcpuclockid(pthread_self(), &expected), 0);
+    EXPECT_EQ(thread_cpu::clockid_from_tid(current_tid()), expected);
+}
+
+TEST(thread_cpu_test, reads_the_time_of_another_thread)
+{
+    const auto this_thread = current_tid();
+    spin_for(k_spin_time);
+
+    const auto  before = thread_cpu::now();
+    auto        read   = std::chrono::nanoseconds::zero();
+    std::thread new_thread{ [&read, this_thread] {
+        read = thread_cpu::now_of_thread(this_thread);
+    } };
+    new_thread.join();
+
+    EXPECT_GE(read, before);
+    EXPECT_LE(read, thread_cpu::now());
 }

@@ -245,6 +245,11 @@ Sampling mode
 
 Sampling uses statistical call-stack sampling through periodic software interrupts per thread, as described in :doc:`Sampling the call stack <../how-to/sampling-call-stack>`.
 
+There are two call-stack samplers. The default one samples CPU time only. The legacy
+one is used if ``ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER=ON``, or if a run asks for
+something that only it does. See
+:ref:`Which sampler is used <rocprof-sys_callstack_samplers>`.
+
 Sampling types:
 
 1. **CPU-Time sampling** (default)
@@ -252,10 +257,10 @@ Sampling types:
 * Enabled using ``ROCPROFSYS_SAMPLING_CPUTIME=ON`` or ``--sample-cputime`` (both rocprof-sys-run and rocprof-sys-sample). The sampling can be controlled using:
 
   * ``ROCPROFSYS_SAMPLING_CPUTIME_FREQ``
-  * ``ROCPROFSYS_SAMPLING_CPUTIME_DELAY``
+  * ``ROCPROFSYS_SAMPLING_CPUTIME_DELAY`` (legacy sampler)
   * ``ROCPROFSYS_SAMPLING_CPUTIME_SIGNAL``
 
-2. **Real-Time sampling**
+2. **Real-Time sampling** (legacy sampler)
 
 * Enabled using ``ROCPROFSYS_SAMPLING_REALTIME=ON`` or ``--sample-realtime`` (both rocprof-sys-run and rocprof-sys-sample). The sampling can be controlled using:
 
@@ -263,7 +268,7 @@ Sampling types:
   * ``ROCPROFSYS_SAMPLING_REALTIME_DELAY``
   * ``ROCPROFSYS_SAMPLING_REALTIME_SIGNAL``
 
-3. **Overflow sampling**
+3. **Overflow sampling** (legacy sampler)
 
 * Enabled using ``ROCPROFSYS_SAMPLING_OVERFLOW=ON`` or ``--sample-overflow`` (rocprof-sys-run). It requires Linux ``perf`` support (``/proc/sys/kernel/perf_event_paranoid <= 2``) as described in :ref:`rocprof-sys_papi_events`. The sampling can be controlled using:
 

@@ -1,0 +1,332 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+/**
+ * @file chunk_framer.hpp
+ * @brief Serializes records into chunks of up to 1 MiB per the wire format
+ *        and hands each completed chunk to a sink_fn.
+ *
+ * Each emission is one chunk of [chunk_header | records body] (no
+ * footer, no checksum).
+ *
+ * Layout invariants:
+ *   * Records never span a chunk: if appending the next record would
+ *     overflow k_chunk_bytes, the current chunk is sealed and a new one
+ *     started first.
+ *   * Each record is [u8 type | u16 body_size | body], with no padding.
+ *   * The chunk header is only chunk_seq; one sink call carries one
+ *     whole chunk, so the body runs to the end of the emitted bytes.
+ *
+ * Threading: not reentrant. Sink callbacks are invoked synchronously
+ * from inside write() / flush(). An exception thrown by the sink
+ * propagates to the caller; after it the stream is incomplete and
+ * nothing more may be written.
+ *
+ * Little-endian native only.
+ */
+
+#include "services/callstack/records.hpp"
+#include "services/callstack/types.hpp"
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+
+namespace rocprofsys::services::callstack
+{
+
+static_assert(std::endian::native == std::endian::little,
+              "sampling wire format is little-endian; this build assumes a "
+              "little-endian host");
+
+/** @brief Largest size of a chunk, its header included (1 MiB). */
+inline constexpr std::uint32_t k_chunk_bytes = 1U << 20;
+
+/** @brief Wire size of a record header: u8 type, u16 body_size. */
+inline constexpr std::uint32_t k_record_header_bytes = 3;
+
+/** @brief u16 record body_size limit. */
+inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
+
+static_assert(sizeof(chunk_header) + k_record_header_bytes + k_max_record_body_bytes <=
+                  k_chunk_bytes,
+              "a chunk must hold its header and a record of the largest body");
+
+/**
+ * @brief Serializes records into framed chunks, see the file comment.
+ *
+ * @note Holds its 1 MiB chunk buffer inline: create it on the heap.
+ */
+class chunk_framer
+{
+public:
+    /**
+     * @param sink Called once per completed chunk.
+     * @throws std::invalid_argument if @p sink is null.
+     */
+    explicit chunk_framer(sink_fn sink)
+    : m_sink(std::move(sink))
+    {
+        if(!m_sink)
+        {
+            throw std::invalid_argument("chunk_framer: sink_fn must not be null");
+        }
+    }
+
+    ~chunk_framer() = default;
+
+    chunk_framer(const chunk_framer&)            = delete;
+    chunk_framer& operator=(const chunk_framer&) = delete;
+    chunk_framer(chunk_framer&&)                 = delete;
+    chunk_framer& operator=(chunk_framer&&)      = delete;
+
+    /**
+     * @brief Open the first chunk.
+     *
+     * Must be called exactly once before write().
+     * @throws std::logic_error if called more than once.
+     */
+    void start()
+    {
+        if(m_started)
+        {
+            throw std::logic_error("chunk_framer::start called twice");
+        }
+        m_started = true;
+        open_chunk();
+    }
+
+    /**
+     * @brief Append one record.
+     *
+     * Flushes the current chunk first if the encoded record would not fit.
+     * @throws std::logic_error if called before start().
+     * @throws std::runtime_error if the encoded record body exceeds
+     *         k_max_record_body_bytes (u16 limit).
+     * @throws Whatever the sink throws when a full chunk is emitted.
+     */
+    void write(const record_variant& rec)
+    {
+        if(!m_started)
+        {
+            throw std::logic_error("chunk_framer::write called before start()");
+        }
+
+        const std::uint32_t body_size = encoded_body_size(rec);
+        make_room_for(body_size);
+        write_record(rec, body_size);
+    }
+
+    /**
+     * @brief Append one record whose body is already encoded.
+     * @throws As write().
+     */
+    void write_encoded(record_type type, std::span<const std::byte> encoded)
+    {
+        if(!m_started)
+        {
+            throw std::logic_error("chunk_framer::write_encoded called before start()");
+        }
+
+        const auto body_size = static_cast<std::uint32_t>(encoded.size());
+        make_room_for(body_size);
+        std::byte* cur = m_chunk_buf.data() + m_chunk_pos;
+        put(cur, static_cast<std::uint8_t>(type));
+        put(cur, static_cast<std::uint16_t>(body_size));
+        put_bytes(cur, encoded.data(), encoded.size());
+        m_chunk_pos += k_record_header_bytes + body_size;
+    }
+
+private:
+    // Emits the current chunk first if the record does not fit into it.
+    void make_room_for(std::uint32_t body_size)
+    {
+        if(body_size > k_max_record_body_bytes)
+        {
+            throw std::runtime_error("chunk_framer: record body exceeds u16 limit");
+        }
+
+        const std::uint32_t record_total = k_record_header_bytes + body_size;
+        if(static_cast<std::uint32_t>(m_chunk_pos) + record_total > k_chunk_bytes)
+        {
+            seal_and_emit_chunk();
+            open_chunk();
+        }
+    }
+
+public:
+    /**
+     * @brief Append a module snapshot, split across as many MAPS_INIT
+     *        records as needed to respect the u16 body limit.
+     *
+     * Readers apply each MAPS_INIT additively, so the split is lossless.
+     * An empty snapshot is still written as one record.
+     */
+    void write_split(const maps_init_record& rec)
+    {
+        constexpr std::uint32_t k_prefix_bytes =
+            sizeof(std::uint64_t) + sizeof(std::uint32_t);
+
+        maps_init_record part;
+        part.timestamp_ns  = rec.timestamp_ns;
+        std::uint32_t size = k_prefix_bytes;
+        for(const auto& mod : rec.modules)
+        {
+            const std::uint32_t mod_size = module_size_on_wire(mod);
+            if(!part.modules.empty() && size + mod_size > k_max_record_body_bytes)
+            {
+                write(part);
+                part.modules.clear();
+                size = k_prefix_bytes;
+            }
+            part.modules.push_back(mod);
+            size += mod_size;
+        }
+        write(part);
+    }
+
+    /** @brief Force-emit any partial chunk. Safe to call multiple times. */
+    void flush()
+    {
+        if(!m_started)
+        {
+            return;
+        }
+        if(m_chunk_pos > sizeof(chunk_header))
+        {
+            seal_and_emit_chunk();
+            open_chunk();
+        }
+    }
+
+private:
+    void emit_to_sink(std::span<const std::byte> bytes) { m_sink(bytes); }
+
+    void open_chunk() noexcept
+    {
+        // Reserve the chunk_header slot at offset 0; the bytes are
+        // filled in by seal_and_emit_chunk() so record offsets are
+        // body-relative.
+        m_chunk_pos = sizeof(chunk_header);
+    }
+
+    void seal_and_emit_chunk()
+    {
+        chunk_header hdr{};
+        hdr.chunk_seq = m_chunk_seq++;
+        std::memcpy(m_chunk_buf.data(), &hdr, sizeof(hdr));
+
+        emit_to_sink(std::span<const std::byte>(m_chunk_buf.data(), m_chunk_pos));
+    }
+
+    void write_record(const record_variant& rec, std::uint32_t body_size)
+    {
+        // Caller (write()) guarantees the record fits into the chunk buffer.
+        std::byte* cur = m_chunk_buf.data() + m_chunk_pos;
+        put(cur, static_cast<std::uint8_t>(type_of(rec)));
+        put(cur, static_cast<std::uint16_t>(body_size));
+        m_chunk_pos += k_record_header_bytes;
+
+        std::byte* body = m_chunk_buf.data() + m_chunk_pos;
+        std::visit([&](const auto& body_rec) { encode_body(body, body_rec); }, rec);
+        m_chunk_pos += body_size;
+    }
+
+    // std::visit can throw only for a valueless_by_exception variant. A record_variant
+    // never is one here, so noexcept is safe.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
+    static std::uint32_t encoded_body_size(const record_variant& rec) noexcept
+    {
+        return std::visit(
+            [](const auto& body_rec) -> std::uint32_t { return body_size_of(body_rec); },
+            rec);
+    }
+
+    static std::uint32_t module_size_on_wire(const module_info& mod) noexcept
+    {
+        const std::uint32_t fixed = 3 * sizeof(std::uint64_t) + sizeof(std::uint32_t);
+        return fixed + static_cast<std::uint32_t>(mod.path.size());
+    }
+
+    static std::uint32_t body_size_of(const maps_init_record& rec) noexcept
+    {
+        std::uint32_t total = sizeof(std::uint64_t) + sizeof(std::uint32_t);
+        for(const auto& mod : rec.modules)
+        {
+            total += module_size_on_wire(mod);
+        }
+        return total;
+    }
+
+    static std::uint32_t body_size_of(const maps_delta_record& rec) noexcept
+    {
+        const std::uint32_t prefix =
+            sizeof(std::uint64_t) + sizeof(std::uint8_t);  // timestamp_ns, op
+        return prefix + module_size_on_wire(rec.module);
+    }
+
+    // ---- body encoders (little-endian; cursor advances per field) ----------
+
+    template <typename T>
+    static void put(std::byte*& cur, T value) noexcept
+    {
+        static_assert(std::is_trivially_copyable_v<T>);
+        std::memcpy(cur, &value, sizeof(T));
+        cur += sizeof(T);
+    }
+
+    static void put_bytes(std::byte*& cur, const void* src, std::size_t n) noexcept
+    {
+        if(n > 0)
+        {
+            std::memcpy(cur, src, n);
+            cur += n;
+        }
+    }
+
+    static void encode_module(std::byte*& body, const module_info& mod) noexcept
+    {
+        put(body, mod.base_va);
+        put(body, mod.size);
+        put(body, mod.file_offset);
+        put(body, static_cast<std::uint32_t>(mod.path.size()));
+        put_bytes(body, mod.path.data(), mod.path.size());
+    }
+
+    static void encode_body(std::byte* body, const maps_init_record& rec) noexcept
+    {
+        put(body, rec.timestamp_ns);
+        put(body, static_cast<std::uint32_t>(rec.modules.size()));
+        for(const auto& mod : rec.modules)
+        {
+            encode_module(body, mod);
+        }
+    }
+
+    static void encode_body(std::byte* body, const maps_delta_record& rec) noexcept
+    {
+        put(body, rec.timestamp_ns);
+        put(body, static_cast<std::uint8_t>(rec.operation));
+        encode_module(body, rec.module);
+    }
+
+    static constexpr std::size_t k_cache_line_bytes = 64;
+    using chunk_buffer = std::array<std::byte, k_chunk_bytes>;
+
+    sink_fn       m_sink;
+    std::uint64_t m_chunk_seq = 0;
+    std::size_t   m_chunk_pos = 0;
+    bool          m_started   = false;
+    alignas(k_cache_line_bytes) chunk_buffer m_chunk_buf{};
+};
+
+}  // namespace rocprofsys::services::callstack

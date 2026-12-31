@@ -707,6 +707,12 @@ Viewing components
    | sampling_gpu_memory_usage         | GPU Memory Usage via AMD-SMI. Derived fro... |
    |-----------------------------------|----------------------------------------------|
 
+.. note::
+
+   The default call-stack sampler writes only ``sampling_cpu_clock``.
+   ``sampling_wall_clock`` and ``sampling_percent`` come from the legacy sampler. See
+   :ref:`Which sampler is used <rocprof-sys_callstack_samplers>`.
+
 Viewing hardware counters
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

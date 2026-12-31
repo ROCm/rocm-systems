@@ -162,7 +162,7 @@ pthread_create_gotcha::wrapper::operator()() const
                 causal::sampling::block_signals(_signals);
                 causal::sampling::shutdown();
             }
-            else if(m_config.enable_sampling)
+            else if(m_config.enable_legacy_callstack_sampling)
             {
                 sampling::block_signals(_signals);
                 sampling::shutdown();
@@ -226,7 +226,7 @@ pthread_create_gotcha::wrapper::operator()() const
             _signals = causal::sampling::setup();
             causal::sampling::unblock_signals();
         }
-        else if(m_config.enable_sampling)
+        else if(m_config.enable_legacy_callstack_sampling)
         {
             _is_sampling = true;
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
@@ -466,9 +466,10 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
 
     auto const thread_state_guard = state::thread::scoped(state::thread::Internal);
     auto const coverage           = (mode == state::process::Mode::coverage);
-    auto const use_sampling       = config::get_use_sampling();
-    auto const use_causal         = config::get_use_causal();
-    auto const offset             = (!enabled || !active || info->is_offset);
+    auto const use_legacy_callstack_sampling =
+        config::get_use_legacy_callstack_sampling();
+    auto const use_causal = config::get_use_causal();
+    auto const offset     = (!enabled || !active || info->is_offset);
     // Only a thread created by the profiler is internal. A workload thread that is
     // excluded from profiling (disabled child, sampling of children off) stays an
     // application thread.
@@ -476,8 +477,8 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
                            services::threads::get_thread_registry().is_internal(
                                backends::posix::backend::current_tid()));
     auto const record_region = (active && !coverage && !offset && !is_paused());
-    auto const enable_sampling =
-        (use_sampling && sample_child && active && !coverage && !offset);
+    auto const enable_legacy_callstack_sampling =
+        (use_legacy_callstack_sampling && sample_child && active && !coverage && !offset);
     auto const enable_causal =
         (use_causal && sample_child && active && !coverage && !offset);
 
@@ -488,14 +489,14 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     {
         LOG_TRACE(
             "Creating new thread :: global_state={}, thread_state={}, mode={}, "
-            "active={}, "
-            "coverage={}, use_causal={}, use_sampling={}, sample_children={}, tid={}, "
-            "record_region={}, enable_causal={}, enable_sampling={}, thread_info={}...",
+            "active={}, coverage={}, use_causal={}, use_legacy_callstack_sampling={}, "
+            "sample_children={}, tid={}, record_region={}, enable_causal={}, "
+            "enable_legacy_callstack_sampling={}, thread_info={}...",
             glob_state, thr_state, mode, std::to_string(active), std::to_string(coverage),
-            std::to_string(use_causal), std::to_string(use_sampling),
+            std::to_string(use_causal), std::to_string(use_legacy_callstack_sampling),
             std::to_string(sample_child), std::to_string(tid),
             std::to_string(record_region), std::to_string(enable_causal),
-            std::to_string(enable_sampling), info->as_string());
+            std::to_string(enable_legacy_callstack_sampling), info->as_string());
 
         std::stringstream backtrace_ss;
         constexpr auto    k_demangle_backtrace_depth = 8;
@@ -523,17 +524,18 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     state::thread::set(state::thread::Disabled);
     auto const blocked = get_sampling_signals();
     auto const promise = active ? std::make_shared<std::promise<void>>() : promise_t{};
-    auto const config  = wrapper_config{ .enable_causal   = enable_causal,
-                                         .enable_sampling = enable_sampling,
-                                         .offset          = offset,
-                                         .internal        = internal,
-                                         .parent_tid      = tid,
-                                         .promise         = promise };
+    auto const config  = wrapper_config{ .enable_causal = enable_causal,
+                                         .enable_legacy_callstack_sampling =
+                                            enable_legacy_callstack_sampling,
+                                         .offset     = offset,
+                                         .internal   = internal,
+                                         .parent_tid = tid,
+                                         .promise    = promise };
     auto*      wrap    = new wrapper{ func, arg, config };
     state::thread::set(state::thread::Internal);
 
     // block the signals in entire process
-    if(enable_sampling && !blocked.empty())
+    if(enable_legacy_callstack_sampling && !blocked.empty())
     {
         LOG_DEBUG("Blocking signals...");
         tim::signals::block_signals(blocked, tim::signals::sigmask_scope::process);
@@ -565,7 +567,7 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     }
 
     // unblock the signals in the entire process
-    if(enable_sampling && !blocked.empty())
+    if(enable_legacy_callstack_sampling && !blocked.empty())
     {
         LOG_DEBUG("Unblocking signals...");
         tim::signals::unblock_signals(blocked, tim::signals::sigmask_scope::process);

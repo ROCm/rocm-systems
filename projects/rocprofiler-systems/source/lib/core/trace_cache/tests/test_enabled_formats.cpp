@@ -101,4 +101,27 @@ TEST(enabled_formats_test, is_unified_memory_enabled_uses_format_kind)
     EXPECT_FALSE(make_with(true, false, false).is_unified_memory_enabled());
 }
 
+TEST(enabled_formats_test, sampling_cpu_clock_is_independent_of_wall_clock)
+{
+    const auto make_profile = [](bool wall_clock_enabled, bool sampling_enabled) {
+        return enabled_formats_t{ std::vector<format_t>{
+            { .kind             = format_kind::wall_clock,
+              .process_parallel = true,
+              .enabled          = wall_clock_enabled,
+              .name             = "wall_clock" },
+            { .kind             = format_kind::sampling_cpu_clock,
+              .process_parallel = true,
+              .enabled          = sampling_enabled,
+              .name             = "sampling_cpu_clock" },
+        } };
+    };
+    const auto only_wall_clock = make_profile(true, false);
+    const auto only_sampling   = make_profile(false, true);
+
+    EXPECT_TRUE(only_wall_clock.is_wall_clock_enabled());
+    EXPECT_FALSE(only_wall_clock.is_sampling_cpu_clock_enabled());
+    EXPECT_FALSE(only_sampling.is_wall_clock_enabled());
+    EXPECT_TRUE(only_sampling.is_sampling_cpu_clock_enabled());
+}
+
 }  // namespace rocprofsys::trace_cache::data

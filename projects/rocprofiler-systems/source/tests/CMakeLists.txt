@@ -9,6 +9,7 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:demangler-tests>
     $<TARGET_OBJECTS:containers-tests>
     $<TARGET_OBJECTS:threads-service-tests>
+    $<TARGET_OBJECTS:callstack-service-tests>
     $<TARGET_OBJECTS:tracing-config-tests>
     $<TARGET_OBJECTS:control-session-scope-tests>
     $<TARGET_OBJECTS:control-roctx-trigger-tests>
@@ -28,6 +29,7 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:library-checker-tests>
     $<TARGET_OBJECTS:perf-tests>
     $<TARGET_OBJECTS:wall-clock-report-tests>
+    $<TARGET_OBJECTS:sampling-cpu-clock-report-tests>
     $<TARGET_OBJECTS:categories-tests>
     $<TARGET_OBJECTS:progress-tests>
     $<TARGET_OBJECTS:logger-tests>

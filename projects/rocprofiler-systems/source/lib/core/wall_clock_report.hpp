@@ -3,53 +3,19 @@
 
 #pragma once
 
-#include <chrono>
+#include "core/call_tree_report.hpp"
+
 #include <cstdint>
 #include <deque>
-#include <limits>
-#include <optional>
-#include <ratio>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace rocprofsys
 {
-using wall_clock_nanoseconds = std::chrono::duration<std::uint64_t, std::nano>;
+using wall_clock_nanoseconds = report_nanoseconds;
 
-/// A timing unit of the report, named as timemory prints it, e.g. { "msec", 1ms }.
-struct wall_clock_unit
-{
-    std::string_view         name;
-    std::chrono::nanoseconds length;
-};
-
-inline constexpr wall_clock_unit k_wall_clock_seconds{ .name = "sec",
-                                                       .length =
-                                                           std::chrono::seconds{ 1 } };
-inline constexpr std::int32_t    k_wall_clock_max_width = 120;
-inline constexpr std::int16_t    k_wall_clock_precision = 6;
-inline constexpr std::uint64_t   k_no_correlation       = 0;
-
-/// Looks up a ROCPROFSYS_TIMING_UNITS value by the names timemory accepts, in any case.
-[[nodiscard("an unknown unit must be reported")]] std::optional<wall_clock_unit>
-find_wall_clock_unit(std::string_view name);
-
-/// Shape and formatting of the report; the defaults are the profile defaults.
-struct wall_clock_settings
-{
-    bool          flat             = false;
-    bool          timeline         = false;
-    bool          collapse_threads = false;
-    std::uint16_t max_depth        = std::numeric_limits<std::uint16_t>::max();
-    // Width of the text labels; 0 or less does not cut them
-    std::int32_t    max_width = k_wall_clock_max_width;
-    wall_clock_unit unit      = k_wall_clock_seconds;
-    std::int16_t    precision = k_wall_clock_precision;
-    std::uint64_t   rank      = 0;
-    std::uint64_t   mpi_size  = 1;
-};
+inline constexpr std::uint64_t k_no_correlation = 0;
 
 /// A span of time on one thread. A `correlation_id` of k_no_correlation means the span
 /// is not tied to an API call; `begin` and `end` share one clock.
@@ -123,7 +89,7 @@ struct interval_store
 class wall_clock_report
 {
 public:
-    explicit wall_clock_report(wall_clock_settings settings);
+    explicit wall_clock_report(report_settings settings);
 
     /**
      * Adds a CPU region; regions nest by time containment per thread.
@@ -146,7 +112,7 @@ public:
     [[nodiscard("the document is the report")]] std::string json() const;
 
 private:
-    wall_clock_settings               m_settings;
+    report_settings                   m_settings;
     wall_clock_detail::interval_store m_intervals;
 };
 

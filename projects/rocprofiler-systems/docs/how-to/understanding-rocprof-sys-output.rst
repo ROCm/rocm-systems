@@ -441,6 +441,10 @@ Use ``rocprof-sys-avail --components --filename`` to view the base filename for 
    | sampling_wall_clock             |     true      | sampling_wall_clock    |
    |---------------------------------|---------------|------------------------|
 
+Call-stack sampling writes the ``sampling_cpu_clock`` report. Only the legacy sampler
+also writes ``sampling_wall_clock`` and ``sampling_percent``. See
+:ref:`Which sampler is used <rocprof-sys_callstack_samplers>`.
+
 The ``ROCPROFSYS_COLLAPSE_THREADS`` and ``ROCPROFSYS_COLLAPSE_PROCESSES`` settings are
 only valid when full `MPI support is enabled <../install/install.html#mpi-support-within-rocprof-sys>`_.
 When they are set, Timemory combines the per-thread and per-rank data (respectively) of

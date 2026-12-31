@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "common/delimit.hpp"
+#include "core/call_tree_report.hpp"
 #include "core/wall_clock_report.hpp"
 
 #include <nlohmann/json.hpp>
@@ -20,20 +21,20 @@
 #include <utility>
 #include <vector>
 
-using rocprofsys::find_wall_clock_unit;
+using rocprofsys::find_timing_unit;
+using rocprofsys::report_settings;
+using rocprofsys::timing_unit;
 using rocprofsys::wall_clock_interval;
 using rocprofsys::wall_clock_nanoseconds;
 using rocprofsys::wall_clock_report;
-using rocprofsys::wall_clock_settings;
-using rocprofsys::wall_clock_unit;
 
 namespace
 {
-constexpr std::uint64_t   k_main_thread  = 1;
-constexpr std::uint64_t   k_other_thread = 2;
-constexpr std::uint64_t   k_launch_id    = 7;
-constexpr wall_clock_unit k_milliseconds{ .name   = "msec",
-                                          .length = std::chrono::milliseconds{ 1 } };
+constexpr std::uint64_t k_main_thread  = 1;
+constexpr std::uint64_t k_other_thread = 2;
+constexpr std::uint64_t k_launch_id    = 7;
+constexpr timing_unit   k_milliseconds{ .name   = "msec",
+                                        .length = std::chrono::milliseconds{ 1 } };
 
 constexpr wall_clock_nanoseconds k_start        = {};
 constexpr wall_clock_nanoseconds k_ms           = std::chrono::milliseconds{ 1 };
@@ -194,7 +195,7 @@ struct intervals
 };
 
 [[nodiscard]] wall_clock_report
-make_report(const intervals& input, wall_clock_settings settings = {})
+make_report(const intervals& input, report_settings settings = {})
 {
     wall_clock_report report{ settings };
     for(const auto& region : input.regions)
@@ -516,7 +517,7 @@ merged_calls()
 }
 
 nlohmann::json
-merged_calls_row(wall_clock_settings settings = {})
+merged_calls_row(report_settings settings = {})
 {
     return first_graph_row(make_report(merged_calls(), settings));
 }
@@ -642,7 +643,7 @@ TEST(wall_clock_report, timing_unit_lookup_accepts_the_timemory_names_in_any_cas
     for(const auto& [setting, name, length] : k_cases)
     {
         SCOPED_TRACE(setting);
-        auto const unit = find_wall_clock_unit(setting);
+        auto const unit = find_timing_unit(setting);
         ASSERT_TRUE(unit.has_value());
 
         // the ASSERT above ensures the optional is not empty
@@ -658,7 +659,7 @@ TEST(wall_clock_report, timing_unit_lookup_rejects_names_timemory_rejects)
     for(std::string_view const name : { "h", "fortnight" })
     {
         SCOPED_TRACE(name);
-        EXPECT_FALSE(find_wall_clock_unit(name).has_value());
+        EXPECT_FALSE(find_timing_unit(name).has_value());
     }
 }
 

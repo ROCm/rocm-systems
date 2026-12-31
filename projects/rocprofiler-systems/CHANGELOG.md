@@ -8,6 +8,23 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Changed
 
+- `ROCPROFSYS_USE_SAMPLING=ON` now uses a new call-stack sampler. Compared with the old one:
+  - It samples CPU time only, so a thread that sleeps or waits gets no samples.
+  - It takes at most `ROCPROFSYS_SAMPLING_FREQ` samples per second of each thread.
+  - It writes only the `sampling_cpu_clock` profile, not `sampling_wall_clock` or
+    `sampling_percent`.
+  - It collects no thread metrics (CPU time, peak memory, context switches, page faults).
+  - `ROCPROFSYS_SAMPLING_DELAY` is real time from the start of the run, not the CPU time
+    of each thread.
+  - Its tracks are named `Thread <system id>` (before: `Thread <n> Timer (S) <system id>`).
+
+  The old (legacy) sampler is still used if a run asks for something that only it does:
+  `ROCPROFSYS_SAMPLING_REALTIME`, `ROCPROFSYS_SAMPLING_OVERFLOW`,
+  `ROCPROFSYS_SAMPLING_CPUTIME_DELAY`, `ROCPROFSYS_SAMPLING_CPUTIME_TIDS`, or thread
+  metric categories (with `process_sampling`) in `ROCPROFSYS_ENABLE_CATEGORIES` while
+  `ROCPROFSYS_USE_ROCPD=ON`.
+  Set `ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER=ON` to always use it. With
+  `ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER=OFF` set, such a request is an error.
 - The timemory PAPI components (`papi_array`, `papi_vector`) were removed. The
   `ROCPROFSYS_PAPI_FAIL_ON_ERROR`, `ROCPROFSYS_PAPI_OVERFLOW`, `ROCPROFSYS_PAPI_QUIET` and
   `ROCPROFSYS_PAPI_THREADING` settings are deprecated: they have no effect and log a
@@ -23,9 +40,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   the application exits.
   `rocprof-sys-avail -H -c CPU` now lists only the events that can be counted on the machine.
   `appio` and `infiniband` PAPI events are no longer counted.
-- Every sampling run now writes the per-thread CPU time, page fault, context switch and
-  peak memory tracks. They were previously written only when `ROCPROFSYS_PAPI_EVENTS`
-  was set, so traces are larger with unchanged settings.
+- Every run of the legacy call-stack sampler now writes the per-thread CPU time, page
+  fault, context switch and peak memory tracks. They were previously written only when
+  `ROCPROFSYS_PAPI_EVENTS` was set, so traces of that sampler are larger with unchanged
+  settings.
 - Process sampling runs each source (CPU, GPU AMD SMI, AI NIC, hipFile, GPU perf counters)
   on its own thread (`omni.<source>`), so a slow source no longer delays the others.
   Per-source frequency settings will follow; all sources use

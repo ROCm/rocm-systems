@@ -344,6 +344,29 @@ def validate_perfetto_trace(
     return _run_validation_script("validate-perfetto-proto.py", args, tests_dir, timeout)
 
 
+def query_trace(trace_path: Path, sql: str, tests_dir: Path) -> list[Any]:
+    """Run one SQL query on a Perfetto trace and return all its rows.
+
+    Needs the ``perfetto`` Python module. The trace processor shell is taken as
+    validate-perfetto-proto.py takes it: $ROCPROFSYS_TRACE_PROC_SHELL, then the
+    binary that the build staged in ``tests_dir``, then a Perfetto download.
+    """
+    from perfetto.trace_processor import TraceProcessor, TraceProcessorConfig
+
+    shell_candidates = [
+        os.environ.get("ROCPROFSYS_TRACE_PROC_SHELL"),
+        tests_dir / "trace_processor_shell",
+    ]
+    shell = next((str(p) for p in shell_candidates if p and os.path.isfile(p)), None)
+    config = TraceProcessorConfig(bin_path=shell) if shell else TraceProcessorConfig()
+
+    trace_processor = TraceProcessor(trace=str(trace_path), config=config)
+    try:
+        return list(trace_processor.query(sql))
+    finally:
+        trace_processor.close()
+
+
 # ============================================================================
 # ROCpd Database Validation - wraps validate-rocpd.py
 # ============================================================================

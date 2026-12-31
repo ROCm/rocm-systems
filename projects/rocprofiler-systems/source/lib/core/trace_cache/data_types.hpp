@@ -43,7 +43,8 @@ enum class format_kind
     rocpd,
     perfetto,
     unified_memory,
-    wall_clock
+    wall_clock,
+    sampling_cpu_clock
 };
 
 struct format_t
@@ -70,6 +71,7 @@ struct enabled_formats_t
     [[nodiscard]] bool              is_perfetto_enabled() const;
     [[nodiscard]] bool              is_unified_memory_enabled() const;
     [[nodiscard]] bool              is_wall_clock_enabled() const;
+    [[nodiscard]] bool              is_sampling_cpu_clock_enabled() const;
     [[nodiscard]] std::string       names() const;
 };
 
