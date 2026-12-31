@@ -150,8 +150,8 @@ def test_fatal_reports_as_diagnostics_id_one(
     monkeypatch.chdir(tmp_path)
     pending_groups = []
     flush_calls = []
-    original_defer_group = orchestrator._MlApiTraceDiagnostics.defer_group
-    original_flush_warnings = orchestrator._MlApiTraceDiagnostics.flush_warnings
+    original_defer_group = orchestrator.MlApiTraceDiagnostics.defer_group
+    original_flush_warnings = orchestrator.MlApiTraceDiagnostics.flush_warnings
 
     def defer_group(self, group):
         pending_groups.append(group)
@@ -161,9 +161,9 @@ def test_fatal_reports_as_diagnostics_id_one(
         flush_calls.append(self)
         original_flush_warnings(self)
 
-    monkeypatch.setattr(orchestrator._MlApiTraceDiagnostics, "defer_group", defer_group)
+    monkeypatch.setattr(orchestrator.MlApiTraceDiagnostics, "defer_group", defer_group)
     monkeypatch.setattr(
-        orchestrator._MlApiTraceDiagnostics, "flush_warnings", flush_warnings
+        orchestrator.MlApiTraceDiagnostics, "flush_warnings", flush_warnings
     )
     monkeypatch.setattr(orchestrator, "console_warning", EventRecorder([]))
     monkeypatch.setattr(orchestrator, "console_error", EventRecorder([], 1))

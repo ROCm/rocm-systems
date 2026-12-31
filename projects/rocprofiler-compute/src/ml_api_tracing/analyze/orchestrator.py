@@ -55,7 +55,7 @@ from utils.logger import console_error, console_log, console_warning, demarcate
 ML_API_TRACE_DIAGNOSTICS_NAME = "ml_api_trace_diagnostics.txt"
 
 
-class _MlApiTraceDiagnostics:
+class MlApiTraceDiagnostics:
     """Write ML API trace issues to the cwd file and print them on the CLI."""
 
     def __init__(self) -> None:
@@ -63,6 +63,13 @@ class _MlApiTraceDiagnostics:
         self._blocks: List[str] = []
         self._next_id = 0
         self._pending_groups: List[List[MlApiTraceError]] = []
+        self._workload_dir = ""
+        self._wrote_heading = False
+
+    def start_workload(self, workload_dir: str) -> None:
+        """Use workload_dir as the Workload heading for later reports."""
+        self._workload_dir = workload_dir
+        self._wrote_heading = False
 
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -78,6 +85,7 @@ class _MlApiTraceDiagnostics:
         """Write deferred warning groups in first-seen order."""
         for group in self._pending_groups:
             self.report_group(group, is_fatal=False)
+        self._pending_groups = []
 
     def report(self, error: MlApiTraceError) -> None:
         self.report_group([error], is_fatal=True)
@@ -91,6 +99,9 @@ class _MlApiTraceDiagnostics:
         indented_body = "\n".join(
             line if line.startswith("\t") else "\t" + line for line in body.splitlines()
         )
+        if not self._wrote_heading:
+            self._blocks.append(f"Workload: {self._workload_dir}")
+            self._wrote_heading = True
         self._blocks.append(f"({self._next_id}) {kind} {name}\n{indented_body}")
         self._write()
         cli_text = (
@@ -107,14 +118,17 @@ class _MlApiTraceDiagnostics:
 def process_ml_api_trace_output(
     workload: schema.Workload,
     workload_dir: str,
+    diagnostics: Optional[MlApiTraceDiagnostics] = None,
 ) -> None:
     """Populate a Workload with the parsed marker rows and the call trees.
 
     Integrity failures abort analyze; coverage issues are reported as warnings.
     """
     console_log(f"Looking for marker and counter csv files in {workload_dir}")
-    diagnostics = _MlApiTraceDiagnostics()
-    diagnostics.clear()
+    if diagnostics is None:
+        diagnostics = MlApiTraceDiagnostics()
+        diagnostics.clear()
+    diagnostics.start_workload(workload_dir)
     try:
         pairs = load_ml_api_trace_pairs(Path(workload_dir))
         if not pairs:
@@ -131,7 +145,7 @@ def process_ml_api_trace_output(
 def _build_ml_api_call_trees(
     workload: schema.Workload,
     pairs: List[MlApiTracePair],
-    diagnostics: _MlApiTraceDiagnostics,
+    diagnostics: MlApiTraceDiagnostics,
 ) -> None:
     """Match the passes, nest the markers and roll up the kernel stats."""
     joined_passes = [
@@ -174,7 +188,7 @@ def _defer_unattributed_dispatch_warnings(
     forest: CallTreeForest,
     other_rows: pd.DataFrame,
     jax_rows: pd.DataFrame,
-    diagnostics: _MlApiTraceDiagnostics,
+    diagnostics: MlApiTraceDiagnostics,
 ) -> None:
     """Hold unmatched-kernel warnings from the unattributed tree node."""
     if UNATTRIBUTED_FOREST_KEY not in forest:
@@ -226,7 +240,7 @@ def _group_ml_api_issues_by_type(
 def _warn_about(
     forest: CallTreeForest,
     collect_issues: Callable[[CallTreeForest, List[MlApiTraceError]], None],
-    diagnostics: _MlApiTraceDiagnostics,
+    diagnostics: MlApiTraceDiagnostics,
 ) -> None:
     """Run a call_tree step that collects coverage issues for flush_warnings."""
     issues: List[MlApiTraceError] = []
