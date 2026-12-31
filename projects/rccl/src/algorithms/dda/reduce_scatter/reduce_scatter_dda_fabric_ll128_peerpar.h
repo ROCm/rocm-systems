@@ -180,27 +180,28 @@ __launch_bounds__(kDdaLL128RsPeerMaxThreads) __global__
     lds.aborted = 0;
   }
   // The epoch read's barrier also publishes lds.aborted.
-  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
+  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, selfRank, nRanks, 1, blockIdx.x, gridDim.x);
   const uint64_t flag = wire.flag;
   const size_t slotWords = wire.slotWords;
   const size_t sliceGroups = (slicesTotal + p.groups - 1) / p.groups;
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* gatherBase = wire.slot(peerScratch, selfRank, 0);
+  const uint64_t* gatherBase = wire.recvSlot(peerScratch, 0);
 
   // Phase 1: item i sends slice i / (nRanks - 1) of its shard to peer selfRank + 1 + i % (nRanks - 1).
   const size_t items = slicesTotal * (size_t)(nRanks - 1);
   const size_t nwarps = blockDim.x / kDdaLL128Warp;
   for (size_t i = (size_t)blockIdx.x * nwarps + (size_t)p.warp; i < items; i += (size_t)gridDim.x * nwarps) {
-    const size_t s = i / (size_t)(nRanks - 1);
-    const int peer = (selfRank + 1 + (int)(i - s * (size_t)(nRanks - 1))) % nRanks;
+    const DdaLL128PeerItem item = wire.peerItem(i);
+    const size_t s = item.slice;
+    const int peer = item.peer;
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
     const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     uint64_t regs[kDdaLL128WordsPerThread] = {};
     ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(
       regs, srcBytes + (size_t)peer * shardBytes + sliceByte, eltInSlice, p.lane, p.flagLane);
-    uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+    uint64_t* scatterSlot = wire.sendSlot(peerScratch, peer);
     wire.push(scatterSlot, s, regs);
   }
 

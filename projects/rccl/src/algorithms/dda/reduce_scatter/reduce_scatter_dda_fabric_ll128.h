@@ -100,7 +100,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
   // Wave32: a warp is one wave, so its index is wave-uniform and slice and scratch line addresses stay scalar.
   // One staging area: ddaBankSize() floors the bank to a multiple of 128B, so the slot stride is whole slices.
   const auto wire =
-    ddaLL128CtxInit<kDdaLL128WarpUniformArch>(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
+    ddaLL128CtxInit<kDdaLL128WarpUniformArch>(epochDev, epochLen, bankSize, selfRank, nRanks, 1, blockIdx.x, gridDim.x);
   const int lane = wire.lane;
   const bool flagLane = wire.flagLane;
   const uint64_t flag = wire.flag;
@@ -114,7 +114,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* gatherBase = wire.slot(peerScratch, selfRank, 0);
+  const uint64_t* gatherBase = wire.recvSlot(peerScratch, 0);
 
   // Phase 1: send each peer the shard that peer owns.
   for (size_t s = gwarp; s < slicesTotal; s += wstride) {
@@ -132,6 +132,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
         // The runtime kernel also loads past the last peer, a shard the modulo wraps to and nothing sends, so no
         // branch splits its batch.
         if (NRANKS_CT == 0 || r < nRanks) {
+          // Not wire.peer(): r runs past the last peer here, so this index needs the full modulo.
           const int peer = (selfRank + r) % nRanks;
           ddaLL128LoadRegsBegin<int8_t, kDdaLL128LineElems, kAligned>(
             regs[i], srcBytes + (size_t)peer * shardBytes + sliceByte, eltInSlice, lane, flagLane);
@@ -145,9 +146,9 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
         if (r < nRanks) {
           ddaLL128LoadRegsFinish(regs[i], flagLane);
           // peer is wave-uniform; readfirstlane makes that explicit so the scratch base is a scalar load.
-          const int peer = __builtin_amdgcn_readfirstlane((selfRank + r) % nRanks);
+          const int peer = __builtin_amdgcn_readfirstlane(wire.peer(r - 1));
           // A scalar slot base keeps the lane offset a 32-bit vector offset.
-          uint64_t* scatterSlot = wave::uniform(wire.slot(peerScratch, peer, selfRank) + sliceWire);
+          uint64_t* scatterSlot = wave::uniform(wire.sendSlot(peerScratch, peer) + sliceWire);
           ddaLL128StoreWire(scatterSlot + 2 * lane, regs[i], flag, flagLane);
         }
       }

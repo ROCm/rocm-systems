@@ -106,22 +106,21 @@ __launch_bounds__(1024)
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
-  const int column = (int)blockIdx.x;
-  const int peer = (selfRank + column + 1) % nRanks;
-
   const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
   const int total = (int)(gridDim.x * gridDim.y);
-  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 1, flatBlockId, total);
+  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, selfRank, nRanks, 1, flatBlockId, total);
   const int lane = wire.lane;
   const bool flagLane = wire.flagLane;
+  // Column x of the grid serves peer index x.
+  const int peer = wire.peer((int)blockIdx.x);
 
   // Slices stride by warp within this peer's column only.
   const size_t gwarp = wire.sliceFirst(blockIdx.y);
   const size_t wstride = wire.sliceStride(gridDim.y);
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
-  uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
-  const uint64_t* gatherSlot = wire.slot(peerScratch, selfRank, peer);
+  uint64_t* scatterSlot = wire.sendSlot(peerScratch, peer);
+  const uint64_t* gatherSlot = wire.recvSlot(peerScratch, peer);
   int8_t* dstBytes = ddaLL128AGDstBytes(recvbuff, peer, perRankBytes);
 
   // Phase 1: pack and push this column's slices to the one peer it owns.
@@ -197,7 +196,7 @@ __launch_bounds__(kDdaLL128AGStageThreads)
   const int total = (int)(gridDim.x * gridDim.y);
   // Wave uniform where an LL128 warp is a wave (wave32), so the unit bookkeeping stays in scalar registers.
   const auto wire =
-    ddaLL128CtxInit<kDdaLL128WarpUniformWave>(epochDev, epochLen, bankSize, nRanks, 1, flatBlockId, total);
+    ddaLL128CtxInit<kDdaLL128WarpUniformWave>(epochDev, epochLen, bankSize, selfRank, nRanks, 1, flatBlockId, total);
   const int lane = wire.lane;
   const int warp = wire.warp;
   const int nwarps = wire.nwarps;
@@ -242,8 +241,8 @@ __launch_bounds__(kDdaLL128AGStageThreads)
       int member = (int)(slice % (uint32_t)groupPeers);
 #pragma unroll 1
       for (int push = 0; push < groupPeers; ++push) {
-        const int peerRank = (selfRank + 1 + group + member * (int)groups) % nRanks;
-        wire.stagePush<kWire>(stage, wire.slot(peerScratch, peerRank, selfRank), slice, cur);
+        const int peerRank = wire.peer(group + member * (int)groups);
+        wire.stagePush<kWire>(stage, wire.sendSlot(peerScratch, peerRank), slice, cur);
         member = member + 1 == groupPeers ? 0 : member + 1;
       }
 #pragma unroll
@@ -254,8 +253,8 @@ __launch_bounds__(kDdaLL128AGStageThreads)
   }
 
   ddaLL128AGLocalCopy<kAligned>(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
-  const int peer = (selfRank + (int)blockIdx.x + 1) % nRanks;
-  const uint64_t* gatherSlot = wire.slot(peerScratch, selfRank, peer);
+  const int peer = wire.peer((int)blockIdx.x);
+  const uint64_t* gatherSlot = wire.recvSlot(peerScratch, peer);
   int8_t* dstBytes = ddaLL128AGDstBytes(recvbuff, peer, perRankBytes);
   ddaLL128AGGather<kAligned>(wire, gatherSlot, dstBytes, perRankBytes, slicesTotal, params);
   // The windows are LDS: every async push must be done before the block leaves.
