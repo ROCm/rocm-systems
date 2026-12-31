@@ -350,8 +350,8 @@ WGP Wait State Analysis:
     rst: Percentage of wavefront lifetime spent at barrier synchronization points. High barrier wait times may indicate workload imbalance within workgroups. Consider restructuring algorithms to reduce synchronization frequency.
     unit: Percent
   Wait for Counter:
-    plain: Percentage of wavefront lifetime spent waiting for operations tracked by wait counters, for example vector memory, scalar memory, LDS and export operations. High values indicate memory latency limits performance. Consider improving memory access patterns or increasing occupancy to hide latency.
-    rst: Percentage of wavefront lifetime spent waiting for operations tracked by wait counters, for example vector memory, scalar memory, LDS and export operations. High values indicate memory latency limits performance. Consider improving memory access patterns or increasing occupancy to hide latency.
+    plain: Percentage of wavefront lifetime spent waiting for operations tracked by wait counters, for example memory, LDS and export operations. High values indicate that memory latency limits performance. Consider improving memory access patterns or increasing occupancy.
+    rst: Percentage of wavefront lifetime spent waiting for operations tracked by wait counters, for example memory, LDS and export operations. High values indicate that memory latency limits performance. Consider improving memory access patterns or increasing occupancy.
     unit: Percent
 WGP Instruction Cache:
   L1I Hit Rate:
