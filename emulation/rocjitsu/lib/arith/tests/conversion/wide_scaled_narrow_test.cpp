@@ -236,6 +236,35 @@ void check(Call call) {
         actual.expect_preserved(input, destination, rejected ? 0 : words);
       }
     }
+    if constexpr (!Gfx1250 && Src != 2) {
+      // Isolate element 31 on the last lane (A[31] for SR_PK32 F32, B[15] = v[47] for 2XPK16 F32,
+      // and the high half of A[15] for PK32/SR_PK32 F16) so skipping element 31 fails directly.
+      const int lane = Lanes - 1;
+      const Mask one_lane = Mask(1) << lane;
+      constexpr int kElem31Reg = Src == 1 ? 15 : (Stochastic ? 31 : 47);
+      auto run_elem31 = [&](uint32_t word31, uint32_t scale_bits, bool flush_in) {
+        Registers<56, Lanes> isolated{};
+        for (int r = 0; r < 49; ++r) {
+          isolated.v[r][lane] = 0U;
+        }
+        isolated.v[kElem31Reg][lane] = word31;
+        isolated.v[48][lane] = scale_bits;
+        uint32_t trapsts = 0U;
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0U);
+        EXPECT_EQ(invoke(flags, one_lane, 0, isolated.v + 50, isolated.v, isolated.v + 32,
+                         isolated.v + 48, &trapsts),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        return trapsts;
+      };
+      constexpr uint32_t kSnan31 = Src == 0 ? 0x7f800001U : 0x7c010000U;
+      constexpr uint32_t kSubn31 = Src == 0 ? 0x00000001U : 0x00010000U;
+      EXPECT_EQ(run_elem31(kSnan31, 0x7f800000U, false), RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
+      EXPECT_EQ(run_elem31(kSubn31, 0x3f800000U, false), RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM);
+      if constexpr (Src == 0) {
+        EXPECT_EQ(run_elem31(kSubn31, 0x3f800000U, true), 0U);
+      }
+    }
   }
 }
 } // namespace

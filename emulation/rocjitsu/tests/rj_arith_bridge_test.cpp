@@ -21634,31 +21634,75 @@ TEST(ArithBridgeTest, WideScaledMode3TrapstsGfx950) {
       for (int idx = 0; idx < 6; ++idx) {
         const bool is_f32 = idx < 2;
         const bool is_f16 = idx >= 2 && idx < 4;
-        auto run_widen = [&](uint32_t code0, uint32_t scale, uint32_t mode_low, uint32_t seed_ts) {
+        const bool is_bf6 = (idx % 2) == 1;
+        // Exercise both element 0 (VGPR 0 bits [5:0]) and element 31 in isolation
+        // (VGPR 5 bits [31:26], with all other 31 elements zero) so skipping the last
+        // element in the status scan cannot go unnoticed.
+        auto run_widen_isolated = [&](int elem, uint32_t code, uint32_t scale, uint32_t mode_low,
+                                      uint32_t seed_ts, uint32_t *dst_word = nullptr) {
           f.wave->set_exec(1);
           f.wave->set_mode_raw(dx10_bit | mode_low);
           f.wave->set_trapsts(seed_ts);
+          f.wave->clear_pending_alu_causes();
           for (uint32_t r = 0; r < 6; ++r) {
-            f.cu->write_vgpr(f.base() + r, 0, r == 0 ? code0 : 0U);
+            f.cu->write_vgpr(f.base() + r, 0, 0U);
+          }
+          const uint32_t bit = static_cast<uint32_t>(elem * 6);
+          const uint32_t word = bit / 32U, shift = bit % 32U;
+          f.cu->write_vgpr(f.base() + word, 0, (code & 0x3fU) << shift);
+          if (shift + 6U > 32U) {
+            f.cu->write_vgpr(f.base() + word + 1U, 0, (code & 0x3fU) >> (32U - shift));
           }
           f.cu->write_vgpr(f.base() + 6, 0, scale);
+          const uint32_t dst_reg =
+              is_f32 ? static_cast<uint32_t>(elem) : static_cast<uint32_t>(elem / 2);
+          f.cu->write_vgpr(f.base() + 8 + dst_reg, 0, 0xdeadbeefU);
           const auto words =
               cdna4::build_vop3(widen_ops[idx], {.vdst = 8, .src0 = 256, .src1 = 262});
           auto inst = f.decoder->decode_window(words);
           EXPECT_TRUE(inst.succeeded());
           EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          if (dst_word != nullptr) {
+            *dst_word = f.cu->read_vgpr(f.base() + 8 + dst_reg, 0);
+          }
           return f.wave->trapsts();
         };
-        // Non-zero code 0x1f with huge scale 2^127 (0x7f000000) overflows F32/F16 -> 0x28.
-        EXPECT_EQ(run_widen(0x1fU, 0x7f000000U, 0x0f0U, 0x00U), (is_f32 || is_f16) ? 0x28U : 0x00U);
-        EXPECT_EQ(run_widen(0x1fU, 0x7f000000U, 0x0f0U, 0x55U),
-                  0x55U | ((is_f32 || is_f16) ? 0x28U : 0x00U));
-        // Scale exponent 255 emits canonical -qNaN without raising TRAPSTS.
-        EXPECT_EQ(run_widen(0x1fU, 0x7f800000U, 0x0f0U, 0x00U), 0x00U);
-        // Tiny scale 2^-127 (0x00000000): F32 subnormal preserved at 0x0f0 -> 0x00, flushed at
-        // 0x000 -> 0x30; F16 underflows to +0 even at 0x0f0 -> 0x30.
-        EXPECT_EQ(run_widen(0x01U, 0x00000000U, 0x0f0U, 0x00U), is_f16 ? 0x30U : 0x00U);
-        EXPECT_EQ(run_widen(0x01U, 0x00000000U, 0x000U, 0x00U), (is_f32 || is_f16) ? 0x30U : 0x00U);
+        for (int elem : {0, 31}) {
+          // Non-zero code 0x1f with huge scale 2^127 (0x7f000000) overflows F32/F16 -> 0x28.
+          EXPECT_EQ(run_widen_isolated(elem, 0x1fU, 0x7f000000U, 0x0f0U, 0x00U),
+                    (is_f32 || is_f16) ? 0x28U : 0x00U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), (is_f32 || is_f16) ? 0x28U : 0x00U);
+          EXPECT_EQ(run_widen_isolated(elem, 0x1fU, 0x7f000000U, 0x0f0U, 0x55U),
+                    0x55U | ((is_f32 || is_f16) ? 0x28U : 0x00U));
+          // Scale exponent 255 emits canonical -qNaN without raising TRAPSTS.
+          EXPECT_EQ(run_widen_isolated(elem, 0x1fU, 0x7f800000U, 0x0f0U, 0x00U), 0x00U);
+          // Tiny scale 2^-127 (0x00000000): F32 subnormal preserved at 0x0f0 -> 0x00, flushed at
+          // 0x000 -> 0x30; F16 underflows to +0 even at 0x0f0 -> 0x30.
+          EXPECT_EQ(run_widen_isolated(elem, 0x01U, 0x00000000U, 0x0f0U, 0x00U),
+                    is_f16 ? 0x30U : 0x00U);
+          EXPECT_EQ(run_widen_isolated(elem, 0x01U, 0x00000000U, 0x000U, 0x00U),
+                    (is_f32 || is_f16) ? 0x30U : 0x00U);
+        }
+        if (is_f16) {
+          // F16 underflow boundary on element 31 in isolation (bits [31:26] of VGPR 5) with scale
+          // 2^-24 (0x33800000): 1.0 (FP6 0x08 / BF6 0x0c) yields exact subnormal 0x0001 with no
+          // causes at 0x0c0, flushes to 0x0000 with 0x30 at 0x030, and the next code up (1.125 /
+          // 1.25) rounds to subnormal 0x0001 with 0x30 at 0x0c0.
+          const uint32_t one_code = is_bf6 ? 0x0cU : 0x08U;
+          uint32_t dst15 = 0;
+          EXPECT_EQ(run_widen_isolated(31, one_code, 0x33800000U, 0x0c0U, 0x00U, &dst15), 0x00U);
+          EXPECT_EQ(dst15, 0x00010000U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), 0x00U);
+
+          EXPECT_EQ(run_widen_isolated(31, one_code, 0x33800000U, 0x030U, 0x00U, &dst15), 0x30U);
+          EXPECT_EQ(dst15, 0x00000000U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), 0x30U);
+
+          EXPECT_EQ(run_widen_isolated(31, one_code + 1U, 0x33800000U, 0x0c0U, 0x00U, &dst15),
+                    0x30U);
+          EXPECT_EQ(dst15, 0x00010000U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), 0x30U);
+        }
       }
 
       // 2) Wide FP6/BF6 narrowing (8 status-raising F32/F16 forms + 4 status-silent BF16 forms).
@@ -21683,19 +21727,24 @@ TEST(ArithBridgeTest, WideScaledMode3TrapstsGfx950) {
           {cdna4::kVCvtScalef32SrPk32Bf6Bf16Vop3, 2, true, false},
       };
       for (const auto &op : narrow_ops) {
-        auto run_narrow = [&](uint32_t elem_word, bool put_in_b, uint32_t scale, uint32_t mode_low,
-                              uint32_t seed_ts) {
+        // Place the lone special input in element 0 or element 31 (high half of VGPR 15 for
+        // F16/BF16, B[15] = VGPR 47 for interleaved 2XPK16 F32, A[31] = VGPR 31 for SR_PK32 F32).
+        auto run_narrow_isolated = [&](bool last_elem, uint32_t elem_word, uint32_t scale,
+                                       uint32_t mode_low, uint32_t seed_ts) {
           f.wave->set_exec(1);
           f.wave->set_mode_raw(dx10_bit | mode_low);
           f.wave->set_trapsts(seed_ts);
+          f.wave->clear_pending_alu_causes();
           for (uint32_t r = 0; r < 56; ++r) {
             f.cu->write_vgpr(f.base() + r, 0, 0U);
           }
-          if (put_in_b && op.interleaved) {
-            f.cu->write_vgpr(f.base() + 32, 0, elem_word);
-          } else {
-            f.cu->write_vgpr(f.base() + 0, 0, elem_word);
+          uint32_t target_reg = 0;
+          if (last_elem) {
+            target_reg = op.src_kind != 0 ? 15U : (op.interleaved ? 47U : 31U);
+          } else if (op.interleaved) {
+            target_reg = 32U;
           }
+          f.cu->write_vgpr(f.base() + target_reg, 0, elem_word);
           f.cu->write_vgpr(f.base() + 48, 0, scale);
           const auto words = cdna4::build_vop3(
               op.opcode, {.vdst = 50,
@@ -21707,16 +21756,22 @@ TEST(ArithBridgeTest, WideScaledMode3TrapstsGfx950) {
           EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
           return f.wave->trapsts();
         };
-        const uint32_t snan = op.src_kind == 0   ? 0x7f800001U
-                              : op.src_kind == 1 ? 0x7c010000U
-                                                 : 0x7f810000U;
-        const uint32_t subn = op.src_kind == 0 ? 0x00000001U : 0x00010000U;
         const bool raises = op.src_kind != 2;
-        // sNaN raises INVALID (0x01) even on scale-255 lanes and across DX10_CLAMP.
-        EXPECT_EQ(run_narrow(snan, true, 0x7f800000U, 0x0f0U, 0x00U), raises ? 0x01U : 0x00U);
-        // Subnormal raises INPUT_DENORM (0x02) when preserved (0x0f0), suppressed when flushed.
-        EXPECT_EQ(run_narrow(subn, false, 0x7f800000U, 0x0f0U, 0x00U), raises ? 0x02U : 0x00U);
-        EXPECT_EQ(run_narrow(subn, false, 0x3f800000U, 0x000U, 0x55U), 0x55U);
+        for (bool last_elem : {false, true}) {
+          const uint32_t shift16 = last_elem ? 16U : 0U;
+          const uint32_t snan = op.src_kind == 0   ? 0x7f800001U
+                                : op.src_kind == 1 ? (0x7c01U << shift16)
+                                                   : (0x7f81U << shift16);
+          const uint32_t subn = op.src_kind == 0 ? 0x00000001U : (0x0001U << shift16);
+          // sNaN raises INVALID (0x01) even on scale-255 lanes and across DX10_CLAMP.
+          EXPECT_EQ(run_narrow_isolated(last_elem, snan, 0x7f800000U, 0x0f0U, 0x00U),
+                    raises ? 0x01U : 0x00U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), raises ? 0x01U : 0x00U);
+          // Subnormal raises INPUT_DENORM (0x02) when preserved (0x0f0), suppressed when flushed.
+          EXPECT_EQ(run_narrow_isolated(last_elem, subn, 0x7f800000U, 0x0f0U, 0x00U),
+                    raises ? 0x02U : 0x00U);
+          EXPECT_EQ(run_narrow_isolated(last_elem, subn, 0x3f800000U, 0x000U, 0x55U), 0x55U);
+        }
       }
     }
   }

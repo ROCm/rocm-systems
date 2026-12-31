@@ -210,6 +210,49 @@ void check(Call call) {
         actual.expect_preserved(input, destination, rejected ? 0 : words);
       }
     }
+    if constexpr (!ByteScale && Dst != 2) {
+      // Isolate element 31 (bits [31:26] of source word 5) on the last lane so skipping element 31
+      // or raising UNDERFLOW | INEXACT on exact preserved F16 subnormals is caught immediately.
+      const int lane = Lanes - 1;
+      const Mask one_lane = Mask(1) << lane;
+      auto run_elem31 = [&](uint32_t code31, uint32_t scale_bits, bool flush_out,
+                            uint32_t *last_out = nullptr) {
+        Registers<40, Lanes> isolated{};
+        for (int r = 0; r < 6; ++r) {
+          isolated.v[r][lane] = 0U;
+        }
+        isolated.v[5][lane] = (code31 & 0x3fU) << 26;
+        isolated.v[6][lane] = scale_bits;
+        uint32_t trapsts = 0U;
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               (flush_out ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0U);
+        EXPECT_EQ(call(flags, one_lane, 0, isolated.v + 8, isolated.template operand<6>(0),
+                       isolated.v[6], &trapsts),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        if (last_out != nullptr) {
+          *last_out = isolated.v[8 + words - 1][lane];
+        }
+        return trapsts;
+      };
+      EXPECT_EQ(run_elem31(0x1fU, 0x7f000000U, false),
+                RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
+      if constexpr (Dst == 0) {
+        EXPECT_EQ(run_elem31(0x01U, 0x00000000U, false), 0U);
+        EXPECT_EQ(run_elem31(0x01U, 0x00000000U, true),
+                  RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
+      } else {
+        constexpr uint32_t kOneCode = Source == 4 ? 0x0cU : 0x08U;
+        uint32_t out15 = 0;
+        EXPECT_EQ(run_elem31(kOneCode, 0x33800000U, false, &out15), 0U);
+        EXPECT_EQ(out15, 0x00010000U);
+        EXPECT_EQ(run_elem31(kOneCode, 0x33800000U, true, &out15),
+                  RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
+        EXPECT_EQ(out15, 0x00000000U);
+        EXPECT_EQ(run_elem31(kOneCode + 1U, 0x33800000U, false, &out15),
+                  RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
+        EXPECT_EQ(out15, 0x00010000U);
+      }
+    }
   }
 }
 } // namespace
