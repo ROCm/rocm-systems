@@ -129,13 +129,9 @@ static void runAtomicAddCoherentUnsafeFlagTest(const std::string& gfxName) {
         "AtomicAdd_Coherent_withunsafeflag-hip-amdgcn(.*)\\.s", "global_atomic_add_f64");
     REQUIRE(testResult == true);
   }
-  if ((gfxName == "gfx90a" || gfxName.find("gfx90a:")) == 0) {
-    REQUIRE(A_h[0] == INITIAL_VAL);
-    REQUIRE(result[0] == 0);
-  } else {
-    REQUIRE(A_h[0] == INITIAL_VAL + INC_VAL);
-    REQUIRE(result[0] == INITIAL_VAL);
-  }
+  // -munsafe-fp-atomics makes plain atomicAdd emit the same bare global_atomic_add_f32 as
+  // unsafeAtomicAdd, so on fine-grained memory it carries the same undefined behaviour.
+  HipTest::CheckFineGrainUnsafeAtomicAdd(A_h[0], result[0], INITIAL_VAL, INC_VAL, gfxName);
 }
 
 TEST_CASE(Unit_AtomicAdd_Coherent) {
@@ -145,26 +141,18 @@ TEST_CASE(Unit_AtomicAdd_Coherent) {
   HIP_CHECK(hipGetDeviceProperties(&prop, device));
   std::string gfxName(prop.gcnArchName);
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
-    if (prop.canMapHostMemory != 1) {
-      HIP_SKIP_TEST(HipTest::SkipReason::kHostPinnedMemoryUnsupported);
-    } else {
-      SECTION("with -mno-unsafe-atomics flag") {
-        SECTION("float") { runAtomicAddCoherentNoUnsafeFlagTest<float>(); }
-        SECTION("double") { runAtomicAddCoherentNoUnsafeFlagTest<double>(); }
-      }
+  SECTION("with -mno-unsafe-atomics flag") {
+    SECTION("float") { runAtomicAddCoherentNoUnsafeFlagTest<float>(); }
+    SECTION("double") { runAtomicAddCoherentNoUnsafeFlagTest<double>(); }
+  }
 
-      SECTION("without any flag") {
-        SECTION("float") { runAtomicAddCoherentWithoutFlagTest<float>(); }
-        SECTION("double") { runAtomicAddCoherentWithoutFlagTest<double>(); }
-      }
+  SECTION("without any flag") {
+    SECTION("float") { runAtomicAddCoherentWithoutFlagTest<float>(); }
+    SECTION("double") { runAtomicAddCoherentWithoutFlagTest<double>(); }
+  }
 
-      SECTION("with -munsafe-fp-atomics flag") {
-        SECTION("float") { runAtomicAddCoherentUnsafeFlagTest<float>(gfxName); }
-        SECTION("double") { runAtomicAddCoherentUnsafeFlagTest<double>(gfxName); }
-      }
-    }
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
+  SECTION("with -munsafe-fp-atomics flag") {
+    SECTION("float") { runAtomicAddCoherentUnsafeFlagTest<float>(gfxName); }
+    SECTION("double") { runAtomicAddCoherentUnsafeFlagTest<double>(gfxName); }
   }
 }

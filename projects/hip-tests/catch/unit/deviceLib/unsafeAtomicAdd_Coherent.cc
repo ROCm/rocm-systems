@@ -80,13 +80,7 @@ static void runUnsafeAtomicAddCoherentNoUnsafeFlagTest(const std::string& gfxNam
     REQUIRE(testResult == true);
   }
 
-  if ((gfxName == "gfx90a" || gfxName.find("gfx90a:")) == 0) {
-    REQUIRE(A_h[0] == INITIAL_VAL);
-    REQUIRE(result[0] == 0);
-  } else {
-    REQUIRE(A_h[0] == INITIAL_VAL + INC_VAL);
-    REQUIRE(result[0] == INITIAL_VAL);
-  }
+  HipTest::CheckFineGrainUnsafeAtomicAdd(A_h[0], result[0], INITIAL_VAL, INC_VAL, gfxName);
 }
 
 // Helper function for "without any flag" test
@@ -118,13 +112,7 @@ static void runUnsafeAtomicAddCoherentWithoutFlagTest(const std::string& gfxName
     REQUIRE(testResult == true);
   }
 
-  if ((gfxName == "gfx90a" || gfxName.find("gfx90a:")) == 0) {
-    REQUIRE(A_h[0] == INITIAL_VAL);
-    REQUIRE(result[0] == 0);
-  } else {
-    REQUIRE(A_h[0] == INITIAL_VAL + INC_VAL);
-    REQUIRE(result[0] == INITIAL_VAL);
-  }
+  HipTest::CheckFineGrainUnsafeAtomicAdd(A_h[0], result[0], INITIAL_VAL, INC_VAL, gfxName);
 }
 
 // Helper function for "with -munsafe-fp-atomics flag" test
@@ -156,13 +144,7 @@ static void runUnsafeAtomicAddCoherentUnsafeFlagTest(const std::string& gfxName)
     REQUIRE(testResult == true);
   }
 
-  if ((gfxName == "gfx90a" || gfxName.find("gfx90a:")) == 0) {
-    REQUIRE(A_h[0] == INITIAL_VAL);
-    REQUIRE(result[0] == 0);
-  } else {
-    REQUIRE(A_h[0] == INITIAL_VAL + INC_VAL);
-    REQUIRE(result[0] == INITIAL_VAL);
-  }
+  HipTest::CheckFineGrainUnsafeAtomicAdd(A_h[0], result[0], INITIAL_VAL, INC_VAL, gfxName);
 }
 
 TEST_CASE(Unit_unsafeAtomicAdd_Coherent) {
@@ -172,29 +154,18 @@ TEST_CASE(Unit_unsafeAtomicAdd_Coherent) {
   HIP_CHECK(hipGetDeviceProperties(&prop, device));
   std::string gfxName(prop.gcnArchName);
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
-    if (prop.canMapHostMemory != 1) {
-      SUCCEED("Does not support HostPinned Memory");
-    } else {
-      SECTION("with -mno-unsafe-fp-atomics flag") {
-        SECTION("float") { runUnsafeAtomicAddCoherentNoUnsafeFlagTest<float>(gfxName); }
-        SECTION("double") { runUnsafeAtomicAddCoherentNoUnsafeFlagTest<double>(gfxName); }
-      }
+  SECTION("with -mno-unsafe-fp-atomics flag") {
+    SECTION("float") { runUnsafeAtomicAddCoherentNoUnsafeFlagTest<float>(gfxName); }
+    SECTION("double") { runUnsafeAtomicAddCoherentNoUnsafeFlagTest<double>(gfxName); }
+  }
 
-      SECTION("without any flag") {
-        SECTION("float") { runUnsafeAtomicAddCoherentWithoutFlagTest<float>(gfxName); }
-        SECTION("double") { runUnsafeAtomicAddCoherentWithoutFlagTest<double>(gfxName); }
-      }
+  SECTION("without any flag") {
+    SECTION("float") { runUnsafeAtomicAddCoherentWithoutFlagTest<float>(gfxName); }
+    SECTION("double") { runUnsafeAtomicAddCoherentWithoutFlagTest<double>(gfxName); }
+  }
 
-      SECTION("with -munsafe-fp-atomics flag") {
-        SECTION("float") { runUnsafeAtomicAddCoherentUnsafeFlagTest<float>(gfxName); }
-        SECTION("double") { runUnsafeAtomicAddCoherentUnsafeFlagTest<double>(gfxName); }
-      }
-    }
-  } else {
-    SUCCEED(
-        "Memory model feature is only supported for gfx90a, gfx942, gfx950,"
-        "Hence skipping the testcase for this GPU "
-        << device);
+  SECTION("with -munsafe-fp-atomics flag") {
+    SECTION("float") { runUnsafeAtomicAddCoherentUnsafeFlagTest<float>(gfxName); }
+    SECTION("double") { runUnsafeAtomicAddCoherentUnsafeFlagTest<double>(gfxName); }
   }
 }
