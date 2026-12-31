@@ -7808,7 +7808,7 @@ hipError_t hipFuncGetAttribute(int* value, hipFunction_attribute attrib, hipFunc
  * @param [out] functionPtr  Device entry function
  * @param [in]  symbolPtr  Pointer to device entry function to search for
  *
- * @returns #hipSuccess, #hipErrorInvalidDeviceFunction
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDeviceFunction
  *
  */
 hipError_t hipGetFuncBySymbol(hipFunction_t* functionPtr, const void* symbolPtr);

@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -1053,6 +1054,283 @@ TEST(RdnaDispatchTest, Pm4LaunchNeedsAnSgprBlockThatHoldsItsSgprs) {
       EXPECT_TRUE(halts->snapshots().empty());
     }
   }
+}
+
+TEST(RdnaDispatchTest, WgpPlacementRotatesAcrossEligibleEnginesAndBothCusOfEachPair) {
+  constexpr uint32_t kActiveEngines = 3;
+  constexpr uint32_t kPairsPerEngine = 2;
+  constexpr uint32_t kPairs = kActiveEngines * kPairsPerEngine;
+  constexpr uint32_t kGroups = 3 * kPairs;
+  for (uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(
+        f.initialize("rdna4", 2 * kPairsPerEngine, 10, 64, 128, 256, 1 + kActiveEngines));
+    f.cp()->set_dispatch_threads(threads);
+    auto end = build_s_endpgm(f.cu()->arch());
+    ASSERT_TRUE(end.succeeded());
+    const uint32_t code[] = {end.value()};
+    auto *halts = f.capture_halts();
+    const auto ko =
+        f.write_kernel(0x1000, code, sizeof(code), 104, 64, 2, 64 * 1024, /*wgp_mode=*/true);
+    test::AqlQueue queue(f.mem(), f.cp());
+    // Mask engine 0 so rotation must advance from the engine that accepted the group.
+    amdgpu::QueueCuSelection selected(std::in_place);
+    for (uint32_t engine = 1; engine <= kActiveEngines; ++engine) {
+      for (uint32_t cu = 0; cu < 2 * kPairsPerEngine; ++cu) {
+        selected->push_back(f.se(engine)->compute_unit(cu));
+      }
+    }
+    f.cp()->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, selected);
+
+    // With 64 KiB per group, two turns fill the paired LDS pools. The third
+    // turn must see the same retirements with one or two dispatch threads.
+    queue.dispatch(ko, kGroups * 32, 32);
+    f.engine->run();
+
+    ASSERT_EQ(halts->snapshots().size(), kGroups);
+    for (uint32_t group = 0; group < kGroups; ++group) {
+      const auto *wf = halts->by_wg_id(group);
+      ASSERT_NE(wf, nullptr);
+      const uint32_t engine = 1 + group % kActiveEngines;
+      const uint32_t pair = (group / kActiveEngines) % kPairsPerEngine;
+      const uint32_t half = (group / kPairs) % 2;
+      EXPECT_EQ(wf->cu_id, f.se(engine)->compute_unit(2 * pair + half)->id()) << group;
+    }
+  }
+}
+
+TEST(RdnaDispatchTest, FunctionalWgpRotationDoesNotMoveCuModeDispatches) {
+  for (uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna3", 2, 10, 64, 128, 256, /*num_shader_engines=*/2));
+    f.cp()->set_dispatch_threads(threads);
+    auto *halts = f.capture_halts();
+    // A replacement group must not inherit the preceding CU quantum's delay.
+    const uint32_t code[] = {SOPP_S_NOP, SOPP_S_NOP, SOPP_S_NOP, 0xBFB00000u}; // s_endpgm
+    const auto wgp = f.write_kernel(0x1000, code, sizeof(code), 104, 64, 2, 64 * 1024, true);
+    const auto cu = f.write_kernel(0x2000, code, sizeof(code));
+    test::AqlQueue queue(f.mem(), f.cp());
+    queue.dispatch(wgp, 32, 32);
+    queue.dispatch_with_barrier(cu, 32, 32);
+    queue.dispatch_with_barrier(wgp, 9 * 32, 32);
+    f.engine->run();
+
+    const auto &waves = halts->snapshots();
+    ASSERT_EQ(waves.size(), 11u);
+    EXPECT_EQ(waves[0].shader_engine_id, 0u);
+    EXPECT_EQ(waves[1].shader_engine_id, 0u);
+    for (size_t i = 2; i < waves.size(); ++i) {
+      EXPECT_EQ(waves[i].shader_engine_id, (1 + waves[i].wg_id) % 2) << waves[i].wg_id;
+    }
+  }
+}
+
+// s_getreg_b32 s8, hwreg(HW_ID1, 18, 3) reads the shader engine ID.
+constexpr uint32_t kRdna3ReadEngine[] = {0xB8881497, 0xBFB00000}; // s_endpgm
+
+TEST(RdnaDispatchTest, WgpAndCuQueuesSeeTheSameRefillWithOneOrTwoWorkers) {
+  for (uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna3", 2, 10, 64, 128, 256, /*num_shader_engines=*/2));
+    f.cp()->set_dispatch_threads(threads);
+    auto *halts = f.capture_halts();
+    const auto &code = kRdna3ReadEngine;
+    const auto wgp = f.write_kernel(0x1000, code, sizeof(code), 104, 64, 2, 64 * 1024, true);
+    const auto cu = f.write_kernel(0x2000, code, sizeof(code), 104, 64, 2, 64 * 1024, false);
+    test::AqlQueue first(f.mem(), f.cp());
+    test::AqlQueue second(f.mem(), f.cp(), 0xF0100000, 4096, 0xF0110000, 0xF0110008, 0xF0110010,
+                          false, /*queue_id=*/2);
+    // Four groups fill both LDS pools. Two more compete with the CU-mode queue.
+    first.dispatch(wgp, 6 * 32, 32);
+    second.dispatch(cu, 32, 32);
+    f.engine->run();
+
+    ASSERT_EQ(halts->snapshots().size(), 7u);
+    const auto *last = halts->by_wg_id(5);
+    ASSERT_NE(last, nullptr);
+    EXPECT_EQ(last->sgpr(8), 1u);
+    const auto other = std::ranges::find_if(
+        halts->snapshots(), [&](const auto &wf) { return wf.dispatch_id != last->dispatch_id; });
+    ASSERT_NE(other, halts->snapshots().end());
+    EXPECT_EQ(other->sgpr(8), 0u);
+  }
+}
+
+TEST(RdnaDispatchTest, LateWgpPacketSeesTheSameFreePairsWithOneOrTwoWorkers) {
+  for (uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna3", 2, 10, 64, 128, 256, /*num_shader_engines=*/2));
+    f.cp()->set_dispatch_threads(threads);
+    auto *halts = f.capture_halts();
+    const auto &code = kRdna3ReadEngine;
+    const auto large = f.write_kernel(0x1000, code, sizeof(code), 104, 64, 2, 64 * 1024, true);
+    const auto small = f.write_kernel(0x2000, code, sizeof(code), 104, 64, 2, 0, true);
+    test::AqlQueue queue(f.mem(), f.cp());
+    // Only engine 1 has room left in LDS when the last packet arrives.
+    queue.dispatch(large, 3 * 32, 32);
+    queue.dispatch(small, 32, 32);
+    simdojo::Event producer{
+        f.cp(), simdojo::EventType::TIMER_CALLBACK,
+        [&](simdojo::Tick, simdojo::Message *) { queue.dispatch(large, 4 * 32, 32); }};
+    f.engine->schedule_event_async(&producer, 1);
+    f.engine->run();
+
+    ASSERT_EQ(halts->snapshots().size(), 8u);
+    const auto *last = halts->by_wg_id(3);
+    ASSERT_NE(last, nullptr);
+    std::array<uint32_t, 4> engines;
+    engines.fill(UINT32_MAX);
+    for (const auto &wf : halts->snapshots()) {
+      if (wf.dispatch_id == last->dispatch_id) {
+        ASSERT_LT(wf.wg_id, engines.size());
+        engines[wf.wg_id] = wf.sgpr(8);
+      }
+    }
+    EXPECT_EQ(engines, (std::array<uint32_t, 4>{1, 0, 1, 0}));
+  }
+}
+
+TEST(RdnaDispatchTest, UnboundedQuantumStillPublishesCoResidentCompletion) {
+  // Exercise a peer on the same CU and a peer on the sibling in a local pool.
+  for (bool wgp_mode : {false, true}) {
+    SCOPED_TRACE(wgp_mode);
+    for (uint32_t threads : {1u, 2u}) {
+      SCOPED_TRACE(threads);
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize("rdna3", wgp_mode ? 2 : 1));
+      f.cp()->set_dispatch_threads(threads);
+      auto *peer_cu = f.cu(wgp_mode ? 1 : 0);
+      peer_cu->set_functional_quantum(0);
+      // Use a finite sequence in place of a polling loop so a failure cannot hang.
+      constexpr uint32_t kEnd = 0xBFB00000; // s_endpgm
+      std::vector<uint32_t> code(amdgpu::ComputeUnitCore::kFunctionalQuantum, SOPP_S_NOP);
+      code.push_back(kEnd);
+      auto producer = f.write_kernel(0x1000, &kEnd, sizeof(kEnd), 104, 64, 2, 0, wgp_mode);
+      auto peer = f.write_kernel(0x2000, code.data(), code.size() * sizeof(uint32_t), 104, 64, 2, 0,
+                                 wgp_mode);
+      constexpr uint64_t kSignal = 0xF0021000;
+      init_completion_signal(f.mem(), kSignal);
+      test::AqlQueue queue(f.mem(), f.cp());
+      queue.submit(make_dispatch_packet(producer, kSignal, 32, 32));
+      queue.dispatch(peer, 32, 32);
+      while (completion_signal_value(f.mem(), kSignal)) {
+        ASSERT_TRUE(f.engine->step());
+      }
+      EXPECT_TRUE(peer_cu->has_active_wfs());
+      f.engine->run();
+      EXPECT_FALSE(peer_cu->has_active_wfs());
+    }
+  }
+}
+
+TEST(RdnaDispatchTest, UnboundedQuantumLetsOtherCusInTheSameGridRun) {
+  for (uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna3", 2, 10, 64, 128, 256, /*num_shader_engines=*/2));
+    f.soc_ptr->set_dispatch_threads(threads);
+    f.cu()->set_functional_quantum(0);
+    auto *halts = f.capture_halts();
+    // Engine 0 yields first. When it resumes, engine 1 is scheduled for a
+    // later tick. Bounding engine 0's quantum lets engine 1 finish first.
+    std::vector<uint32_t> code = {kRdna3ReadEngine[0],
+                                  0xBF068108,  // s_cmp_eq_u32 s8, 1
+                                  0xBFA20001,  // s_cbranch_scc1 1
+                                  0xBF830001}; // s_sleep 1
+    code.insert(code.end(), amdgpu::ComputeUnitCore::kFunctionalQuantum, SOPP_S_NOP);
+    code.push_back(kRdna3ReadEngine[1]);
+    const auto kernel = f.write_kernel(0x1000, code.data(), code.size() * sizeof(uint32_t), 104, 64,
+                                       2, 0, /*wgp_mode=*/true);
+    test::AqlQueue queue(f.mem(), f.cp());
+    queue.dispatch(kernel, 64, 32);
+    while (halts->snapshots().empty()) {
+      ASSERT_TRUE(f.engine->step());
+    }
+    ASSERT_EQ(halts->snapshots().size(), 1u);
+    EXPECT_EQ(halts->snapshots().front().shader_engine_id, 1u);
+    f.engine->run();
+    ASSERT_EQ(halts->snapshots().size(), 2u);
+    EXPECT_EQ(halts->snapshots().back().shader_engine_id, 0u);
+  }
+}
+
+TEST(RdnaDispatchTest, QueueIdleFaultStillLetsTheOtherQueueRetire) {
+  // A WGP-mode peer is already resident. A CU-mode peer has to wait for
+  // the first queue to release the only WGP before it can launch.
+  for (bool peer_wgp_mode : {false, true}) {
+    SCOPED_TRACE(peer_wgp_mode);
+    for (uint32_t threads : {1u, 2u}) {
+      SCOPED_TRACE(threads);
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize("rdna3", 2));
+      f.cp()->set_dispatch_threads(threads);
+      f.cu(0)->set_functional_quantum(1);
+      f.cu(1)->set_functional_quantum(1);
+      constexpr uint32_t kEnd = 0xBFB00000; // s_endpgm
+      const uint32_t code[] = {SOPP_S_NOP, SOPP_S_NOP, SOPP_S_NOP, kEnd};
+      const auto first = f.write_kernel(0x1000, &kEnd, sizeof(kEnd), 104, 64, 2, 0, true);
+      const auto peer = f.write_kernel(0x2000, code, sizeof(code), 104, 64, 2, 0, peer_wgp_mode);
+      std::array<uint64_t, 2> read_pointers{};
+      // Use explicit doorbells so polling cannot restart the healthy queue.
+      for (uint32_t id : {1u, 2u}) {
+        amdgpu::ComputeQueueConfig q{};
+        q.process_id = id;
+        q.queue_id = id;
+        q.ring_base_va = 0xF0000000 + id * 0x100000;
+        q.ring_size = amdgpu::kAqlPacketBytes;
+        q.queue_desc_va = q.ring_base_va + 0x10000;
+        q.read_ptr_va = q.queue_desc_va + offsetof(amd_queue_t, read_dispatch_id);
+        q.write_ptr_va = q.queue_desc_va + offsetof(amd_queue_t, write_dispatch_id);
+        q.doorbell_mode = amdgpu::QueueDoorbellMode::Explicit;
+        q.uses_kfd_queue_abi = true;
+        // Misalign the first queue's signal. Publication faults after its kernel retires.
+        f.mem()->write64(q.queue_desc_va + offsetof(amd_queue_t, queue_inactive_signal),
+                         id == 1 ? 0xF0030001 : 0);
+        const auto packet = make_dispatch_packet(id == 1 ? first : peer, 0, 32, 32);
+        f.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
+                            q.ring_base_va);
+        read_pointers[id - 1] = q.read_ptr_va;
+        f.mem()->write64(q.read_ptr_va, 0);
+        f.mem()->write64(q.write_ptr_va, 1);
+        const auto registration = f.cp()->register_queue(q);
+        ASSERT_NE(registration, 0u);
+        f.cp()->notify_queue_doorbell(registration, 0);
+      }
+      f.engine->run();
+      EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 1));
+      EXPECT_FALSE(f.cp()->queue_faulted_for_test(2, 2));
+      for (auto addr : read_pointers) {
+        EXPECT_EQ(f.mem()->read64(addr), 1u);
+      }
+    }
+  }
+}
+
+TEST(RdnaDispatchTest, LoneWorkgroupYieldsToTheHostWithAnUnboundedQuantum) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna3", 2));
+  f.cu()->set_functional_quantum(0);
+  constexpr uint32_t kSteps = amdgpu::ComputeUnitCore::kFunctionalQuantum;
+  std::vector<uint32_t> code(kSteps, SOPP_S_NOP);
+  code.push_back(0xBFB00000); // s_endpgm
+  const auto kernel = f.write_kernel(0x1000, code.data(), code.size() * sizeof(uint32_t), 104, 64,
+                                     2, 0, /*wgp_mode=*/true);
+  test::AqlQueue queue(f.mem(), f.cp());
+  queue.dispatch(kernel, 32, 32);
+  // The CP must release the queue structure lock between batches even
+  // when there is no other work. The host may need to close this queue.
+  for (unsigned i = 0; i < 16 && (!f.cu()->wf(0) || !f.cu()->wf(0)->trace_inst_count_); ++i) {
+    ASSERT_TRUE(f.engine->step());
+  }
+  ASSERT_TRUE(f.cu()->has_active_wfs());
+  ASSERT_NE(f.cu()->wf(0), nullptr);
+  EXPECT_EQ(f.cu()->wf(0)->trace_inst_count_, kSteps);
+  f.engine->run();
+  EXPECT_FALSE(f.cu()->has_active_wfs());
 }
 
 TEST(RdnaDispatchTest, WgpModeCombinesSiblingCuLdsCapacity) {

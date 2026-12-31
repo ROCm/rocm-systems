@@ -49,7 +49,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: "ROCm/TheRock"
-          ref: ec7590c29ec1e824c213209f86a2eb56ae5e9297 # 2026-12-29
+          ref: 71d1fed2275385dbc68a2c8a0a3d28b6997bc87d # 2026-12-31
 
       # Centralized arch-specific configuration
       - name: Set arch-specific paths

@@ -214,6 +214,46 @@ Baseline selection:
 - With no usable baseline, the run is measure-only (see above) and prints the
   `--save-baseline` command to record one.
 
+## `code_coverage.py` — code coverage
+
+Measures line, function, branch and region coverage of `librocdecode.so` with LLVM
+source-based coverage, over the same tests `validate.sh` runs. Each test group is run as a
+separate **phase** with its own profile, so the report shows what each phase contributes:
+the lines it covers on its own, and its **unique** lines, which no other phase covers (what
+coverage would lose without it). Linux only.
+
+```shell
+test/code_coverage.py --check
+test/code_coverage.py build  [--build-dir DIR]
+test/code_coverage.py run    [--build-dir DIR] [--skip-ctest] [--skip-conformance] [--mem-type LIST]
+test/code_coverage.py restore [--build-dir DIR]
+test/code_coverage.py report RUN_DIR [RUN_DIR...] [--out DIR]
+```
+
+| Subcommand | Description |
+| --- | --- |
+| `--check` | Verify `ROCM_PATH`, `llvm-profdata`/`llvm-cov` and the profile runtime under `$ROCM_PATH/lib/llvm`, and report which conformance stream folders exist under `ROCDECODE_CONFORMANCE_DIR`. |
+| `build` | Instrumented Debug build (`-fprofile-instr-generate -fcoverage-mapping`, host decoder off) in `$ROCDECODE_COVERAGE_DIR/build`, **installed into `ROCM_PATH`**. It replaces the regular library until that is reinstalled (`make install -C build`); don't run `perf_regression.py` meanwhile. |
+| `run` | Run the phases against the installed instrumented library, then report. Phases: `ctest`, then `conformance` (or one `conformance_m<N>` phase per `--mem-type` entry). Each phase is a `validate.sh` run with its own `LLVM_PROFILE_FILE` directory. Refuses to start if the samples would load a different `librocdecode` (e.g. via `LD_LIBRARY_PATH`), or if no conformance streams are found (unless `--skip-conformance`). When only some codecs' streams are found, the conformance phase is marked `INCOMPLETE`, and the report names the missing codecs. |
+| `restore` | Reinstall the regular library from the regular build dir (default `build/`) and verify the installed library is no longer instrumented. Stops before installing if that dir was configured for another ROCm install. |
+| `report` | Merge runs into accumulated coverage. Same-named phases are summed. `--out` must be a new or empty directory. Runs merge only if they used the same instrumented library (same sha256); a rebuild from changed sources starts a new series. |
+
+Each run writes a directory under `$ROCDECODE_COVERAGE_DIR` (default
+`$HOME/rocDecode_coverage`). It keeps a copy of the instrumented library and of the sources it was compiled from
+(`sources/`, snapshotted by `build`), so it can be reported on or merged later, even after
+the checkout changes:
+
+| File | Contents |
+| --- | --- |
+| `dashboard.html` | Graphical overview: total, an Assessment panel generated from the numbers, per-area bars, least-covered files (linking to the line view), and per-phase contribution. Self-contained; links point into `html/`. |
+| `summary.txt` | The per-area and phase-contribution tables as text. |
+| `html/index.html` | llvm-cov's line-by-line report, with hit counts and branch outcomes. |
+| `rocdecode.lcov` | Merged coverage in lcov format. |
+| `phase_contribution.csv` | One row per phase and area: instrumented lines, covered alone, unique, merged. |
+| `meta.txt`, `logs/` | Git HEAD, ROCm path, library sha256, each phase's pass/fail, and the `validate.sh` output. |
+
+The dashboard is generated from the template [`coverage_dashboard.html`](coverage_dashboard.html).
+
 ## `tools/streamProbe` — report how each stream drives the decoder
 
 `stream_probe` runs only the rocDecode parser over video streams (no decoding, no GPU) and
@@ -297,6 +337,26 @@ Optional arguments:
 Requires `ROCDECODE_PERF_DIR` (streams + baseline) as described under
 [`perf_regression.py`](#perf_regressionpy--performance-regression-check) above. On Windows,
 `pandas` and `lxml` must be installed (`pip install pandas lxml`).
+
+### `/coverage` — code coverage
+
+Defined in `.claude/skills/coverage/SKILL.md`. Linux only. Runs:
+
+1. `test/code_coverage.py --check` — verify the toolchain.
+2. `test/code_coverage.py build` — build and install the instrumented library.
+3. `test/build_samples.sh` — build all sample apps.
+4. `test/code_coverage.py run` — run CTest and conformance as phases and report.
+5. `test/code_coverage.py restore` — reinstall the regular library and verify it.
+
+Invoke it by typing `/coverage` in a Claude Code session started from the project root.
+Optional arguments:
+
+- `/coverage m0 m1` (any of `m0`, `m1`, `m2`) — one conformance phase per output memory type.
+- `/coverage ctest` or `/coverage conformance` — run only that phase.
+- `/coverage keep` — leave the instrumented library installed, for further runs to merge.
+- `/coverage merge <run_dir>...` — no build or run; combine earlier runs into one report.
+
+See [`code_coverage.py`](#code_coveragepy--code-coverage) above for the outputs.
 
 <!-- Add future skills here as new "### /<skill-name> — <summary>" subsections. -->
 
