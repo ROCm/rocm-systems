@@ -18,13 +18,6 @@ These chapters cover RDNA3.5 (gfx115x) and RDNA4 (gfx1200 and gfx1201).
 Both architectures require power-gating changes before profiling. See
 :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
-.. warning::
-
-   gfx1200 and gfx1201 support is experimental. Add ``--experimental`` to each
-   ``rocprof-compute`` command on gfx1200 or gfx1201, for example
-   ``rocprof-compute --experimental profile -n <name> -- <app>`` and
-   ``rocprof-compute --experimental analyze -p <workload>``.
-
 .. note::
 
   * For AMD Instinct™ GPUs (CDNA-CDNA4), see :doc:`../cdna/cdna-performance-model`.
