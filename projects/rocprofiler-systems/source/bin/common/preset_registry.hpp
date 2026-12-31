@@ -73,15 +73,17 @@ public:
         const std::string& name_or_path);
 
     /**
-     * Print a list of all available presets grouped by category.
+     * Print a list of all available presets grouped by category. The usage lines name
+     * @p command, such as "rocprof-sys-run".
      */
-    void list(std::string_view tool_name, std::ostream& os = std::cout);
+    void list(std::string_view command, std::ostream& os = std::cout);
 
     /**
-     * Print detailed information about a specific preset.
+     * Print detailed information about a specific preset. The usage line names
+     * @p command, such as "rocprof-sys-run".
      * @return true if preset was found and printed.
      */
-    bool explain(std::string_view preset_name, std::string_view tool_name,
+    bool explain(std::string_view preset_name, std::string_view command,
                  std::ostream& os = std::cout);
 
     /**

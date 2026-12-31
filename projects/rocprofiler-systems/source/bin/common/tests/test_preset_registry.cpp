@@ -116,7 +116,7 @@ TEST_F(preset_registry_test, get_settings_loads_metadata_and_settings)
 
     // Verify metadata via explain
     std::ostringstream oss;
-    EXPECT_TRUE(registry.explain("balanced", "run", oss));
+    EXPECT_TRUE(registry.explain("balanced", "rocprof-sys-run", oss));
     auto const output = oss.str();
     EXPECT_NE(output.find("balanced"), std::string::npos);
     EXPECT_NE(output.find("Balanced profiling mode"), std::string::npos);
@@ -164,7 +164,7 @@ TEST_F(preset_registry_test, explain_finds_by_name)
     ::setenv(env_vars::PRESET_DIR, dir.path().c_str(), 1);
     preset_registry    registry;
     std::ostringstream oss;
-    const bool         found = registry.explain("balanced", "run", oss);
+    const bool         found = registry.explain("balanced", "rocprof-sys-run", oss);
     ::unsetenv(env_vars::PRESET_DIR);
 
     EXPECT_TRUE(found);
@@ -178,7 +178,7 @@ TEST_F(preset_registry_test, explain_returns_false_for_unknown_preset)
     ::setenv(env_vars::PRESET_DIR, dir.path().c_str(), 1);
     preset_registry    registry;
     std::ostringstream oss;
-    const bool         found = registry.explain("nonexistent-preset", "run", oss);
+    const bool found = registry.explain("nonexistent-preset", "rocprof-sys-run", oss);
     ::unsetenv(env_vars::PRESET_DIR);
 
     EXPECT_FALSE(found);
@@ -192,7 +192,7 @@ TEST_F(preset_registry_test, load_all_from_directory)
     ::setenv(env_vars::PRESET_DIR, dir.path().c_str(), 1);
     preset_registry    registry;
     std::ostringstream oss;
-    registry.list("run", oss);
+    registry.list("rocprof-sys-run", oss);
     ::unsetenv(env_vars::PRESET_DIR);
 
     auto const output = oss.str();
@@ -255,7 +255,7 @@ TEST_F(preset_registry_test, list_output_content)
     ::setenv(env_vars::PRESET_DIR, dir.path().c_str(), 1);
     preset_registry    registry;
     std::ostringstream oss;
-    registry.list("run", oss);
+    registry.list("rocprof-sys-run", oss);
     ::unsetenv(env_vars::PRESET_DIR);
 
     auto const output = oss.str();
@@ -272,7 +272,7 @@ TEST_F(preset_registry_test, explain_output_content)
     ::setenv(env_vars::PRESET_DIR, dir.path().c_str(), 1);
     preset_registry    registry;
     std::ostringstream oss;
-    const bool         result = registry.explain("balanced", "run", oss);
+    const bool         result = registry.explain("balanced", "rocprof-sys-run", oss);
     ::unsetenv(env_vars::PRESET_DIR);
 
     EXPECT_TRUE(result);
@@ -285,7 +285,7 @@ TEST_F(preset_registry_test, explain_return_false_for_missing_preset)
 {
     preset_registry    registry;
     std::ostringstream oss;
-    const bool         result = registry.explain("nonexistent", "run", oss);
+    const bool         result = registry.explain("nonexistent", "rocprof-sys-run", oss);
     EXPECT_FALSE(result);
 }
 

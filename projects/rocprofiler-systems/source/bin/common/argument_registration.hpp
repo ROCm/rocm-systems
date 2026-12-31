@@ -49,6 +49,8 @@ register_preset_and_domain_arguments(argument_parser& parser, std::string_view t
 
     // Capture callable once to avoid multiple std::forward (use-after-move).
     auto const env_updater = std::forward<EnvUpdater>(update_env);
+    // The actions run after this function returns, so each keeps its own copy.
+    auto const command = fmt::format("rocprof-sys-{}", tool_name);
 
     parser.start_group("PRESET OPTIONS",
                        "Load a profiling preset by name or from a JSON file");
@@ -70,8 +72,8 @@ register_preset_and_domain_arguments(argument_parser& parser, std::string_view t
         .add_argument({ "--list-presets" },
                       "List all available presets with descriptions and exit")
         .max_count(0)
-        .action([&state, tool_name](argument_parser&) {
-            state.registry.list(tool_name);
+        .action([&state, command](argument_parser&) {
+            state.registry.list(command);
             state.early_exit = EXIT_SUCCESS;
         });
 
@@ -80,7 +82,7 @@ register_preset_and_domain_arguments(argument_parser& parser, std::string_view t
                       "Show detailed information about a preset and exit")
         .max_count(1)
         .dtype("string")
-        .action([&state, tool_name](argument_parser& parser_ref) {
+        .action([&state, command](argument_parser& parser_ref) {
             auto const preset_name = parser_ref.get<std::string>("explain");
             if(preset_name.empty())
             {
@@ -88,7 +90,7 @@ register_preset_and_domain_arguments(argument_parser& parser, std::string_view t
                 state.early_exit = EXIT_FAILURE;
                 return;
             }
-            state.early_exit = state.registry.explain(preset_name, tool_name)
+            state.early_exit = state.registry.explain(preset_name, command)
                                    ? EXIT_SUCCESS
                                    : EXIT_FAILURE;
         });
