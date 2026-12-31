@@ -30,8 +30,9 @@ extern "C" __global__ void matmul_tiled(const float *__restrict__ A, const float
     unsigned row = gid / N;
     unsigned col = gid % N;
     float sum = 0.0f;
-    for (unsigned k = 0; k < N; ++k)
+    for (unsigned k = 0; k < N; ++k) {
       sum += A[row * N + k] * B[k * N + col];
+    }
     C[row * N + col] = sum;
   }
 }
