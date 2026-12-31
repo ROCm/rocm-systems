@@ -96,8 +96,13 @@ __global__ void CountTexelMismatches(hipTextureObject_t tex, size_t width, size_
     const size_t x = i % width;
     const size_t y = (i / width) % height;
     const size_t z = i / (width * height);
+#if !__HIP_NO_IMAGE_SUPPORT
     const uint4 value = depth == 0 ? tex2D<uint4>(tex, x + 0.5f, y + 0.5f)
                                    : tex3D<uint4>(tex, x + 0.5f, y + 0.5f, z + 0.5f);
+#else
+    // Not reached: the tests skip on devices without image support.
+    const uint4 value = make_uint4(0, 0, 0, 0);
+#endif
     const bool in_box = x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1 &&
                         z >= box.z0 && z < box.z1;
     const uint4 expected = in_box ? ExpectedTexel(box.layout, x - box.x0, y - box.y0, z - box.z0)
@@ -178,7 +183,7 @@ class LargeArray {
                                          kMipmapLevels, 0);
         break;
       case ArrayApi::kMipmappedArrayCreate:
-        status = hipMipmappedArrayCreate(&mipmapped_, &desc3d, kMipmapLevels);
+        status = hipMipmappedArrayCreate(&driver_mipmapped_, &desc3d, kMipmapLevels);
         break;
     }
     if (status == hipErrorOutOfMemory) {
@@ -192,14 +197,20 @@ class LargeArray {
         static_cast<void>(hipFreeMipmappedArray(mipmapped_));
         HIP_CHECK(level_status);
       }
+    } else if (driver_mipmapped_ != nullptr) {
+      const hipError_t level_status = hipMipmappedArrayGetLevel(&array_, driver_mipmapped_, 0);
+      if (level_status != hipSuccess) {
+        static_cast<void>(hipMipmappedArrayDestroy(driver_mipmapped_));
+        HIP_CHECK(level_status);
+      }
     }
   }
 
   ~LargeArray() {
     if (mipmapped_ != nullptr) {
-      static_cast<void>(api_ == ArrayApi::kMipmappedArrayCreate
-                            ? hipMipmappedArrayDestroy(mipmapped_)
-                            : hipFreeMipmappedArray(mipmapped_));
+      static_cast<void>(hipFreeMipmappedArray(mipmapped_));
+    } else if (driver_mipmapped_ != nullptr) {
+      static_cast<void>(hipMipmappedArrayDestroy(driver_mipmapped_));
     } else if (api_ == ArrayApi::kArrayCreate || api_ == ArrayApi::kArray3DCreate) {
       static_cast<void>(hipArrayDestroy(array_));
     } else {
@@ -217,6 +228,8 @@ class LargeArray {
   ArrayApi api_;
   hipArray_t array_ = nullptr;
   hipMipmappedArray_t mipmapped_ = nullptr;
+  // hipMipmappedArrayCreate is a driver API, and its handle is a different type on NVIDIA.
+  hipmipmappedArray driver_mipmapped_ = nullptr;
 };
 
 // A 2D array of the maximum width, with the maximum height or enough rows to reach 4 GiB, and a
