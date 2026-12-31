@@ -152,7 +152,12 @@ test('rejects a bundle that does not hold the runs the index assigns to it', asy
   dataset.bodies.get(bundleUrl).pop();
   const { fetchImpl, state } = createFetchDouble();
 
-  await expect(loadSynthetic(fetchImpl)).rejects.toThrow('Run bundle bundles/synthetic-0.json must contain 4 runs');
+  const failure = await loadSynthetic(fetchImpl).catch((error) => error);
+
+  expect(failure.message).toBe(
+    'Unable to load dashboard runs:\n'
+    + `- 4 runs from ${dataset.runFiles[0]}: Run bundle bundles/synthetic-0.json must contain 4 runs`,
+  );
   expect(state.urls.filter((url) => url === bundleUrl)).toHaveLength(1);
 });
 

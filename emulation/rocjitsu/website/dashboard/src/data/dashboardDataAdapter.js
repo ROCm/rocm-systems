@@ -111,7 +111,17 @@ export function adaptPublishedDashboardData({ index, runs, runErrors = [], siteC
   validatePublishedManifest(index);
   validateDashboardSiteConfig(siteConfig);
   if (!Array.isArray(runs) || runs.length !== index.runFiles.length) throw new Error('Loaded runs must match index runFiles');
-  const failures = runErrors.flatMap((error, position) => error ? [`- ${index.runFiles[position]}: ${error.message}`] : []);
+  // The runs loaded from one bundle share its error, so each distinct error is listed once.
+  const failedRunFiles = new Map();
+  runErrors.forEach((error, position) => {
+    if (!error) return;
+    if (!failedRunFiles.has(error)) failedRunFiles.set(error, []);
+    failedRunFiles.get(error).push(index.runFiles[position]);
+  });
+  const failures = [...failedRunFiles].map(([error, runFiles]) => {
+    const failedRuns = runFiles.length === 1 ? runFiles[0] : `${runFiles.length} runs from ${runFiles[0]}`;
+    return `- ${failedRuns}: ${error.message}`;
+  });
   if (failures.length) throw new Error(`Unable to load dashboard runs:\n${failures.join('\n')}`);
   const ids = new Set();
   const catalogs = new Map();
