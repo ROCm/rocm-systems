@@ -26,9 +26,18 @@ downstream consumer of the library.
 - Windows/MSVC build support. When SQLite is fetched, Windows downloads the
   official amalgamation zip instead of running `./configure`.
 - `storage_t` takes a RocPD schema version. No version, and `version_t{}`, both write 3.0.1. An explicit 3.0.0 is also accepted. Every other version fails initialization.
+- `ph_event_t::self_duration`: the duration of an event without the time covered by
+  the events nested directly in it. It applies to regions on host threads. Every other
+  event keeps its full duration. `ph_get_track_events` and `ph_get_correlated_events`
+  report it, and the `ph_get_*_details` calls set it on the event passed in.
+- `ph_table_event_t::self_duration` reports the same value for table rows.
 
 ### Changed
 
+- `ph_event_t` and `ph_table_event_t` are larger. Recompile callers.
+- Events of a track that start together are ordered longest first, so an enclosing event
+  always gets a lower `nesting_depth` than the events nested in it.
+- The on-disk track cache has a new format. Existing caches are rebuilt on the next open.
 - CMake configure now prints the profiler-hub version and the RocPD schema version. The project version moved to a `VERSION` file.
 - Public C++ headers moved from `<prefix>/include/profiler-hub/*.hpp` to
   `<prefix>/include/profiler-hub/cpp/*.hpp` (e.g.

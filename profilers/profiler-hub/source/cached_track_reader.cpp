@@ -88,7 +88,8 @@ to_ph_event(const reader_types::timeline_event_t& event, uint32_t track_id)
                            event.display_name.empty() ? "" : event.display_name.data(),
                        .type          = to_ph_event_type(event.unique_identifier.type),
                        .nesting_depth = 0,
-                       .track_id      = track_id };
+                       .track_id      = track_id,
+                       .self_duration = 0 };
 }
 
 ph_sample_t
@@ -140,20 +141,31 @@ to_ph_samples(const reader_types::counter_timeline_event_list_t& samples)
 void
 sort_by_start(std::vector<ph_event_t>& events)
 {
-    common::natural_merge_sort(
-        events.begin(), events.end(), [](const ph_event_t& lhs, const ph_event_t& rhs) {
-            return lhs.start < rhs.start;
-        });
+    common::natural_merge_sort(events.begin(), events.end(), starts_before);
 }
 
+// Sets the nesting depth and the self duration. @p events is in timeline order.
 void
-assign_depths(std::vector<ph_event_t>& events)
+assign_nesting(std::vector<ph_event_t>& events, reader_types::track_kind_t kind)
 {
+    // Only host threads nest as call stacks. Overlap on a queue or stream is
+    // concurrent execution and takes nothing away from the event below.
+    const bool call_stack = kind == reader_types::track_kind_t::thread ||
+                            kind == reader_types::track_kind_t::thread_sample;
     depth_tracker tracker;
     for(auto& event : events)
     {
-        event.nesting_depth =
-            static_cast<std::uint32_t>(tracker.add(event.start, event.end));
+        event.self_duration = event.end > event.start ? event.end - event.start : 0;
+        const auto placed   = tracker.place(event.start, event.end);
+        event.nesting_depth = static_cast<std::uint32_t>(placed.level);
+        if(!call_stack || !placed.parent.has_value()) continue;
+
+        auto& parent = events[placed.parent->index];
+        if(parent.type != PH_EVENT_TYPE_REGION) continue;
+        // A child can outlive its parent. Only the shared part counts.
+        const uint64_t shared_end = std::min(event.end, parent.end);
+        const uint64_t shared = shared_end > event.start ? shared_end - event.start : 0;
+        parent.self_duration -= std::min(parent.self_duration, shared);
     }
 }
 
@@ -465,13 +477,13 @@ cached_track_reader::build_sorted_events(
        track->event_count >= m_options.parallel_read_min_events)
     {
         auto merged = read_thread_track_in_parts(reader, track, keep_name);
-        assign_depths(merged);
+        assign_nesting(merged, track->category);
         return merged;
     }
 
     auto sorted = to_ph_events(reader.events_for_track(track, {}), track, keep_name);
     sort_by_start(sorted);
-    assign_depths(sorted);
+    assign_nesting(sorted, track->category);
     return sorted;
 }
 
@@ -521,7 +533,8 @@ cached_track_reader::read_thread_track_in_parts(
                                                .name          = (*collect->keep)(name),
                                                .type          = to_ph_event_type(id.type),
                                                .nesting_depth = 0,
-                                               .track_id      = 0 });
+                                               .track_id      = 0,
+                                               .self_duration = 0 });
     };
 
     std::atomic<size_t> next{ 0 };

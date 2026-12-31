@@ -188,7 +188,7 @@ All on-disk caches live in one folder per trace:
 | Cache | Where | Written | Read | Contents |
 |---|---|---|---|---|
 | In-memory track cache | `cached_track_reader` | First read of a track when there is no cache folder | Every later read of that track | Whole track, sorted, with nesting depth |
-| Timeline files | `timeline/` | First open of a trace | Every later open | `timeline.meta` (PHM1, includes a 500-bucket histogram), `strings.bin` (PHN1), `e<id>.bin` events (PHE1, 40-byte records with checkpoints every 4096 records), `i<id>.bin` depth index sorted by type and id, `s<id>.bin` samples (PHS1, 16-byte records) |
+| Timeline files | `timeline/` | First open of a trace | Every later open | `timeline.meta` (PHM1, includes a 500-bucket histogram), `strings.bin` (PHN1), `e<id>.bin` events (PHE1, 48-byte records with checkpoints every 4096 records), `i<id>.bin` depth index sorted by type and id, `r<source>.bin` self duration of each region sorted by id, `s<id>.bin` samples (PHS1, 16-byte records) |
 | Schema-2 catalog aggregates | `catalog/aggregates-<source>.bin` (PHC1) | Open, on a miss | Next open | Processes, threads, agents, queues, counters, and tracks |
 | Schema-3 derived tracks | `catalog/derived-<source>.bin` (PHD1) | Open, on a miss | Next open | Track list, lookup maps, memory-activity series, stream-to-hardware links |
 | Name-duration summaries | `summary.bin` (PHU1) | Optiq, after a SQL summary | Optiq, on the next request with the same query | One record per sub-query |

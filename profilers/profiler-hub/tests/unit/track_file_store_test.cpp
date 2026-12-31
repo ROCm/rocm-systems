@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -49,7 +50,8 @@ make_event(uint64_t id, uint64_t start, uint64_t end, const char* name)
                        .name          = name,
                        .type          = PH_EVENT_TYPE_KERNEL_DISPATCH,
                        .nesting_depth = 0,
-                       .track_id      = 7 };
+                       .track_id      = 7,
+                       .self_duration = end - start };
 }
 
 void
@@ -101,6 +103,7 @@ TEST(track_file_store_test, a_window_keeps_a_long_event_from_an_earlier_checkpoi
     ASSERT_EQ(slice.list_size, 1U);
     EXPECT_EQ(slice.events[0].id, 1U);
     EXPECT_EQ(slice.events[0].nesting_depth, 1U);
+    EXPECT_EQ(slice.events[0].self_duration, 10000U);
     EXPECT_STREQ(slice.events[0].name, "long");
 
     const ph_event_list_t overlap = loaded.events(7, 15, 16);
@@ -138,6 +141,67 @@ TEST(track_file_store_test, a_window_keeps_a_long_event_from_an_earlier_checkpoi
     track_file_store stale;
     ASSERT_TRUE(stale.open(fixture.config.string(), sources, 1, 2, 0, 0));
     EXPECT_FALSE(stale.ready());
+}
+
+TEST(track_file_store_test, region_self_durations_are_found_by_id_for_each_source)
+{
+    cache_fixture_t fixture;
+    const auto      second_trace = fixture.root / "second.rpd";
+    std::ofstream{ second_trace } << "more-trace-bytes";
+    const std::vector<std::string> sources{ fixture.trace.string(),
+                                            second_trace.string() };
+
+    // Two tracks share the odd ids of source 0. More than one read block.
+    constexpr uint64_t      region_count = 3000;
+    std::vector<ph_event_t> first;
+    std::vector<ph_event_t> second;
+    for(uint64_t index = 0; index < region_count; ++index)
+    {
+        ph_event_t event    = make_event(2 * index + 1, 10 * index, 10 * index + 5, "r");
+        event.type          = PH_EVENT_TYPE_REGION;
+        event.self_duration = index;
+        (index % 3 == 0 ? first : second).push_back(event);
+    }
+    first.push_back(make_event(2, 50000, 50001, "kernel"));
+    {
+        track_file_store store;
+        ASSERT_TRUE(store.open(fixture.config.string(), sources, 1, 2, 0, 0));
+        ASSERT_TRUE(store.begin_write());
+        store.write_events(1, 0, 1, first);
+        store.write_events(2, 0, 2, second);
+        ASSERT_TRUE(store.finish_write());
+    }
+
+    track_file_store loaded;
+    ASSERT_TRUE(loaded.open(fixture.config.string(), sources, 1, 2, 0, 0));
+    ASSERT_TRUE(loaded.ready());
+
+    std::vector<uint64_t> every;
+    for(uint64_t id = 0; id < 2 * region_count + 4; ++id)
+    {
+        every.push_back(id);
+    }
+    const auto all = loaded.region_self_durations(0, every);
+    ASSERT_EQ(all.size(), every.size());
+    for(uint64_t id = 0; id < every.size(); ++id)
+    {
+        const bool stored = id % 2 == 1 && id < 2 * region_count;
+        ASSERT_EQ(all[id], stored ? std::optional<uint64_t>{ id / 2 } : std::nullopt)
+            << "id " << id;
+    }
+
+    const std::vector<uint64_t> scattered{ 1, 5001, 3, 5999, 6001, 2 };
+    const auto                  some = loaded.region_self_durations(0, scattered);
+    ASSERT_EQ(some.size(), scattered.size());
+    EXPECT_EQ(some[0], 0U);
+    EXPECT_EQ(some[1], 2500U);
+    EXPECT_EQ(some[2], 1U);
+    EXPECT_EQ(some[3], 2999U);
+    EXPECT_FALSE(some[4].has_value());
+    EXPECT_FALSE(some[5].has_value());
+
+    EXPECT_FALSE(loaded.region_self_durations(1, scattered)[0].has_value());
+    EXPECT_TRUE(loaded.region_self_durations(0, {}).empty());
 }
 
 TEST(track_file_store_test, interning_from_several_threads_returns_stable_strings)
