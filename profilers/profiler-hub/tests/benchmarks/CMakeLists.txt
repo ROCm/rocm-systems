@@ -20,6 +20,11 @@ target_link_libraries(
         Threads::Threads
 )
 
+target_compile_definitions(
+    profiler-hub_benchmarks
+    PRIVATE PROFILER_HUB_WRITER_API_VERSION=1
+)
+
 target_include_directories(
     profiler-hub_benchmarks
     PRIVATE ${CMAKE_SOURCE_DIR}/source ${CMAKE_SOURCE_DIR}/source/common

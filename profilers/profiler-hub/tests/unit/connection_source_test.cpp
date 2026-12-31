@@ -8,7 +8,6 @@
 
 #include "profiler-hub/cpp/storage.hpp"
 #include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
 
 #include <gtest/gtest.h>
 
@@ -139,8 +138,7 @@ protected:
                         .string();
         std::filesystem::remove(m_db_path);
 
-        auto writer =
-            std::make_unique<writer_t>(std::make_unique<storage_t>(m_db_path, m_uuid));
+        auto writer = std::make_unique<writer_t>(m_db_path);
         seed_one_region(*writer);
         writer->flush_in_memory_data_to_disk();
     }

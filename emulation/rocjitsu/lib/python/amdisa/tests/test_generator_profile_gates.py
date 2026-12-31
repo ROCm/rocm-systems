@@ -9674,6 +9674,20 @@ def test_all_mfma_constructors_declare_complete_matrix_register_accesses(
     assert constructors > 100
 
 
+def test_cdna5_explicit_matrix_register_accesses(amdgpu_generated_root: Path):
+    source = (amdgpu_generated_root / 'cdna5' / 'vop3p.cpp').read_text()
+    dense = sparse = 0
+    flag = 'EXPLICIT_REGISTER_ACCESSES'
+    for name in re.findall(r'(\w+)::\1\(const MachineInst \*inst\)', source):
+        if name.startswith('VWmma'):
+            dense += 1
+            assert flag in _generated_constructor_body(source, name)
+        elif name.startswith('VSwmmac'):
+            sparse += 1
+            assert flag not in _generated_constructor_body(source, name)
+    assert dense and sparse
+
+
 def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
     amdgpu_generated_root: Path,
 ):
@@ -9959,6 +9973,9 @@ def test_generated_cdna5_swmmac_tied_destination_metadata(
     )
     assert 'Operand vdst;' in declaration
     assert 'Operand vdst_result;' in declaration
+    assert 'amdgpu::MatrixInputs::Rejected' in declaration
+    assert 'amdgpu::MatrixInputs::WiderTied' in declaration
+    assert header.count('amdgpu::MatrixInputs::WiderTied') == 1
     assert (
         'void append_dst_operand(std::string &out, uint8_t operand_index)'
         in declaration

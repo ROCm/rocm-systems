@@ -6,8 +6,8 @@
 
 #include "profiler-hub/cpp/storage.hpp"
 #include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
 #include "rocpd_v2_fixture.hpp"
+#include "trace_fixtures.hpp"
 
 #include <gtest/gtest.h>
 #include <sqlite3.h>
@@ -41,7 +41,7 @@ protected:
 
     [[nodiscard]] std::unique_ptr<writer_t> make_writer() const
     {
-        return std::make_unique<writer_t>(std::make_unique<storage_t>(m_db_path, m_uuid));
+        return std::make_unique<writer_t>(m_db_path);
     }
 
     // Registers node/process/thread, a track matching that topology, and one
@@ -423,8 +423,8 @@ TEST_F(ph_ctx_test, trim_keeps_graph_launch_gpu_pc_sample_and_blob_inside_the_wi
 
     // Event 900 belongs to a GPU PC sample inside the window [1000, 2000), event 901
     // to one outside it. The blob row of each sample hangs off that sample's event.
-    const std::string& uuid = m_uuid;
-    sqlite3*           db   = nullptr;
+    const std::string uuid = test::read_trace_table_uuid(m_db_path);
+    sqlite3*          db   = nullptr;
     ASSERT_EQ(sqlite3_open(m_db_path.c_str(), &db), SQLITE_OK);
     try
     {
