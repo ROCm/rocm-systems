@@ -258,7 +258,7 @@ void ComputeQueue::FaultMonitorThread(ComputeQueue* queue) {
           if (++stall_windows >= kMaxStallWindows) {
             if (queue->thread_stop_.exchange(true)) return;
             pr_err("GPU hang timeout: rptr=%" PRIu64 " wptr=%" PRIu64 " fence=%" PRIu64
-                   " made no progress for %dms with a healthy fence — aborting queue\n",
+                   " made no progress for %dms with a healthy fence - aborting queue\n",
                    current_rptr, current_wptr, current_fence,
                    kStallTimeoutMs * kMaxStallWindows);
             // Not a memory fault: no fence was ever poisoned, so report a hang rather
@@ -268,7 +268,7 @@ void ComputeQueue::FaultMonitorThread(ComputeQueue* queue) {
           }
           last_progress = std::chrono::steady_clock::now();
           pr_debug("queue blocked on dependency for %dms, fence healthy (0x%" PRIx64
-                   ") — window %d/%d, continuing to monitor\n",
+                   ") - window %d/%d, continuing to monitor\n",
                    kStallTimeoutMs, current_fence, stall_windows, kMaxStallWindows);
         }
       }
@@ -298,6 +298,10 @@ void ComputeQueue::AqlToPm4Thread(ComputeQueue* queue) {
 
   while (true) {
     if (queue->thread_stop_) break;
+
+    // Outside the valid-packet gate below, so an idle queue still drains the
+    // retire list once its fence completes.
+    queue->ReclaimRetiredScratch();
 
     if (!queue->IsInvalidPacket()) {
       hsa_status_t status = queue->Process();
@@ -442,6 +446,10 @@ ComputeQueue::~ComputeQueue() {
   }
 
   device->DestroyQueue(this);
+
+  // Only safe after DestroyQueue(): joining the threads above stops submission,
+  // not execution, and in-flight frames still carry these bases in their PM4.
+  ReclaimRetiredScratch(true);
 
   if (scratch_base_) {
     auto scratch_gpu_mem = GpuMemory::Convert(scratch_mem_);
@@ -594,7 +602,28 @@ void ComputeQueue::InitScratchSRD() {
   return;
 }
 
+// Free scratch buffers the GPU has retired. force=true releases everything without
+// reading the fence, for teardown after DestroyQueue() has invalidated its mapping.
+void ComputeQueue::ReclaimRetiredScratch(bool force) {
+  if (retired_scratch_.empty()) return;
+
+  // A poisoned fence reads as ~0 and so releases everything: the context is reset.
+  const uint64_t completed = (!force && sync_addr) ? LoadSyncValue(sync_addr) : 0;
+
+  size_t keep = 0;
+  for (size_t i = 0; i < retired_scratch_.size(); ++i) {
+    if (!force && completed < retired_scratch_[i].second) {
+      retired_scratch_[keep++] = retired_scratch_[i];
+      continue;
+    }
+    if (auto *mem = GpuMemory::Convert(retired_scratch_[i].first)) delete mem;
+  }
+  retired_scratch_.resize(keep);
+}
+
 bool ComputeQueue::UpdateScratch(uint32_t private_segment_size, bool wave32) {
+  ReclaimRetiredScratch();
+
   const uint32_t wavefront = wave32 ? 32 : 64;
   const uint32_t alignment = 1024 / wavefront;
   private_segment_size = rocr::AlignUp(private_segment_size, alignment);
@@ -623,8 +652,9 @@ bool ComputeQueue::UpdateScratch(uint32_t private_segment_size, bool wave32) {
     return false;
 
   if (scratch_base_) {
-    auto scratch_gpu_mem = GpuMemory::Convert(scratch_mem_);
-    delete scratch_gpu_mem;
+    // Not freed here: frames already submitted still carry this base in their PM4,
+    // so unmapping it now faults. Released once the fence reaches sync_point.
+    retired_scratch_.emplace_back(scratch_mem_, sync_point);
   }
 
   scratch_size_per_wave_ = scratch_size_per_wave;

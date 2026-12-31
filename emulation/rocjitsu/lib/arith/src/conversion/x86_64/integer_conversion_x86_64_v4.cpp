@@ -16,7 +16,7 @@ namespace rocjitsu::arith {
 template <bool Unsigned, bool Packed>
 void integer_conversion_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                                   const uint32_t *b) {
-  auto shift = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0);
+  auto shift = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0);
   for (int lane = 0; lane < 32; lane += 16) {
     auto raw = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(a + lane));
     __m512i result;

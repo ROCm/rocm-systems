@@ -4,6 +4,7 @@
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "gws_test_encoding.h"
+#include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -24,14 +25,14 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
-#include "rocjitsu/vm/amdgpu/shader_engine.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/instruction_family.h"
 #include "util/diagnostic.h"
@@ -45,7 +46,6 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -885,7 +885,30 @@ TEST_P(DsGwsTest, CrossWorkgroupBarrierReleasesBothParticipants) {
   wf1->halt();
 }
 
+TEST_P(DsGwsTest, DirectEndpgmDeliversRetirementBeforeReturning) {
+  std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu));
+  std::array<amdgpu::Wavefront *, 1> waves;
+  ASSERT_NO_FATAL_FAILURE(setup_workgroup(*cu, waves));
+  bool retired = false;
+  cu->set_retirement_handler([&](auto groups) {
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front().dispatch_id, WorkgroupConfig{}.dispatch_id);
+    EXPECT_EQ(groups.front().workgroup_id, WorkgroupConfig{}.wg_id);
+    retired = true;
+  });
+  const uint32_t word = gws_s_endpgm_word(arch);
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, &word));
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *waves.front()).succeeded());
+  EXPECT_TRUE(retired);
+}
+
 TEST_P(DsGwsTest, UnsatisfiedBarrierFailsAtWaitLimit) {
+  std::string failure;
+  amdgpu::ComputeUnitCore::QueueFaultSink sink;
+  sink.execution_failure = [&](uint32_t, uint32_t, std::string reason) { failure = reason; };
+  sink.deliver_exception = [](uint32_t, uint32_t, uint64_t, bool) { return true; };
   std::unique_ptr<amdgpu::ComputeUnitCore> cu;
   ASSERT_NO_FATAL_FAILURE(make_cu(cu));
   constexpr uint64_t kPc = 0x200000;
@@ -902,13 +925,15 @@ TEST_P(DsGwsTest, UnsatisfiedBarrierFailsAtWaitLimit) {
   EXPECT_EQ(wf1->state(), amdgpu::WfState::GWS_WAIT);
   wf2->halt();
 
+  cu->set_queue_fault_sink(&sink);
   cu->set_gws_wait_limit(8);
   for (int i = 0; i < 7; ++i) {
     cu->step();
     EXPECT_EQ(wf0->state(), amdgpu::WfState::GWS_WAIT);
   }
-  EXPECT_NO_THROW(cu->step());
+  cu->step();
   EXPECT_EQ(wf0->instruction_execution_error(), amdgpu::InstructionExecutionError::GwsFailure);
+  EXPECT_EQ(failure, "GWS inactivity limit exceeded");
   EXPECT_STREQ(wf0->instruction_execution_error_detail(), "GWS inactivity limit exceeded");
   EXPECT_FALSE(cu->has_active_wfs());
   EXPECT_FALSE(cu->gws_device().any_parked());
@@ -940,7 +965,7 @@ TEST_P(DsGwsTest, MixedBarrierWaitFailsAtWaitLimit) {
     cu->step();
     EXPECT_EQ(wf0->state(), amdgpu::WfState::GWS_WAIT);
   }
-  EXPECT_NO_THROW(cu->step());
+  cu->step();
   EXPECT_EQ(wf0->instruction_execution_error(), amdgpu::InstructionExecutionError::GwsFailure);
   EXPECT_STREQ(wf0->instruction_execution_error_detail(), "GWS inactivity limit exceeded");
   EXPECT_FALSE(cu->has_active_wfs());
@@ -1521,9 +1546,9 @@ TEST_P(DsGwsTest, BarrierRequiresExplicitInitialization) {
       for (size_t i = 0; i < words.size(); ++i) {
         mem.write32(wave->pc + 4 * i, words[i]);
       }
-      EXPECT_NO_THROW(cu->step());
+      cu->step();
     } else {
-      EXPECT_NO_THROW(EXPECT_TRUE(cu->execute_instruction(inst.get(), *wave).failed()));
+      EXPECT_TRUE(cu->execute_instruction(inst.get(), *wave).failed());
     }
     EXPECT_EQ(failures, 1u);
     EXPECT_EQ(wave->pc, 0x200000u);
@@ -2060,7 +2085,7 @@ TEST_P(DsGwsTest, UnlimitedQuantumYieldsWithGwsAndWorkgroupBarrierWaiters) {
   ASSERT_NE(peer, nullptr);
   peer_cu->begin_workgroup(/*dispatch_id=*/0, /*wg_id=*/0, /*wf_count=*/1);
   peer_cu->gws_barrier_arrive(*peer, 0, 1);
-  EXPECT_NO_THROW((void)cu->run_quantum());
+  (void)cu->run_quantum();
   EXPECT_TRUE(waiter->is_halted());
   EXPECT_TRUE(sibling->is_halted());
   EXPECT_FALSE(store->any_parked());
@@ -2086,7 +2111,7 @@ TEST_P(DsGwsTest, UnlimitedQuantumYieldsToPeerBarrierArrival) {
   waiter_cu->gws_barrier_arrive(*waiter, 0, 1);
   for (int i = 0; i < 3; ++i) {
     amdgpu::FunctionalQuantumResult result{};
-    ASSERT_NO_THROW(result = waiter_cu->run_quantum());
+    result = waiter_cu->run_quantum();
     EXPECT_TRUE(result.yielded);
     EXPECT_EQ(result.iterations, 1u);
     EXPECT_EQ(result.next_tick_delay(), amdgpu::ComputeUnitCore::kFunctionalQuantum);
@@ -2096,7 +2121,7 @@ TEST_P(DsGwsTest, UnlimitedQuantumYieldsToPeerBarrierArrival) {
   ASSERT_NE(producer, nullptr);
   producer_cu->begin_workgroup(0, 0, 1);
   producer_cu->gws_barrier_arrive(*producer, 0, 1);
-  EXPECT_NO_THROW((void)waiter_cu->run_quantum());
+  (void)waiter_cu->run_quantum();
   EXPECT_TRUE(waiter->is_halted());
   EXPECT_FALSE(store->any_parked());
   producer->halt();
@@ -2127,6 +2152,101 @@ TEST_P(DsGwsTest, ParkedWaiterDoesNotShortenResidentProducerQuantum) {
   waiter->halt();
 }
 
+/// A CDNA3 compute unit that leaves the waves it places in PRE_LAUNCH, as a
+/// timing model that launches each wave from an event of its own does.
+class HoldingCdna3ComputeUnit final
+    : public amdgpu::IsaExecComputeUnit<simdojo::ExecMode::FUNCTIONAL, cdna3::Isa> {
+public:
+  using Base = amdgpu::IsaExecComputeUnit<simdojo::ExecMode::FUNCTIONAL, cdna3::Isa>;
+
+  HoldingCdna3ComputeUnit(const Config &config, amdgpu::GpuMemory *memory, amdgpu::L2Cache *l2)
+      : Base("ds_gws_held_cu", config, memory, l2) {
+    set_memory(memory);
+    set_l2(l2);
+  }
+
+  bool holds_placed_waves() const override { return true; }
+};
+
+// A semaphore waiter launched while its producer is still held in PRE_LAUNCH on
+// the same CU ends each quantum after one step and is polled again at the
+// quantum cadence, so its wait budget is not spent before the producer's
+// launch event can run. Once launched, the producer releases it.
+TEST(DsGwsHeldWaveTest, WaiterOutlastsProducerHeldOnSameCu) {
+  GwsTestContext context(rocjitsu::IsaFamily::Cdna3);
+  HoldingCdna3ComputeUnit cu(context.cu_config(), &context.mem, &context.l2);
+  constexpr uint32_t kQuantum = 64;
+  cu.set_functional_quantum(kQuantum);
+  cu.set_gws_wait_limit(8);
+  constexpr uint64_t kPc = 0x200000;
+  context.mem.write32(kPc, gws_s_endpgm_word(context.arch));
+  auto *waiter = cu.dispatch_wf(/*wg_id=*/0, kPc, 102, 16);
+  auto *producer = cu.dispatch_wf(/*wg_id=*/1, kPc, 102, 16);
+  ASSERT_NE(waiter, nullptr);
+  ASSERT_NE(producer, nullptr);
+  cu.begin_workgroup(/*dispatch_id=*/0, /*wg_id=*/0, /*wf_count=*/1);
+  cu.begin_workgroup(/*dispatch_id=*/0, /*wg_id=*/1, /*wf_count=*/1);
+  ASSERT_EQ(producer->state(), amdgpu::WfState::PRE_LAUNCH);
+  ASSERT_TRUE(cu.launch_wave(*waiter));
+  cu.gws_sema_p(*waiter, 0);
+  ASSERT_EQ(waiter->state(), amdgpu::WfState::GWS_WAIT);
+  for (int i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    const auto result = cu.run_quantum();
+    EXPECT_TRUE(result.yielded);
+    EXPECT_EQ(result.iterations, 1u);
+    EXPECT_EQ(result.next_tick_delay(), kQuantum);
+    ASSERT_EQ(waiter->state(), amdgpu::WfState::GWS_WAIT);
+    ASSERT_EQ(producer->state(), amdgpu::WfState::PRE_LAUNCH);
+  }
+  ASSERT_TRUE(cu.launch_wave(*producer));
+  cu.gws_sema_v(*producer, 0);
+  for (int i = 0; i < 4 && cu.has_active_wfs(); ++i) {
+    (void)cu.run_quantum();
+  }
+  EXPECT_TRUE(waiter->is_halted());
+  EXPECT_TRUE(producer->is_halted());
+  EXPECT_FALSE(cu.has_active_wfs());
+}
+
+// A wave waiting at s_barrier for a sibling still held in PRE_LAUNCH ends its
+// CU's quantum after one step, an unlimited quantum included. The held sibling
+// stays a member of the barrier, which it releases once launched.
+TEST(DsGwsHeldWaveTest, BarrierWaiterYieldsUntilHeldSiblingLaunches) {
+  GwsTestContext context(rocjitsu::IsaFamily::Cdna3);
+  HoldingCdna3ComputeUnit cu(context.cu_config(), &context.mem, &context.l2);
+  constexpr uint64_t kPc = 0x200000;
+  context.mem.write32(kPc, build_s_barrier(context.arch)[0]);
+  context.mem.write32(kPc + 4, gws_s_endpgm_word(context.arch));
+  auto *first = cu.dispatch_wf(/*wg_id=*/0, kPc, 102, 16);
+  auto *held = cu.dispatch_wf(/*wg_id=*/0, kPc, 102, 16);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(held, nullptr);
+  cu.begin_workgroup(/*dispatch_id=*/0, /*wg_id=*/0, /*wf_count=*/2);
+  ASSERT_TRUE(cu.launch_wave(*first));
+  cu.set_functional_quantum(64);
+  const auto arrival = cu.run_quantum();
+  EXPECT_TRUE(arrival.yielded);
+  ASSERT_LE(arrival.iterations, 2u) << "the CU stepped on after its wave reached the barrier";
+  for (uint32_t quantum : {64u, 0u}) {
+    SCOPED_TRACE(quantum);
+    cu.set_functional_quantum(quantum);
+    const auto result = cu.run_quantum();
+    EXPECT_TRUE(result.yielded);
+    // Stop before an unlimited quantum could spin at the barrier.
+    ASSERT_EQ(result.iterations, 1u);
+    EXPECT_EQ(result.next_tick_delay(), 1u);
+    EXPECT_EQ(first->state(), amdgpu::WfState::BARRIER);
+    EXPECT_EQ(held->state(), amdgpu::WfState::PRE_LAUNCH);
+  }
+  ASSERT_TRUE(cu.launch_wave(*held));
+  for (int i = 0; i < 4 && cu.has_active_wfs(); ++i) {
+    (void)cu.run_quantum();
+  }
+  EXPECT_TRUE(first->is_halted());
+  EXPECT_TRUE(held->is_halted());
+}
+
 TEST_P(DsGwsTest, OnlySameProcessInstructionProgressExtendsWaitBudget) {
   for (bool same_process : {false, true}) {
     SCOPED_TRACE(same_process);
@@ -2155,19 +2275,19 @@ TEST_P(DsGwsTest, OnlySameProcessInstructionProgressExtendsWaitBudget) {
     producer_cu->begin_workgroup(0, 0, 1);
     waiter_cu->gws_sema_p(*waiter, 0);
     for (int i = 0; i < (same_process ? 16 : 3); ++i) {
-      ASSERT_NO_THROW(producer_cu->step());
+      producer_cu->step();
       ASSERT_EQ(producer->pc, kPc + 4 * (i + 1));
-      ASSERT_NO_THROW(waiter_cu->step());
+      waiter_cu->step();
       EXPECT_EQ(waiter->state(), amdgpu::WfState::GWS_WAIT);
     }
     if (same_process) {
       producer_cu->gws_sema_v(*producer, 0);
-      ASSERT_NO_THROW(waiter_cu->step());
+      waiter_cu->step();
       EXPECT_NE(waiter->state(), amdgpu::WfState::GWS_WAIT);
       waiter->halt();
     } else {
-      ASSERT_NO_THROW(producer_cu->step());
-      EXPECT_NO_THROW(waiter_cu->step());
+      producer_cu->step();
+      waiter_cu->step();
       EXPECT_EQ(waiter->instruction_execution_error(),
                 amdgpu::InstructionExecutionError::GwsFailure);
       EXPECT_STREQ(waiter->instruction_execution_error_detail(), "GWS inactivity limit exceeded");
@@ -2187,19 +2307,19 @@ TEST_P(DsGwsTest, WaitBudgetPausesAndCanBeDisabled) {
   cu->gws_sema_p(*wave, 0);
   wave->set_debug_suspended(true);
   for (int i = 0; i < 8; ++i) {
-    EXPECT_NO_THROW(cu->step());
+    cu->step();
   }
   wave->set_debug_suspended(false);
   wave->set_runtime_suspended(true);
   for (int i = 0; i < 8; ++i) {
-    EXPECT_NO_THROW(cu->step());
+    cu->step();
   }
   wave->set_runtime_suspended(false);
-  EXPECT_NO_THROW(cu->step());
+  cu->step();
   EXPECT_EQ(wave->state(), amdgpu::WfState::GWS_WAIT);
   cu->set_gws_wait_limit(0);
   for (int i = 0; i < 8; ++i) {
-    EXPECT_NO_THROW(cu->step());
+    cu->step();
   }
   EXPECT_EQ(wave->state(), amdgpu::WfState::GWS_WAIT);
   cu->gws_sema_v(*wave, 0);

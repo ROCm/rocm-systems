@@ -22,6 +22,7 @@
 #include "fakes/nccl_fakes.h"
 #include "fakes/os_fakes.h"
 #include "fakes/socket_fakes.h"
+#include "fakes/utils_fakes.h"
 #include "transport/RmaSocketTest.h"
 
 #undef ncclCalloc
@@ -121,6 +122,7 @@ class RmaSocketSetupMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
     g_hipAsyncOpsResult = hipSuccess;
+    g_hipStreamCreateResult = hipSuccess;  // Connect() pools a side stream on HIP
     g_hostAllocs.Reset();
     ResetLibcFakes();
     g_free = [](void* pointer) {
@@ -357,6 +359,60 @@ TEST_F(RmaSocketSetupMicrotest, Connect_AllPeersConnectedBuildsBidirectionalPeer
   EXPECT_EQ(ncclRmaSocketProxyCloseColl(comm), ncclSuccess);
   EXPECT_EQ(handshake.close.calls, nranks * 2);
 }
+
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+TEST_F(RmaSocketSetupMicrotest, Connect_HoldsPooledSideStreamUntilCloseColl) {
+  ncclSocket listen{};
+  ncclRmaSocketProxyHandle handleStorage{};
+  void* handles[] = {&handleStorage};
+  ScopedConnectHandshake handshake({0}, /*firstMagic=*/0);
+  // The current device is 2, and each device has its own bus id, which is the pool key. Dropping
+  // cudaGetDevice leaves sideStreamDev at 0, and a release on another device misses this stream.
+  ScopedHook getDevice(g_hipGetDevice, [](int* dev) {
+    *dev = 2;
+    return hipSuccess;
+  });
+  ScopedHook busId(g_getBusId, [](int dev, int64_t* id) {
+    *id = dev;
+    return ncclSuccess;
+  });
+  ScopedHook create(g_hipStreamCreateWithPriority, [](hipStream_t* stream, unsigned, int) {
+    *stream = reinterpret_cast<hipStream_t>(0x7);
+    return hipSuccess;
+  });
+  ScopedHook destroy(g_hipStreamDestroy, [](hipStream_t stream) {
+    EXPECT_EQ(stream, reinterpret_cast<hipStream_t>(0x7));
+    return hipSuccess;
+  });
+  void* opaque = nullptr;
+
+  ASSERT_EQ(ncclRmaSocketProxyConnect(nullptr, handles, 1, 0, &listen, &opaque, nullptr), ncclSuccess);
+  auto* comm = static_cast<ncclRmaSocketProxyCollComm*>(opaque);
+  ASSERT_NE(comm, nullptr);
+  // ncclCudaMemcpy() on the progress thread finds this stream instead of creating one per chunk.
+  EXPECT_TRUE(comm->sideStreamHeld);
+  EXPECT_EQ(comm->sideStreamDev, 2);
+  EXPECT_EQ(create.calls, 1);
+  EXPECT_EQ(destroy.calls, 0);
+
+  EXPECT_EQ(ncclRmaSocketProxyCloseColl(comm), ncclSuccess);
+  EXPECT_EQ(destroy.calls, 1);
+}
+
+TEST_F(RmaSocketSetupMicrotest, Connect_SideStreamCreationFailureFailsConnectWithoutConnectingPeers) {
+  ncclSocket listen{};
+  ncclRmaSocketProxyHandle handleStorage{};
+  void* handles[] = {&handleStorage};
+  ScopedConnectHandshake handshake({0}, /*firstMagic=*/0);
+  ScopedHook create(g_hipStreamCreateWithPriority, [](hipStream_t*, unsigned, int) { return hipErrorOutOfMemory; });
+  void* opaque = reinterpret_cast<void*>(0x1);
+
+  EXPECT_EQ(ncclRmaSocketProxyConnect(nullptr, handles, 1, 0, &listen, &opaque, nullptr), ncclUnhandledCudaError);
+  EXPECT_EQ(opaque, nullptr);
+  EXPECT_EQ(create.calls, 1);
+  EXPECT_EQ(handshake.connect.calls, 0);
+}
+#endif
 
 TEST_F(RmaSocketSetupMicrotest, Connect_MissingPeerHandleReturnsErrorAndLeavesOutputNull) {
   ncclSocket listen{};

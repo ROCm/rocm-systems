@@ -9,20 +9,21 @@
 #include "file.h"
 #include "hipfile.h"
 #include "hipfile-private.h"
+#include "hipfile-warnings.h"
 #include "state.h"
 #include "thread-pool.h"
+#include "util.h"
 
 #include <algorithm>
-#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <ctime>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <sstream>
+#include <span>
 #include <stdexcept>
-#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -69,7 +70,7 @@ makeBatchDeadline(const struct timespec *timeout, std::chrono::time_point<std::c
 }
 
 InvalidStateTransition::InvalidStateTransition(const char *from, const char *to)
-    : std::logic_error{std::string{"Invalid batch operation state transition: "} + from + " -> " + to}
+    : std::logic_error{std::format("Invalid batch operation state transition: {} -> {}", from, to)}
 {
 }
 
@@ -164,25 +165,21 @@ BatchOperation::BatchOperation(std::unique_ptr<const hipFileIOParams_t> params,
         throw std::invalid_argument("Buffer does not match buffer specified in io_params.");
     }
     if (io_params->u.batch.devPtr_offset < 0) {
-        std::stringstream msg;
-        msg << "Negative buffer offset specified. Value: " << io_params->u.batch.devPtr_offset;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(std::format("Negative buffer offset specified. Value: {}. Cookie: {}",
+                                                io_params->u.batch.devPtr_offset, io_params->cookie));
     }
     if (buffer->getLength() <= static_cast<size_t>(io_params->u.batch.devPtr_offset)) {
-        std::stringstream msg;
-        msg << "Buffer offset exceeds the size of the buffer. Size: " << buffer->getLength();
-        msg << ". Value: " << io_params->u.batch.devPtr_offset << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(
+            std::format("Buffer offset exceeds the size of the buffer. Size: {}. Value: {}. Cookie: {}",
+                        buffer->getLength(), io_params->u.batch.devPtr_offset, io_params->cookie));
     }
     if (buffer->getLength() - static_cast<size_t>(io_params->u.batch.devPtr_offset) <
         io_params->u.batch.size) {
-        std::stringstream msg;
-        msg << "IO Size exceeds the size of the buffer & offset. Buffer size: " << buffer->getLength();
-        msg << ". Buffer offset: " << io_params->u.batch.devPtr_offset
-            << ". IO size: " << io_params->u.batch.size;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(
+            std::format("IO Size exceeds the size of the buffer & offset. Buffer size: {}. "
+                        "Buffer offset: {}. IO size: {}. Cookie: {}",
+                        buffer->getLength(), io_params->u.batch.devPtr_offset, io_params->u.batch.size,
+                        io_params->cookie));
     }
 
     // Check File parameters
@@ -190,30 +187,24 @@ BatchOperation::BatchOperation(std::unique_ptr<const hipFileIOParams_t> params,
         throw std::invalid_argument("File does not match handle specified in io_params.");
     }
     if (io_params->u.batch.file_offset < 0) {
-        std::stringstream msg;
-        msg << "Negative file offset specified. Value: " << io_params->u.batch.file_offset;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(std::format("Negative file offset specified. Value: {}. Cookie: {}",
+                                                io_params->u.batch.file_offset, io_params->cookie));
     }
 
     // Check OpCode. A C caller may pass a value outside the enum's valid range,
     // and an lvalue-to-rvalue load of such a value as the enum type is undefined
-    // behavior. Reinterpret the bits as the underlying integer type instead.
-    auto opcode = std::bit_cast<std::underlying_type_t<hipFileOpcode_t>>(io_params->opcode);
+    // behavior. Read the bits as the underlying integer type instead.
+    auto opcode = enumBits(io_params->opcode);
     if (opcode != hipFileBatchRead && opcode != hipFileBatchWrite) {
-        std::stringstream msg;
-        msg << "Bad opcode specified. Value: " << opcode;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(
+            std::format("Bad opcode specified. Value: {}. Cookie: {}", opcode, io_params->cookie));
     }
 
-    // Check Batch Mode (reinterpret the bits as the underlying integer, see above).
-    auto mode = std::bit_cast<std::underlying_type_t<hipFileBatchMode_t>>(io_params->mode);
+    // Check Batch Mode (read the bits as the underlying integer, see above).
+    auto mode = enumBits(io_params->mode);
     if (mode != hipFileBatch) {
-        std::stringstream msg;
-        msg << "Invalid Batch mode specified. Value: " << mode;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(
+            std::format("Invalid Batch mode specified. Value: {}. Cookie: {}", mode, io_params->cookie));
     }
 }
 
@@ -321,7 +312,7 @@ BatchContext::BatchContext(unsigned _capacity) : capacity{_capacity}
         throw std::invalid_argument("Batch capacity cannot be zero");
     }
     if (_capacity > MAX_SIZE) {
-        throw std::invalid_argument("Batch capacity is limited to " + std::to_string(MAX_SIZE));
+        throw std::invalid_argument(std::format("Batch capacity is limited to {}", MAX_SIZE));
     }
 
     task_group = Context<IThreadPool>::get()->makeTaskGroup();
@@ -355,7 +346,10 @@ BatchContext::submitOperations(BatchOperations pending_ops)
         for (const auto &op : pending_ops) {
             op->markPending();
         }
+        // GCC reports a false -Warray-bounds here (GCC bug 118253)
+        HIPFILE_WARN_GCC_FALSE_ARRAY_BOUNDS_OFF
         submitted_ops.insert(pending_ops.begin(), pending_ops.end());
+        HIPFILE_WARN_GCC_FALSE_ARRAY_BOUNDS_ON
 
         // Destruction takes context_mutex before canceling the task group. Keep
         // all enqueue operations in this critical section so destroy cannot
@@ -407,38 +401,30 @@ BatchContext::submitOperations(BatchOperations pending_ops)
     }
 }
 
-void
-BatchContext::getStatus(unsigned min_nr, unsigned *nr, hipFileIOEvents_t *iocbp, BatchDeadline deadline)
+unsigned
+BatchContext::getStatus(unsigned min_nr, std::span<hipFileIOEvents_t> events, BatchDeadline deadline)
 {
-    if (nr == nullptr) {
-        throw std::invalid_argument("Number of events cannot be null");
+    if (events.empty()) {
+        throw std::invalid_argument("Event buffer cannot be empty");
     }
-    if (*nr == 0) {
-        throw std::invalid_argument("Number of events cannot be zero");
-    }
-    if (iocbp == nullptr) {
-        throw std::invalid_argument("Event buffer cannot be null");
-    }
-    if (min_nr > *nr) {
+    if (min_nr > events.size()) {
         throw std::invalid_argument("Minimum event count exceeds event buffer capacity");
     }
     if (min_nr > capacity) {
         throw std::invalid_argument("Minimum event count exceeds batch capacity");
     }
 
-    const unsigned event_capacity = *nr;
-    *nr                           = 0;
-
     std::unique_lock<std::mutex> ulock{context_mutex};
 
-    auto collect_completed_events = [this, event_capacity, nr, iocbp]() {
-        const auto copied = std::min(static_cast<size_t>(event_capacity), completed_ops.size());
+    // completed_ops never holds more than the batch capacity, so the count fits in an unsigned
+    auto collect_completed_events = [this, events]() {
+        const auto copied = std::min(events.size(), completed_ops.size());
         for (size_t i = 0; i < copied; i++) {
-            iocbp[i] = completed_ops[i]->event();
+            events[i] = completed_ops[i]->event();
         }
         completed_ops.erase(completed_ops.begin(),
                             completed_ops.begin() + static_cast<std::ptrdiff_t>(copied));
-        *nr = static_cast<unsigned>(copied);
+        return static_cast<unsigned>(copied);
     };
 
     auto ready = [min_nr, this]() { return completed_ops.size() >= min_nr || submitted_ops.empty(); };
@@ -450,7 +436,7 @@ BatchContext::getStatus(unsigned min_nr, unsigned *nr, hipFileIOEvents_t *iocbp,
         status_cv.wait(ulock, ready);
     }
 
-    collect_completed_events();
+    return collect_completed_events();
 }
 
 void

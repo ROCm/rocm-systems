@@ -23,7 +23,6 @@ THE SOFTWARE.
 #include <rdc/rdc.h>
 #include <rdc_lib/RdcEntityCodec.h>
 
-#include <algorithm>
 #include <string>
 
 rdc_entity_info_t rdc_get_info_from_entity_index(uint32_t entity_index) {
@@ -46,65 +45,62 @@ uint32_t rdc_get_entity_index_from_info(rdc_entity_info_t info) {
   return entity_index;
 }
 
-bool rdc_is_partition_string(const char* s) {
-  if (!s || s[0] == '\0') {
+namespace {
+
+// The value of digits, a run of ASCII digits, if it is below limit. The digits are added
+// one at a time and a value that reaches the limit stops, so a long number cannot overflow
+// (std::stoi() threw std::out_of_range for one beyond INT_MAX, which ended the process).
+bool parse_index(const std::string& digits, uint32_t limit, uint32_t* value) {
+  if (digits.empty()) {
     return false;
   }
-
-  // Support both GPU ('g') and CPU ('c') partition strings
-  if (s[0] != 'g' && s[0] != 'c') {
-    return false;
+  uint32_t v = 0;
+  for (const char c : digits) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    v = v * 10 + static_cast<uint32_t>(c - '0');
+    if (v >= limit) {
+      return false;
+    }
   }
-
-  std::string str(s);
-  size_t dot_pos = str.find('.');
-  if (dot_pos == std::string::npos) return false;
-
-  if (dot_pos <= 1 || dot_pos >= str.size() - 1) return false;
-
-  std::string socket_part = str.substr(1, dot_pos - 1);
-  std::string partition_part = str.substr(dot_pos + 1);
-
-  if (!std::all_of(socket_part.begin(), socket_part.end(), ::isdigit) ||
-      !std::all_of(partition_part.begin(), partition_part.end(), ::isdigit))
-    return false;
-
-  int socket_index = std::stoi(socket_part);
-  int partition_index = std::stoi(partition_part);
-
-  if (socket_index < 0 || socket_index >= RDC_MAX_NUM_DEVICES) return false;
-  if (partition_index < 0 || partition_index >= RDC_MAX_NUM_PARTITIONS) return false;
-
+  *value = v;
   return true;
 }
 
+// The socket and partition indexes of a GPU ("gS.P") or CPU ("cS.P") partition string.
+bool split_partition_string(const char* s, uint32_t* socket, uint32_t* partition) {
+  if (s == nullptr || (s[0] != 'g' && s[0] != 'c')) {
+    return false;
+  }
+  const std::string str(s + 1);
+  const size_t dot = str.find('.');
+  if (dot == std::string::npos) {
+    return false;
+  }
+  return parse_index(str.substr(0, dot), RDC_MAX_NUM_DEVICES, socket) &&
+         parse_index(str.substr(dot + 1), RDC_MAX_NUM_PARTITIONS, partition);
+}
+
+}  // namespace
+
+bool rdc_is_partition_string(const char* s) {
+  uint32_t socket = 0;
+  uint32_t partition = 0;
+  return split_partition_string(s, &socket, &partition);
+}
+
 bool rdc_parse_partition_string(const char* s, uint32_t* socket, uint32_t* partition) {
-  if (!s) {
+  if (socket == nullptr || partition == nullptr) {
     return false;
   }
-
-  if (!rdc_is_partition_string(s)) {
+  // The outputs are written only for a valid string.
+  uint32_t socket_index = 0;
+  uint32_t partition_index = 0;
+  if (!split_partition_string(s, &socket_index, &partition_index)) {
     return false;
   }
-
-  std::string str(s);
-
-  std::string rest = str.substr(1);
-  size_t pos = rest.find('.');
-
-  if (pos == std::string::npos) return false;
-
-  std::string socket_str = rest.substr(0, pos);
-  std::string partition_str = rest.substr(pos + 1);
-
-  // Ensure both parts are a number
-  if (!(!socket_str.empty() && std::all_of(socket_str.begin(), socket_str.end(), ::isdigit)) ||
-      !(!partition_str.empty() &&
-        std::all_of(partition_str.begin(), partition_str.end(), ::isdigit))) {
-    return false;
-  }
-
-  *socket = std::stoi(socket_str);
-  *partition = std::stoi(partition_str);
+  *socket = socket_index;
+  *partition = partition_index;
   return true;
 }

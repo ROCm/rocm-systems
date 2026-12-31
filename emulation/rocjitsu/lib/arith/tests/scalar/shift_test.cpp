@@ -28,39 +28,41 @@ void check_shift(Call call, rocjitsu::arith::test::Shift operation) {
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_lshl_b32, Arithmetic) {
-  check_shift<uint32_t>(rj_arith_s_lshl_b32, rocjitsu::arith::test::Shift::Left);
+  check_shift<uint32_t>(rj_internal_arith_s_lshl_b32, rocjitsu::arith::test::Shift::Left);
 }
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_lshr_b32, Arithmetic) {
-  check_shift<uint32_t>(rj_arith_s_lshr_b32, rocjitsu::arith::test::Shift::LogicalRight);
+  check_shift<uint32_t>(rj_internal_arith_s_lshr_b32, rocjitsu::arith::test::Shift::LogicalRight);
 }
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_ashr_i32, Arithmetic) {
-  check_shift<uint32_t>(rj_arith_s_ashr_i32, rocjitsu::arith::test::Shift::ArithmeticRight);
+  check_shift<uint32_t>(rj_internal_arith_s_ashr_i32,
+                        rocjitsu::arith::test::Shift::ArithmeticRight);
 }
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_lshl_b64, Arithmetic) {
-  check_shift<uint64_t>(rj_arith_s_lshl_b64, rocjitsu::arith::test::Shift::Left);
+  check_shift<uint64_t>(rj_internal_arith_s_lshl_b64, rocjitsu::arith::test::Shift::Left);
 }
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_lshr_b64, Arithmetic) {
-  check_shift<uint64_t>(rj_arith_s_lshr_b64, rocjitsu::arith::test::Shift::LogicalRight);
+  check_shift<uint64_t>(rj_internal_arith_s_lshr_b64, rocjitsu::arith::test::Shift::LogicalRight);
 }
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_ashr_i64, Arithmetic) {
-  check_shift<uint64_t>(rj_arith_s_ashr_i64, rocjitsu::arith::test::Shift::ArithmeticRight);
+  check_shift<uint64_t>(rj_internal_arith_s_ashr_i64,
+                        rocjitsu::arith::test::Shift::ArithmeticRight);
 }
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_lshl1_add_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_lshl1_add_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_lshl1_add_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -77,7 +79,7 @@ TEST(s_lshl1_add_u32, Arithmetic) {
 TEST(s_lshl2_add_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_lshl2_add_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_lshl2_add_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -94,7 +96,7 @@ TEST(s_lshl2_add_u32, Arithmetic) {
 TEST(s_lshl3_add_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_lshl3_add_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_lshl3_add_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -111,7 +113,7 @@ TEST(s_lshl3_add_u32, Arithmetic) {
 TEST(s_lshl4_add_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_lshl4_add_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_lshl4_add_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);

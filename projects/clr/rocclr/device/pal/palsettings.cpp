@@ -149,9 +149,10 @@ bool Settings::create(const Pal::DeviceProperties& palProp,
     case Pal::AsicRevision::Navi32:
     case Pal::AsicRevision::Navi31:
       gwsInitSupported_ = false;
-    // Fall through for Navi2x ...
     case Pal::AsicRevision::StrixHalo:
     case Pal::AsicRevision::Strix1:
+    case Pal::AsicRevision::GorgonPoint1:
+    case Pal::AsicRevision::GorgonPoint2:
     case Pal::AsicRevision::Gfx1170:
     case Pal::AsicRevision::Gfx1171:
     case Pal::AsicRevision::Krackan1:
@@ -162,6 +163,7 @@ bool Settings::create(const Pal::DeviceProperties& palProp,
     case Pal::AsicRevision::HawkPoint2:
     case Pal::AsicRevision::Raphael:
     case Pal::AsicRevision::Rembrandt:
+    // Fall through for Navi2x ...
     case Pal::AsicRevision::Navi24:
     case Pal::AsicRevision::Navi23:
     case Pal::AsicRevision::Navi22:
@@ -257,7 +259,8 @@ bool Settings::create(const Pal::DeviceProperties& palProp,
 
   if (hwLDSSize_ == 0) {
     // Use hardcoded values for now, since PAL properties aren't available with offline devices
-    hwLDSSize_ = (IS_LINUX || amd::IS_HIP) ? 64 * Ki : 32 * Ki;
+    // Every ASIC accepted by the switch above is gfx10+, with 64 KiB of LDS per work-group
+    hwLDSSize_ = 64 * Ki;
   }
 
   imageSupport_ = true;

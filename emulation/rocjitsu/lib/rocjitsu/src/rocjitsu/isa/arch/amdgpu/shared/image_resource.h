@@ -9,10 +9,10 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
-#include "rocjitsu/vm/amdgpu/image_addressing.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/graphics/image_bc.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_bc.h"
+#include "rocjitsu/vm/amdgpu/cu/image_addressing.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include "util/bit.h"
 
@@ -137,7 +137,12 @@ ImageSampler read_image_sampler_controls(rocjitsu::IsaFamily arch, uint32_t samp
 }
 
 inline bool has_unimplemented_image_sampler_controls(const ImageSampler &sampler) {
-  return sampler.aniso_override || sampler.derivative_adjust;
+  return sampler.derivative_adjust;
+}
+
+inline bool uses_rdna_filter_taps(const ImageSampler &sampler) {
+  return sampler.aniso_override || sampler.force_degamma || sampler.filter_mode ||
+         sampler.mag_filter > ImageXyFilter::Linear || sampler.min_filter > ImageXyFilter::Linear;
 }
 
 /// Choose the compute sampler for supported ordinary descriptors. Value probes
@@ -225,12 +230,15 @@ public:
     return (!gfx10 && min_lod && !resident_mip) || corner_samples;
   }
 
-  /// A zero PITCH field selects native rows for a GFX11/12 2D sample or mip chain.
+  /// A zero PITCH field selects native rows for GFX10.3+ linear images and GFX11/12
+  /// 2D samples or mip chains.
   uint32_t layout_pitch(rocjitsu::IsaFamily arch, bool sample_2d) const {
-    return pitch == 1 && type == kImage2d && (sample_2d || max_level) &&
-                   has_gfx11_plus_image_operands(arch)
-               ? 0u
-               : pitch;
+    if (arch == IsaFamily::Rdna2 && !swizzle_mode && pitch == 1) {
+      return 0;
+    }
+    const bool native_rows = (!swizzle_mode && (type == kImage1d || type == kImage2d)) ||
+                             (type == kImage2d && (sample_2d || max_level));
+    return pitch == 1 && has_gfx11_plus_image_operands(arch) && native_rows ? 0u : pitch;
   }
 
   /// Only full descriptors carry PITCH. Single-level 1D images validate it even
@@ -313,8 +321,8 @@ inline ImageResource decode_image_resource(const std::array<uint32_t, 8> &descri
     resource.min_lod_warn = rdna_image_lod_warning_threshold(arch, descriptor[5]);
   }
   resource.type = field(124, 4);
-  resource.width = field(62, rdna4 || rdna1 ? 16 : 14) + 1;
-  resource.height = field(78, rdna4 || rdna1 ? 16 : 14) + 1;
+  resource.width = field(62, rdna4 ? 16 : 14) + 1;
+  resource.height = field(78, rdna4 ? 16 : 14) + 1;
   resource.data_format = rdna_image_format(arch, descriptor[1]);
   resource.selectors = field(96, 12);
   const auto mip = rdna_image_mip_range(arch, descriptor[1], descriptor[3]);
@@ -324,14 +332,14 @@ inline ImageResource decode_image_resource(const std::array<uint32_t, 8> &descri
                              : rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ? 164
                                                                            : 48,
                              rdna4 ? 5 : 4);
-  resource.compressed = field(213, 1) || field(212, 1);
+  // GFX12 descriptor bits permit compression, which also requires a PTE bit.
+  // The simulator keeps GFX12 image backing uncompressed.
+  resource.compressed = !rdna4 && (field(213, 1) || field(212, 1));
   resource.swizzle_mode = field(116, 5);
-  // RDNA1 follows the manual's 16-bit DEPTH/BASE_ARRAY fields; ROCr's
-  // resource_nv.h defines 13 bits. Reserved high bits in ROCr descriptors
-  // are zero; the wider form remains unqualified on RDNA1 hardware.
-  // On gfx1201, array loads and RESINFO ignore bit 13 of both array endpoints.
-  resource.depth = field(128, rdna1 ? 16 : rdna4 && resource.type == kImage3d ? 14 : 13) + 1;
-  resource.base_array = field(144, rdna1 ? 16 : 13);
+  // GFX10 uses 14-bit width/height and 13-bit depth.
+  // On gfx1201, the 3D depth field includes one more bit.
+  resource.depth = field(128, rdna4 && resource.type == kImage3d ? 14 : 13) + 1;
+  resource.base_array = field(144, rdna4 && resource.type == kImage3d ? 14 : 13);
   if (rdna4) {
     resource.uav3d = field(164, 1);
     if (resource.linked_resource) {
@@ -391,7 +399,18 @@ inline std::array<uint32_t, 4> image_resource_info(const std::array<uint32_t, 8>
   const uint32_t height = mip_size(resource.height);
   const uint32_t depth = resource.depth;
   const uint32_t base_array = resource.base_array;
-  const uint32_t layers = depth > base_array ? depth - base_array : 0;
+  uint32_t layers = depth > base_array ? depth - base_array : 0;
+  if (arch == rocjitsu::IsaFamily::Rdna1) {
+    // For array views gfx1010 subtracts before masking the endpoints.
+    // Bit 13 of the difference is the sign. Non-view 3D uses depth above.
+    const uint32_t delta = (descriptor[4] - (descriptor[4] >> 16)) & 0x3fffu;
+    layers = delta < 0x2000u ? delta + 1 : 0;
+  }
+  if (arch_is_rdna(arch) && layers <= 1) {
+    // An empty or single-layer RDNA view describes one image. A cube
+    // has six faces even with the four-word resource's implicit depth.
+    layers = type == kImageCube ? 6 : 1;
+  }
   // GFX10/11 encode the 3D view flag in ARRAY_PITCH's low bit. GFX12 gives
   // UAV3D its own bit; DEPTH_SCALE does not change this descriptor-only query.
   const bool uav3d = resource.uav3d || (!gfx9 && (resource.array_pitch & 1));

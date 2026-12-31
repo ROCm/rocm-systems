@@ -15,6 +15,18 @@ if(BUILD_TESTING)
     endif()
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(hsa_code_object_info tests/abi/code_object_info.c)
+        target_compile_features(hsa_code_object_info PRIVATE c_std_11)
+        target_link_libraries(hsa_code_object_info PRIVATE rocm_runtime::hsa_shared)
+        file(GLOB _hsa_code_object_fixtures CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/image/transfer/*.hsaco"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/memory/compute_copy/*.hsaco")
+        add_test(NAME hsa.code_object_info
+            COMMAND hsa_code_object_info ${_hsa_code_object_fixtures})
+        set_tests_properties(hsa.code_object_info PROPERTIES
+            LABELS "host;abi" SKIP_RETURN_CODE 77 TIMEOUT 30
+            ENVIRONMENT "ROCR_VISIBLE_DEVICES="
+            ENVIRONMENT_MODIFICATION "HSA_TOOLS_LIB=unset:")
         add_executable(hsa_loader_extensions tests/abi/loader_extensions.c)
         target_compile_features(hsa_loader_extensions PRIVATE c_std_11)
         target_link_libraries(hsa_loader_extensions PRIVATE rocm_runtime::hsa_shared)
@@ -23,14 +35,16 @@ if(BUILD_TESTING)
             LABELS "host;abi" SKIP_RETURN_CODE 77 TIMEOUT 30
             ENVIRONMENT "ROCR_VISIBLE_DEVICES="
             ENVIRONMENT_MODIFICATION "HSA_TOOLS_LIB=unset:")
-        add_executable(hsa_cpu_signals tests/abi/cpu_signals.c)
-        target_compile_features(hsa_cpu_signals PRIVATE c_std_11)
-        target_link_libraries(hsa_cpu_signals PRIVATE rocm_runtime::hsa_shared)
-        add_test(NAME hsa.cpu_signals COMMAND hsa_cpu_signals)
-        set_tests_properties(hsa.cpu_signals PROPERTIES
-            LABELS "host;abi" SKIP_RETURN_CODE 77 TIMEOUT 30
-            ENVIRONMENT "ROCR_VISIBLE_DEVICES="
-            ENVIRONMENT_MODIFICATION "HSA_TOOLS_LIB=unset:")
+        foreach(probe IN ITEMS cpu_signals discovery signal_lifetimes signal_atomic memory_contracts queue_contracts)
+            add_executable(hsa_${probe} tests/abi/${probe}.c)
+            target_compile_features(hsa_${probe} PRIVATE c_std_11)
+            target_link_libraries(hsa_${probe} PRIVATE rocm_runtime::hsa_shared)
+            add_test(NAME hsa.${probe} COMMAND hsa_${probe})
+            set_tests_properties(hsa.${probe} PROPERTIES
+                LABELS "host;abi" SKIP_RETURN_CODE 77 TIMEOUT 30
+                ENVIRONMENT "ROCR_VISIBLE_DEVICES="
+                ENVIRONMENT_MODIFICATION "HSA_TOOLS_LIB=unset:")
+        endforeach()
         add_executable(hsa_callback_shutdown tests/gpu/callback_shutdown_smoke.c)
         target_compile_features(hsa_callback_shutdown PRIVATE c_std_11)
         target_link_libraries(hsa_callback_shutdown PRIVATE rocm_runtime::hsa_shared)
