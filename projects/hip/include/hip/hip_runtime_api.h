@@ -3068,9 +3068,10 @@ hipError_t hipIpcOpenMemHandle(void** devPtr, hipIpcMemHandle_t handle, unsigned
  * Any resources used to enable peer access will be freed if this is the
  * last mapping using them.
  *
- * @param devPtr - Device pointer returned by hipIpcOpenMemHandle
+ * @param devPtr - Device pointer returned by hipIpcOpenMemHandle. Must be the exact pointer
+ *                 returned; any other pointer results in #hipErrorInvalidValue.
  *
- * @returns #hipSuccess, #hipErrorMapFailed, #hipErrorInvalidHandle
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorMapFailed, #hipErrorInvalidHandle
  *
  * @note This IPC memory related feature API on Windows may behave differently from Linux.
  *
@@ -7807,7 +7808,7 @@ hipError_t hipFuncGetAttribute(int* value, hipFunction_attribute attrib, hipFunc
  * @param [out] functionPtr  Device entry function
  * @param [in]  symbolPtr  Pointer to device entry function to search for
  *
- * @returns #hipSuccess, #hipErrorInvalidDeviceFunction
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDeviceFunction
  *
  */
 hipError_t hipGetFuncBySymbol(hipFunction_t* functionPtr, const void* symbolPtr);

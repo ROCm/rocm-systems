@@ -30,7 +30,6 @@
 #include <stdexcept>
 #include <sys/syscall.h>
 #include <system_error>
-#include <thread>
 #include <timemory/components/gotcha/backends.hpp>
 #include <timemory/hash/types.hpp>
 #include <timemory/mpl/concepts.hpp>
@@ -117,8 +116,7 @@ struct thread_metadata_source
     // Reads the current thread's system_value and registers its metadata
     std::uint64_t resolve_current_thread() const
     {
-        const auto& extended_info =
-            rocprofsys::thread_info::get(std::this_thread::get_id());
+        const auto& extended_info = rocprofsys::thread_info::get();
         if(extended_info.has_value() && extended_info->index_data.has_value())
         {
             const auto thread_id =
