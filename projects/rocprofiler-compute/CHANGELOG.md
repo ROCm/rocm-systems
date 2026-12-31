@@ -69,8 +69,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
   and percent of GPU kernel time.
 
 * Unmatched kernels whose GPU start falls in an empty jax.pmap or
-  jax.shard_map window appear under JAX worker threads. That warning says
-  no immediate user action is required.
+  jax.shard_map window appear under JAX worker threads, a child of
+  Unattributed Dispatches. Only that child's warning says no immediate
+  user action is required.
 
 ### Removed
 

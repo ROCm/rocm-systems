@@ -1269,9 +1269,51 @@ launched each kernel. That call is a ``jax.jit``, ``jax.pmap``, or
      ``matmul_relu`` appear under ``train_step``, which calls it.
    * Kernels that JAX launches from its own worker threads are not
      attributed to any operator. Multi-GPU ``jax.pmap`` and
-     ``jax.shard_map`` calls launch their kernels this way. Those kernels
-     appear under Unattributed Dispatches / JAX worker threads. The
-     warning for that group says no immediate user action is required.
+     ``jax.shard_map`` calls launch their kernels this way.
+   * Those kernels appear under JAX worker threads. JAX worker threads is
+     a child of Unattributed Dispatches.
+   * The JAX worker threads warning says no immediate user action is
+     required.
+
+.. code-block:: text
+
+   ========================================================================================
+   ML API Operator Call Tree: workloads/im_jax_workload/MI300X_A1
+   Sorted by total GPU kernel duration.
+   ========================================================================================
+
+   Unattributed Dispatches (dispatches: 96, total: 3.31 ms, dispatch_mean: 0.03 ms, dispatch_min: 1.80 us, dispatch_max:
+   0.26 ms)
+   ├─ JAX worker threads (dispatches: 47, total: 1.27 ms, dispatch_mean: 0.03 ms, dispatch_min: 1.80 us, dispatch_max:
+   |  0.26 ms)
+   |  ├─ __amd_rocclr_copyBuffer (id 0) (dispatches: 23, total: 1.19 ms)
+   |  ├─ gemm_fusion_dot__1 (id 6) (dispatches: 8, total: 0.03 ms)
+   |  ├─ wrapped_transpose (id 7) (dispatches: 8, total: 0.02 ms)
+   |  └─ loop_reduce_fusion (id 8) (dispatches: 8, total: 0.02 ms)
+   ├─ __amd_rocclr_copyBuffer (id 0) (dispatches: 9, total: 1.75 ms)
+   ├─ __amd_rocclr_fillBufferUnAligned (id 1) (dispatches: 32, total: 0.21 ms)
+   └─ gemm_fusion_dot_general_3 (id 4) (dispatches: 8, total: 0.07 ms)
+
+The diagnostics file writes a JAX worker threads warning and an unmatched
+warning:
+
+.. code-block:: text
+
+   (1) warning UnaccountedKernelError
+       47 dispatches launched from JAX worker threads were not attributed to an operator; total duration 1.27 ms; 35.3% of GPU kernel time.
+       This is a known JAX attribution gap; no immediate user action is required.
+           Kernel_Names:
+               __amd_rocclr_copyBuffer
+               wrapped_transpose
+               gemm_fusion_dot__1
+               loop_reduce_fusion
+
+   (2) warning UnaccountedKernelError
+       49 unmatched dispatches; total duration 2.04 ms; 56.9% of GPU kernel time.
+           Kernel_Names:
+               __amd_rocclr_fillBufferUnAligned
+               __amd_rocclr_copyBuffer
+               gemm_fusion_dot_general_3
 
 Requirements
 ------------
