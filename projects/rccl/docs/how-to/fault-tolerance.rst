@@ -54,7 +54,9 @@ call stack.
      - Fatal. Abort the communicator and report the issue to AMD.
    * - ``ncclInvalidArgument``
      - An argument is invalid, for example a ``NULL`` pointer.
-     - Non-fatal. The call had no effect; the communicator is still usable.
+     - Non-fatal outside a group: the call had no effect and the communicator is still usable. Within a group, the
+       whole group fails: ``ncclGroupEnd`` returns the error and launches nothing. Abort and re-create nonblocking
+       communicators that had queued work, and coordinate the recovery across ranks.
    * - ``ncclInvalidUsage``
      - The sequence of RCCL calls is invalid.
      - Fatal. Abort the communicator and re-create it.

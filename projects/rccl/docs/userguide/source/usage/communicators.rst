@@ -432,8 +432,8 @@ in the following sections.
    * - :c:enumerator:`ncclInvalidArgument <ncclResult_t.ncclInvalidArgument>`
      - An argument to a NCCL call is invalid (3)
      - Fix in the application (3)
-     - None (3)
-     - Individual (3)
+     - None, or communicator abort for a nonblocking communicator of a failed group (3)
+     - Individual outside a group, global within a group (3)
    * - :c:enumerator:`ncclInvalidUsage <ncclResult_t.ncclInvalidUsage>`
      - The usage of NCCL calls is invalid (4)
      - Fix in the application (4)

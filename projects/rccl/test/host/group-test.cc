@@ -1839,7 +1839,7 @@ TEST_F(GroupCleanupTest, CollectiveType_ReclaimsPlannerAndSetsAsyncErrorOnlyForN
     << "only the non-blocking comm, specifically, may receive ncclCommSetAsyncError";
 }
 
-TEST_F(GroupCleanupTest, SymRegisterType_DropsTheDeferredTasksButKeepsCeInit) {
+TEST_F(GroupCleanupTest, SymRegisterType_DropsTheDeferredTasks) {
   const int type = ncclGroupTaskTypeSymRegister;
   ncclComm* comm = MakeJoinedComm(type, /*blocking=*/1);
   struct ncclDevrRegTask* reg = nullptr;
@@ -1860,6 +1860,9 @@ TEST_F(GroupCleanupTest, SymRegisterType_DropsTheDeferredTasksButKeepsCeInit) {
   ncclIntruQueueEnqueue(&comm->suspendTaskQueue, suspend);
   ncclIntruQueueEnqueue(&comm->resumeTaskQueue, resume);
   ncclIntruQueueEnqueue(&comm->ceInitTaskQueue, ceInit);
+  comm->ceColl.initialized = true;  // ceCollTaskAppend sets it when it queues the task
+  create->isInternal = true;
+  comm->symkState.genkInitStarted = true;
 
   groupCleanup(ncclGroupCommHead, &ncclAsyncJobs, ncclInvalidArgument);
 
@@ -1868,8 +1871,38 @@ TEST_F(GroupCleanupTest, SymRegisterType_DropsTheDeferredTasksButKeepsCeInit) {
   EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
   EXPECT_TRUE(ncclIntruQueueEmpty(&comm->suspendTaskQueue));
   EXPECT_TRUE(ncclIntruQueueEmpty(&comm->resumeTaskQueue));
-  ASSERT_FALSE(ncclIntruQueueEmpty(&comm->ceInitTaskQueue));
-  free(ncclIntruQueueDequeue(&comm->ceInitTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->ceInitTaskQueue));
+  EXPECT_FALSE(comm->ceColl.initialized) << "the next CE collective has to queue the init again";
+  EXPECT_FALSE(comm->symkState.genkInitStarted) << "GenK has to request its devComm again";
+}
+
+TEST_F(GroupCleanupTest, SymRegisterType_KeepsCeInitializedWhenItAlreadyRan) {
+  ncclComm* comm = MakeJoinedComm(ncclGroupTaskTypeSymRegister, /*blocking=*/1);
+  uint8_t ready = 0;
+  struct ncclCeInitTask* second = nullptr;
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&second, 1));
+  ncclIntruQueueEnqueue(&comm->ceInitTaskQueue, second);
+  comm->ceColl.initialized = true;
+  comm->ceColl.baseUCSymReadyPtr = &ready;
+
+  groupCleanup(ncclGroupCommHead, &ncclAsyncJobs, ncclInvalidArgument);
+
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->ceInitTaskQueue));
+  EXPECT_TRUE(comm->ceColl.initialized);
+}
+
+TEST_F(GroupCleanupTest, CollectiveType_DropsTheGenkDevCommRequest) {
+  ncclComm* comm = MakeJoinedComm(ncclGroupTaskTypeCollective, /*blocking=*/1);
+  struct ncclDevrCommCreateTask* create = nullptr;
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&create, 1));
+  create->isInternal = true;
+  ncclIntruQueueEnqueue(&comm->devrState.commCreateTaskQueue, create);
+  comm->symkState.genkInitStarted = true;
+
+  groupCleanup(ncclGroupCommHead, &ncclAsyncJobs, ncclInvalidArgument);
+
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue));
+  EXPECT_FALSE(comm->symkState.genkInitStarted);
 }
 
 TEST_F(GroupCleanupTest, RawTaskType_DrainsRawTaskQueueAndResetsClassifiedQueues) {
