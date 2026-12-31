@@ -156,6 +156,9 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtGetNodeProperties(HSAuint32 NodeId,
   if (!rsp) return -ENOMEM;
 
   memcpy(NodeProperties, &rsp->node_props, sizeof(HsaNodeProperties));
+  // The guest cannot serve SVM attributes (see vhsaKmtSVMGetAttr), so do not advertise the host's
+  // SVM API support: libhsakmt and the runtimes select the SVM paths by this bit.
+  NodeProperties->Capability.ui32.SVMAPISupported = 0;
 
   r = vhsakmt_set_node_props(dev, NodeId, NodeProperties);
   if (r) return r;
