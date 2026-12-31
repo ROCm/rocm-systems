@@ -61,9 +61,9 @@ Vop3VdstSrc0Src1Src2Operands::Vop3VdstSrc0Src1Src2Operands(std::in_place_index_t
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
 }
 
@@ -139,9 +139,9 @@ VMadI32I24Vop3::VMadI32I24Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MAD_I32_I24);
 }
@@ -211,9 +211,9 @@ VMadU32U24Vop3::VMadU32U24Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MAD_U32_U24);
 }
@@ -379,9 +379,9 @@ VFmaF64Vop3::VFmaF64Vop3(const MachineInst *inst)
     required_isa_features_ |= uint32_t{1};
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FMA_F64);
 }
@@ -490,9 +490,9 @@ VAlignbitB32Vop3::VAlignbitB32Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_ALIGNBIT_B32);
@@ -568,9 +568,9 @@ VAlignbyteB32Vop3::VAlignbyteB32Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_ALIGNBYTE_B32);
@@ -958,9 +958,9 @@ Vop3VdstSrc0Src1Src2Operands::Vop3VdstSrc0Src1Src2Operands(std::in_place_index_t
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
 }
 
@@ -1286,9 +1286,9 @@ VMadU32Vop3::VMadU32Vop3(const MachineInst *inst)
     required_isa_features_ |= uint32_t{1};
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MAD_U32);
 }
@@ -1430,9 +1430,9 @@ VMadU16Vop3::VMadU16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   vdst.set_register_byte_mask((amdgpu::vop3_opsel(inst_) & 8u) ? 0xc : 0x3);
   vdst.set_preserve_unwritten_bytes();
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
@@ -1610,9 +1610,9 @@ VFmaF16Vop3::VFmaF16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   vdst.set_register_byte_mask((amdgpu::vop3_opsel(inst_) & 8u) ? 0xc : 0x3);
   vdst.set_preserve_unwritten_bytes();
   flags_ |= DIRECT_REGISTER_ACCESSES;
@@ -1710,9 +1710,9 @@ VMin3I16Vop3::VMin3I16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src1.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
@@ -1811,9 +1811,9 @@ VMin3U16Vop3::VMin3U16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src1.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
@@ -1912,9 +1912,9 @@ VMax3I16Vop3::VMax3I16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src1.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
@@ -2013,9 +2013,9 @@ VMax3U16Vop3::VMax3U16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src1.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
@@ -2114,9 +2114,9 @@ VMed3I16Vop3::VMed3I16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src1.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
@@ -2215,9 +2215,9 @@ VMed3U16Vop3::VMed3U16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src1.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src2.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
@@ -2299,9 +2299,9 @@ VLshlAddU64Vop3::VLshlAddU64Vop3(const MachineInst *inst)
     required_isa_features_ |= uint32_t{1};
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_LSHL_ADD_U64);
 }
@@ -2395,9 +2395,9 @@ VMadI16Vop3::VMadI16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   vdst.set_register_byte_mask((amdgpu::vop3_opsel(inst_) & 8u) ? 0xc : 0x3);
   vdst.set_preserve_unwritten_bytes();
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
@@ -2594,9 +2594,9 @@ VMadU32U16Vop3::VMadU32U16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src1.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   set_amdgpu_operation(amdgpu::Operation::V_MAD_U32_U16);
@@ -2675,9 +2675,9 @@ VMadI32I16Vop3::VMadI32I16Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   src1.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   set_amdgpu_operation(amdgpu::Operation::V_MAD_I32_I16);
@@ -3216,9 +3216,9 @@ VAshrPkI8I32Vop3::VAshrPkI8I32Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_ASHR_PK_I8_I32);
 }
@@ -3304,9 +3304,9 @@ VAshrPkU8I32Vop3::VAshrPkU8I32Vop3(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_ASHR_PK_U8_I32);
 }
@@ -3386,9 +3386,9 @@ VMadNcU64U32Vop3::VMadNcU64U32Vop3(const MachineInst *inst)
     required_isa_features_ |= uint32_t{1};
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   set_amdgpu_operation(amdgpu::Operation::V_MAD_NC_U64_U32);
 }
 
@@ -3463,9 +3463,9 @@ VMadNcI64I32Vop3::VMadNcI64I32Vop3(const MachineInst *inst)
     required_isa_features_ |= uint32_t{1};
   }
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
   set_amdgpu_operation(amdgpu::Operation::V_MAD_NC_I64_I32);
 }
 

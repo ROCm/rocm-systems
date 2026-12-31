@@ -3447,7 +3447,7 @@ class CodeGenerator:
                 '@VOPD_ADD_SOURCE@',
                 (
                     '    if (op) {\n      op->set_vopd_source();\n      src_operands_[num_src_++] = op;\n    }'
-                    if self.isa_spec.arch_name == 'rdna3_5'
+                    if self.isa_spec.arch_name in ('rdna3_5', 'cdna5')
                     else '    if (op)\n      src_operands_[num_src_++] = op;'
                 ),
             )
@@ -6631,9 +6631,11 @@ class CodeGenerator:
               num_src_ = 5;
               num_dst_ = 1;
               vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
-              src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
-              src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
-              src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+              src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);
+              src1.set_valu_source_role(amdgpu::VgprMsbRole::Src1);
+              src2.set_valu_source_role(amdgpu::VgprMsbRole::Src2);
+              scale_src0.set_valu_source_role(amdgpu::VgprMsbRole::None);
+              scale_src1.set_valu_source_role(amdgpu::VgprMsbRole::None);
             }
 
             void VWmmaScaleF32Vop3px2::build_modifiers(std::string &out) const {
@@ -6679,9 +6681,7 @@ class CodeGenerator:
             ('src0_off', 'src0'),
             ('src1_off', 'src1'),
         ):
-            append_required_vgpr_offset(
-                required_vgpr_guards, name, operand, uses_vgpr_msb_indexing=True
-            )
+            append_required_vgpr_offset(required_vgpr_guards, name, operand)
 
         matrix_a_fmt, matrix_b_fmt = self._cdna5_wmma_scale_formats('inst_.')
         execution = (
@@ -6708,8 +6708,7 @@ class CodeGenerator:
               uint32_t src0_base = vb + *src0_off;
               uint32_t src1_base = vb + *src1_off;
               uint32_t const_acc;
-              auto src2_off =
-                  Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+              auto src2_off = src2.encoded_vgpr_offset(wf);
               uint32_t s2 = dst;
               if (src2_off) {
                 const_acc = amdgpu::ACC_FROM_VGPR;
@@ -6756,7 +6755,7 @@ class CodeGenerator:
                   }();
                   return neutral.data();
                 }
-                if (auto reg = operand.decoded_whole_vgpr())
+                if (auto reg = operand.decoded_whole_vgpr(); reg && *reg < wf.num_vgprs())
                   return amdgpu::RegisterAccess(wf).try_bulk_read_vgpr(vb + *reg);
                 return nullptr;
               };
@@ -12259,8 +12258,18 @@ class CodeGenerator:
                                             ]
                                         vgpr_msb_src_role_idx += 1
                             if _role:
+                                setter = 'set_vgpr_msb_role'
+                                if (
+                                    self.isa_spec.arch_name == 'cdna5'
+                                    and _valu_encoding
+                                    and (
+                                        (opnd.is_input and _role != 'Dst')
+                                        or _needs_tied_destination_result_view
+                                    )
+                                ):
+                                    setter = 'set_valu_source_role'
                                 vgpr_msb_role_body.append(
-                                    f'{opnd.name}.set_vgpr_msb_role(amdgpu::VgprMsbRole::{_role});'
+                                    f'{opnd.name}.{setter}(amdgpu::VgprMsbRole::{_role});'
                                 )
                         # SADDR member added after the operand loop below
                         if is_smem and opnd.name == 'soffset':
@@ -12907,6 +12916,21 @@ class CodeGenerator:
                             else:
                                 access_conditions.append(
                                     'modifiers.flat_offset = inst_.offset & 0xfff;'
+                                )
+                        if self.isa_spec.arch_name == 'cdna5' and inst.name.startswith(
+                            'V_CVT_'
+                        ):
+                            from amdisa.codegen.execute.rj_arith_float import (
+                                WIDE_SCALED_NARROW_GFX1250_NAMES,
+                                WIDE_SCALED_WIDEN_GFX1250_NAMES,
+                            )
+
+                            if (
+                                inst.name in WIDE_SCALED_NARROW_GFX1250_NAMES
+                                or inst.name in WIDE_SCALED_WIDEN_GFX1250_NAMES
+                            ):
+                                access_conditions.append(
+                                    'modifiers.encoded_src0 = true;'
                                 )
                         if inst_sem.semantic_class == 'vector_cvt_scale' and (
                             inst_sem.operation or ''
@@ -19919,6 +19943,13 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '  bool packed_16bit_dst_ = false;\n'
             )
 
+        if self.isa_spec.arch_name == 'cdna5':
+            bulk_public_decl += (
+                '  // Direct tuple handlers use the encoded operand even when it is bound.\n'
+                '  std::optional<uint32_t> encoded_vgpr_offset(const amdgpu::Wavefront &wf) const;\n'
+            )
+            packed_16bit_field += '  uint32_t source_index(const amdgpu::Wavefront &wf, uint32_t offset) const;\n'
+
         if uses_packed_16bit_sources and self.isa_spec.profile.split_execution_sources:
             packed_16bit_field += (
                 '  std::optional<uint32_t> resolved_vgpr_offset_exec(\n'
@@ -21326,6 +21357,37 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                     '  {direct_vgpr}\n',
                     textwrap.indent(direct_vgpr, '  ') + '\n' if direct_vgpr else '',
                 )
+            if self.isa_spec.arch_name == 'cdna5':
+                # Storage, single-lane reads and observer notifications use the
+                # same rule as direct matrix reads after selecting the bank.
+                for offset in ('off', '*off'):
+                    execution_code = execution_code.replace(
+                        f'amdgpu::apply_gpr_idx(wf, {offset}, vgpr_msb_role())',
+                        f'source_index(wf, amdgpu::apply_gpr_idx(wf, {offset}, vgpr_msb_role()))',
+                    )
+                execution_code += textwrap.dedent('''
+
+                    uint32_t Operand::source_index(const amdgpu::Wavefront &wf, uint32_t offset) const {
+                      const auto words = (static_cast<uint32_t>(size_bits()) + 31u) / 32u;
+                      // CDNA5 ISA 3.3.2.2. A VALU tuple starts at v0 if any
+                      // word is outside the wave allocation. VOPD keeps the low two bits.
+                      if (offset + words > wf.num_vgprs()) {
+                        if (is_vopd_source())
+                          return offset % 4;
+                        if (valu_source_)
+                          return 0;
+                      }
+                      return offset;
+                    }
+
+                    std::optional<uint32_t>
+                    Operand::encoded_vgpr_offset(const amdgpu::Wavefront &wf) const {
+                      auto off = Isa::resolved_vgpr_offset(wf, opr_type_, encoding_value_, vgpr_msb_role());
+                      if (off)
+                        return source_index(wf, *off);
+                      return std::nullopt;
+                    }
+                    ''')
             execution_code = execution_code.replace(
                 'raw_compute_unit(wf.cu())',
                 'amdgpu::OperandExecutionAccess::raw_compute_unit(wf.cu())',

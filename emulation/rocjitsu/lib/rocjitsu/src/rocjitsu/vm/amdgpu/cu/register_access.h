@@ -886,6 +886,11 @@ public:
   [[nodiscard]] std::optional<RegisterRef> source_register(const Operand &op,
                                                            bool wordwise = false) const;
 
+  /// Resolve a declared source, including direct and wordwise reads.
+  [[nodiscard]] std::optional<RegisterRef>
+  source_register(const Instruction &inst, const Operand &op,
+                  const RegisterModifiers &modifiers) const;
+
   /// Resolve the contiguous part of a GFX10 VALU VGPR input. A wholly missing
   /// input reads V0. If a tuple straddles the allocation, its remaining words
   /// also read V0 and must be checked with the same lane and byte masks.
@@ -2107,9 +2112,9 @@ private:
 
   friend class MemoryWaitScoreboard;
 
-  // The matrix binding resolves an encoded VGPR directly through its target.
+  // Some handlers resolve an encoded VGPR directly through its target.
   // Retain the live bank and storage bounds without forwarding to a delegate.
-  std::optional<RegisterRef> encoded_matrix_source(const Operand &op) const {
+  std::optional<RegisterRef> encoded_vector_source(const Operand &op) const {
     const auto &wf = wavefront();
     auto reg = op.decoded_vgpr();
     auto base = op.vgpr_base_impl(wf);

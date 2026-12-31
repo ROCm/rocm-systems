@@ -2272,7 +2272,7 @@ def gen_wide_scaled_narrow(ctx: ExecuteContext) -> str | None:
     for label, operand in registers:
         if gfx1250:
             lines += [
-                f'  auto {label}_offset = Isa::resolved_vgpr_offset(wf, {operand}.opr_type_, {operand}.encoding_value_, {operand}.vgpr_msb_role());',
+                f'  auto {label}_offset = {operand}.encoded_vgpr_offset(wf);',
                 f'  if (!{label}_offset) {{ wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }}',
                 f'  const uint32_t {label}_base = wf.vgpr_alloc().base + *{label}_offset;',
             ]
@@ -2399,17 +2399,18 @@ def gen_wide_scaled_widen(ctx: ExecuteContext) -> str | None:
     )
     lines = ['  auto &cu = wf.cu();']
     for label, operand in (('destination', dst), ('source', source)):
-        resolver_args = f'{operand}.opr_type_, {operand}.encoding_value_'
-        if gfx1250:
-            # This overload applies gfx1250 VGPR bank selection before preflight.
-            resolver_args = f'wf, {resolver_args}, {operand}.vgpr_msb_role()'
+        resolve = (
+            f'{operand}.encoded_vgpr_offset(wf)'
+            if gfx1250
+            else f'Isa::resolved_vgpr_offset({operand}.opr_type_, {operand}.encoding_value_)'
+        )
         offset = (
             f'*{label}_offset'
             if gfx1250
             else f'amdgpu::apply_gpr_idx(wf, *{label}_offset, {operand}.vgpr_msb_role())'
         )
         lines += [
-            f'  auto {label}_offset = Isa::resolved_vgpr_offset({resolver_args});',
+            f'  auto {label}_offset = {resolve};',
             f'  if (!{label}_offset) {{ wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }}',
             f'  const uint32_t {label}_base = wf.vgpr_alloc().base + {offset};',
         ]

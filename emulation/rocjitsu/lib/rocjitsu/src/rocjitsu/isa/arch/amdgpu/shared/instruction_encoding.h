@@ -393,6 +393,7 @@ struct RegisterModifiers {
   const Operand *packed_store_data = nullptr; // Only the low half of the final word is stored.
   bool exec_all_if_nonzero = false;
   bool exec_whole_quads = false;
+  bool encoded_src0 = false; // The handler reads SRC0 by index, bypassing its delegate.
   MfmaBroadcast mfma;
   MatrixInputs matrix_inputs = MatrixInputs::Ordinary;
 

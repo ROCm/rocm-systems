@@ -9761,7 +9761,7 @@ TEST(Gfx1250CvtScaleTest, WideUnpackRejectsDestinationRangeBeforeWriting) {
   }
 }
 
-TEST(Gfx1250CvtScaleTest, WideRegionsRejectBoundariesBeforeCallbacksOrWrites) {
+TEST(Gfx1250CvtScaleTest, WideRegionsRedirectSourcesAndRejectInvalidDestinations) {
   amdgpu::GpuMemory gpu_mem("gfx1250_cvt_scale_region_boundary_mem");
   amdgpu::L2Cache l2("gfx1250_cvt_scale_region_boundary_l2");
 
@@ -9788,59 +9788,52 @@ TEST(Gfx1250CvtScaleTest, WideRegionsRejectBoundariesBeforeCallbacksOrWrites) {
 
   const uint32_t vb = wf->vgpr_alloc().base;
   constexpr uint32_t kSentinel = 0xA5A5A5A5u;
-  cu->write_vgpr(vb + 10, 0, std::bit_cast<uint32_t>(1.0f));
 
-  // Unpack source v[1022:1024] does not fit. The valid destination must remain
-  // untouched instead of consuming zero/foreign source words.
-  wf->set_vgpr_msb_mode(0x03u); // Source 0 bank 3.
-  for (uint32_t reg = 20; reg < 36; ++reg) {
-    cu->write_vgpr(vb + reg, 0, kSentinel);
+  // A source crossing the end of bank 3 must behave exactly like
+  // v0 in bank 0, including the observed word reads (CDNA5 ISA 3.3.2.2).
+  const auto check_source = [&](uint16_t opcode, uint8_t dst, unsigned count, uint16_t low) {
+    std::vector<uint32_t> reference, reads, writes;
+    for (bool outside : {false, true}) {
+      wf->set_vgpr_msb_mode(outside ? 0x03u : 0u);
+      const auto words =
+          cdna5::build_vop3(opcode, {.vdst = dst,
+                                     .src0 = static_cast<uint16_t>(vgpr_src(outside ? low : 0)),
+                                     .src1 = vgpr_src(10)});
+      auto decoded = decoder->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      for (unsigned i = 0; i < count; ++i) {
+        cu->write_vgpr(vb + dst + i, 0, kSentinel);
+      }
+      recorder_ptr->read_registers.clear();
+      recorder_ptr->write_registers.clear();
+      ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wf).succeeded());
+      std::vector<uint32_t> values;
+      for (unsigned i = 0; i < count; ++i) {
+        values.push_back(cu->read_vgpr_storage(vb + dst + i, 0));
+        EXPECT_NE(values.back(), kSentinel);
+      }
+      if (outside) {
+        EXPECT_EQ(values, reference);
+        EXPECT_EQ(recorder_ptr->read_registers, reads);
+        EXPECT_EQ(recorder_ptr->write_registers, writes);
+      } else {
+        reference = values;
+        reads = recorder_ptr->read_registers;
+        writes = recorder_ptr->write_registers;
+        ASSERT_FALSE(reads.empty());
+        ASSERT_FALSE(writes.empty());
+      }
+    }
+  };
+  for (uint32_t reg = 0; reg < 16; ++reg) {
+    cu->write_vgpr(vb + reg, 0, std::bit_cast<uint32_t>(1.0f));
   }
-  const auto unpack_words = cdna5::build_vop3(
-      cdna5::kVCvtScalePk16F32Fp6Vop3, {.vdst = 20, .src0 = vgpr_src(254), .src1 = vgpr_src(10)});
-  auto decoded_unpack = decoder->decode(unpack_words.data());
-  ASSERT_TRUE(decoded_unpack.succeeded());
-  std::unique_ptr<Instruction> unpack = std::move(decoded_unpack).value();
-  ASSERT_NE(unpack, nullptr);
-  ASSERT_EQ(std::string_view(unpack->mnemonic()), "v_cvt_scale_pk16_f32_fp6");
-  recorder_ptr->read_registers.clear();
-  recorder_ptr->write_registers.clear();
-  EXPECT_TRUE(cu->execute_instruction(unpack.get(), *wf).succeeded());
-  for (uint32_t reg = 20; reg < 36; ++reg) {
-    EXPECT_EQ(cu->read_vgpr_storage(vb + reg, 0), kSentinel) << "unpack dst vgpr=" << reg;
-  }
-  EXPECT_TRUE(recorder_ptr->read_registers.empty());
-  EXPECT_TRUE(recorder_ptr->write_registers.empty());
-
-  // Pack source v[1018:1033] does not fit. Its valid three-register
-  // destination must remain untouched.
-  wf->set_vgpr_msb_mode(0x03u); // Source 0 bank 3.
-  for (uint32_t reg = 40; reg < 43; ++reg) {
-    cu->write_vgpr(vb + reg, 0, kSentinel);
-  }
-  const auto pack_source_words =
-      cdna5::build_vop3(cdna5::kVCvtScalef32Pk16Fp6F32Vop3,
-                        {.vdst = 40, .src0 = vgpr_src(250), .src1 = vgpr_src(10)});
-  auto decoded_pack_source = decoder->decode(pack_source_words.data());
-  ASSERT_TRUE(decoded_pack_source.succeeded());
-  std::unique_ptr<Instruction> pack_source = std::move(decoded_pack_source).value();
-  ASSERT_NE(pack_source, nullptr);
-  ASSERT_EQ(std::string_view(pack_source->mnemonic()), "v_cvt_scalef32_pk16_fp6_f32");
-  recorder_ptr->read_registers.clear();
-  recorder_ptr->write_registers.clear();
-  EXPECT_TRUE(cu->execute_instruction(pack_source.get(), *wf).succeeded());
-  for (uint32_t reg = 40; reg < 43; ++reg) {
-    EXPECT_EQ(cu->read_vgpr_storage(vb + reg, 0), kSentinel) << "pack source dst vgpr=" << reg;
-  }
-  EXPECT_TRUE(recorder_ptr->read_registers.empty());
-  EXPECT_TRUE(recorder_ptr->write_registers.empty());
+  ASSERT_NO_FATAL_FAILURE(check_source(cdna5::kVCvtScalePk16F32Fp6Vop3, 20, 16, 254));
+  ASSERT_NO_FATAL_FAILURE(check_source(cdna5::kVCvtScalef32Pk16Fp6F32Vop3, 40, 3, 250));
 
   // Pack destination v[1022:1024] does not fit. The in-range portion must not
   // be modified.
   wf->set_vgpr_msb_mode(0xC0u); // Destination bank 3.
-  for (uint32_t reg = 0; reg < 16; ++reg) {
-    cu->write_vgpr(vb + reg, 0, std::bit_cast<uint32_t>(1.0f));
-  }
   cu->write_vgpr(vb + 1022, 0, kSentinel);
   cu->write_vgpr(vb + 1023, 0, kSentinel);
   const auto pack_destination_words = cdna5::build_vop3(

@@ -8450,6 +8450,193 @@ public:
   }
 };
 
+// CDNA5 ISA 3.3.2.2. A VALU source outside the wave allocation starts
+// at v0. A dual source keeps its two low bits. Waiting must protect
+// the substituted word too, including the high word of a pair.
+TEST_F(MemoryWaitOrderingTest, Cdna5OutOfRangeValuReadsTheFallbackRegisters) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5, false, 16));
+  ASSERT_EQ(wf->vgpr_alloc().count, 16u);
+  wf->set_exec_raw(1);
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  const auto base = wf->vgpr_alloc().base;
+  const auto check = scalar_hazard_checker(*wf, false);
+  const auto execute = [&](std::array<uint32_t, 2> words, uint16_t pending) {
+    auto inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    SCOPED_TRACE(inst.value()->disassemble());
+    check(words, {RegClass::VGPR, pending, 1}, true, WaitCounterKind::Load, 1);
+    wf->ensure_memory_wait_scoreboard().clear();
+    ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
+  };
+
+  for (bool outside : {false, true}) {
+    SCOPED_TRACE(outside);
+    for (uint32_t reg = 0; reg < 16; ++reg) {
+      cu->write_vgpr(base + reg, 0, std::bit_cast<uint32_t>(100.0f + reg));
+    }
+    // v_dual_add_f32 v4, v22, v5 :: v_dual_mov_b32 v7, v23
+    const std::array dual{0xc9100b00u | (outside ? 22u : 2u), 0x04060100u | (outside ? 23u : 3u)};
+    for (uint16_t pending : {2, 3}) {
+      ASSERT_NO_FATAL_FAILURE(execute(dual, pending));
+      EXPECT_EQ(std::bit_cast<float>(cu->read_vgpr(base + 4, 0)), 207.0f);
+      EXPECT_EQ(std::bit_cast<float>(cu->read_vgpr(base + 7, 0)), 103.0f);
+    }
+    // v_add_f32_e32 v2, v22, v1
+    const uint32_t source = outside ? 22u : 0u;
+    ASSERT_NO_FATAL_FAILURE(execute({0x06040300u | source, 0}, 0));
+    EXPECT_EQ(std::bit_cast<float>(cu->read_vgpr(base + 2, 0)), 201.0f);
+
+    for (uint32_t reg : {0u, 6u}) {
+      const auto bits = std::bit_cast<uint64_t>(100.25 + reg);
+      cu->write_vgpr(base + reg, 0, static_cast<uint32_t>(bits));
+      cu->write_vgpr(base + reg + 1, 0, static_cast<uint32_t>(bits >> 32));
+    }
+    // v_add_f64_e32 v[4:5], v[22:23], v[6:7]
+    ASSERT_NO_FATAL_FAILURE(execute({0x04080d00u | source, 0}, 1));
+    const uint64_t bits = (uint64_t{cu->read_vgpr(base + 5, 0)} << 32) | cu->read_vgpr(base + 4, 0);
+    EXPECT_EQ(std::bit_cast<double>(bits), 206.5);
+  }
+}
+// Bank selection precedes the bounds check. Both source indices fit in
+// eight bits, but selecting SRC0 bank 1 puts v22 outside this allocation.
+TEST_F(MemoryWaitOrderingTest, Cdna5WideConversionUsesFallbackBeforeCheckingTheTuple) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5, false, 16));
+  wf->set_exec_raw(1);
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  const auto base = wf->vgpr_alloc().base;
+  cu->write_vgpr(base, 0, 0x22222222u); // Eight FP4 ones.
+  cu->write_vgpr(base + 2, 0, 0x7f7f7f7fu);
+  const auto check = scalar_hazard_checker(*wf, false);
+  // v_cvt_scale_pk8_f16_fp4 v[8:11], v40, v2
+  const std::array words{0xd69f0008u, 0x02020528u};
+  auto inst = decoder->decode_window(words);
+  ASSERT_TRUE(inst.succeeded());
+  check(words, {RegClass::VGPR, 0, 1}, true, WaitCounterKind::Load, 1);
+  wf->ensure_memory_wait_scoreboard().clear();
+  ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
+  for (unsigned i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu->read_vgpr(base + 8 + i, 0), 0x3c003c00u);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5OutOfRangeMatrixReadsTheFallbackTuple) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5, false, 64));
+  wf->set_exec_raw(UINT32_MAX);
+  const auto base = wf->vgpr_alloc().base;
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  const auto execute = [&](std::span<const uint32_t> words, float expected, uint16_t pending = 7) {
+    auto inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    for (bool mixed : {false, true}) {
+      const auto check = scalar_hazard_checker(*wf, mixed);
+      check(words, {RegClass::VGPR, pending, 1}, true, WaitCounterKind::Load);
+      check(words, {RegClass::VGPR, 60, 1}, false, WaitCounterKind::Load);
+    }
+    wf->ensure_memory_wait_scoreboard().clear();
+    ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wf).succeeded());
+    EXPECT_EQ(std::bit_cast<float>(cu->read_vgpr(base + 48, 0)), expected);
+  };
+
+  // A starts in range but crosses the boundary. All eight words come from v0:v7.
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    for (uint32_t i = 0; i < 8; ++i) {
+      cu->write_vgpr(base + i, lane, 0x3c003c00u);
+      cu->write_vgpr(base + 16 + i, lane, 0x3c003c00u);
+    }
+  }
+  const auto dense =
+      cdna5::build_vop3p(cdna5::kVWmmaF3216x16x32F16Vop3p,
+                         {.vdst = 48, .src0 = 256 + 60, .src1 = 256 + 16, .src2 = 128});
+  ASSERT_NO_FATAL_FAILURE(execute(dense, 32.0f));
+
+  // The scaled binding is constructed separately. Zero A and B leave C unchanged.
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    for (uint32_t i = 0; i < 48; ++i) {
+      cu->write_vgpr(base + i, lane, i < 8 ? std::bit_cast<uint32_t>(1.0f) : 0u);
+    }
+  }
+  const auto scales = cdna5::build_vop3p(0x35, {.src0 = 128, .src1 = 128, .src2 = 256});
+  const auto body =
+      cdna5::build_vop3p(cdna5::kVWmmaF3216x16x128F8f6f4Vop3p,
+                         {.vdst = 48, .src0 = 256 + 16, .src1 = 256 + 32, .src2 = 256 + 64});
+  const std::array scaled{scales[0], scales[1], body[0], body[1]};
+  ASSERT_NO_FATAL_FAILURE(execute(scaled, 1.0f));
+
+  // Sparse BF16F32 reads eight registers but writes four. C falls back
+  // to v0:v7 even though D still fits at v60:v63. The index tuple is zero.
+  const auto sparse =
+      cdna5::build_vop3p(cdna5::kVSwmmacBf16f3216x16x64Bf16Vop3p,
+                         {.vdst = 60, .src0 = 256 + 16, .src1 = 256 + 32, .src2 = 256 + 8});
+  auto tied = decoder->decode_window(sparse);
+  ASSERT_TRUE(tied.succeeded());
+  for (bool mixed : {false, true}) {
+    scalar_hazard_checker(*wf, mixed)(sparse, {RegClass::VGPR, 7, 1}, true, WaitCounterKind::Load);
+  }
+  wf->ensure_memory_wait_scoreboard().clear();
+  ASSERT_TRUE(cu->execute_instruction(tied.value().get(), *wf).succeeded());
+  EXPECT_EQ(cu->read_vgpr(base + 63, 0), 0x3f803f80u);
+  EXPECT_EQ(cu->read_vgpr(base, 0), std::bit_cast<uint32_t>(1.0f));
+
+  // Packed scales can borrow storage. An invalid selector must still use
+  // the neutral E8M0 bytes here at v0, including without an observer.
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    cu->write_vgpr(base, lane, 0x7f7f7f7fu);
+    for (uint32_t i = 16; i < 48; ++i) {
+      cu->write_vgpr(base + i, lane, 0x38383838u);
+    }
+  }
+  const auto packed = cdna5::build_vop3p(0x35, {.src0 = 256 + 64, .src1 = 128, .src2 = 256});
+  const auto factors =
+      cdna5::build_vop3p(cdna5::kVWmmaF3216x16x128F8f6f4Vop3p,
+                         {.vdst = 48, .src0 = 256 + 16, .src1 = 256 + 32, .src2 = 128});
+  const std::array product{packed[0], packed[1], factors[0], factors[1]};
+  ASSERT_NO_FATAL_FAILURE(execute(product, 128.0f, 0));
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5BankedHalfSourceChecksAndObservesFallbackBytes) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5, false, 272));
+  wf->set_exec_raw(1);
+  wf->set_vgpr_msb_mode(1);
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto observer = std::make_unique<MemoryWaitFootprintObserver>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(group->add(std::move(observer)));
+  cu->set_plugin_group(group);
+  group->onInit();
+  const auto base = wf->vgpr_alloc().base;
+  cu->write_vgpr(base, 0, 0x40003c00u);       // high 2.0, low 1.0
+  cu->write_vgpr(base + 1, 0, 0x3c00u);       // low 1.0
+  cu->write_vgpr(base + 256, 0, 0x44003c00u); // high 4.0
+  const auto check = scalar_hazard_checker(*wf, false);
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  for (bool outside : {false, true}) {
+    SCOPED_TRACE(outside);
+    // v_add_f16_e32 v4.l, v0.h (or v22.h), v1.l
+    const std::array words{outside ? 0x64080396u : 0x64080380u};
+    auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    check(words, {RegClass::VGPR, 0, 1}, outside, WaitCounterKind::Load, 1);
+    check(words, {RegClass::VGPR, 256, 1}, !outside, WaitCounterKind::Load, 1);
+    wf->ensure_memory_wait_scoreboard().clear();
+    observed->accesses = {};
+    ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(base + 4, 0) & 0xffffu, outside ? 0x4200u : 0x4500u);
+    const auto &read = observed->accesses[outside ? 0 : 256].read;
+    EXPECT_EQ(read, (std::array<uint64_t, 4>{0, 0, 1, 1}));
+
+    // e32 conversions rebuild a full-word operand for the selected half.
+    const auto convert =
+        cdna5::build_vop1(cdna5::kVCvtF32F16Vop1,
+                          {.src0 = static_cast<uint16_t>(384 + (outside ? 22 : 0)), .vdst = 4});
+    auto conversion = decoder->decode_window(convert);
+    ASSERT_TRUE(conversion.succeeded());
+    observed->accesses = {};
+    ASSERT_TRUE(cu->execute_instruction(conversion.value().get(), *wf).succeeded());
+    EXPECT_EQ(std::bit_cast<float>(cu->read_vgpr(base + 4, 0)), outside ? 2.0f : 4.0f);
+    EXPECT_EQ(observed->accesses[outside ? 0 : 256].read, (std::array<uint64_t, 4>{0, 0, 1, 1}));
+  }
+}
+
 void check_vector_footprints(rocjitsu::IsaFamily arch, unsigned wave_size, unsigned num_vgprs,
                              const std::vector<std::vector<uint32_t>> &cases, uint32_t m0 = 0,
                              uint8_t msb = 0, const std::function<void(Wavefront &)> &prepare = {},
@@ -12546,6 +12733,57 @@ auto matrix_hazard_checker(Wavefront &wf) {
     state.check_instruction(ins, wf);
     return seen;
   };
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5WideConversionBindsScaleButReadsEncodedData) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5, false, 16));
+  wf->set_exec_raw(1);
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  // v_cvt_scale_pk8_f16_fp4 v[8:11], v40, v2. Only the scale follows
+  // its binding. The encoded data is out of range, so execution reads v0.
+  auto consumer = decoder->decode_window(std::array{0xd69f0008u, 0x02020528u});
+  auto other = decoder->decode_window(cdna5::build_vop3(
+      cdna5::kVCvtScalePk8F16Fp4Vop3, {.vdst = 8, .src0 = 256 + 4, .src1 = 256 + 5}));
+  ASSERT_TRUE(consumer.succeeded());
+  ASSERT_TRUE(other.succeeded());
+  auto &ins = *consumer.value();
+  ScopedOperandDelegate data(*const_cast<Operand *>(ins.src_operand(0)),
+                             const_cast<Operand *>(other.value()->src_operand(0)));
+  ScopedOperandDelegate scale(*const_cast<Operand *>(ins.src_operand(1)),
+                              const_cast<Operand *>(other.value()->src_operand(1)));
+  const auto hazard = matrix_hazard_checker(*wf);
+  EXPECT_TRUE(hazard(ins, 0));
+  EXPECT_FALSE(hazard(ins, 4));
+  EXPECT_FALSE(hazard(ins, 2));
+  EXPECT_TRUE(hazard(ins, 5));
+  wf->ensure_memory_wait_scoreboard().clear();
+  const auto base = wf->vgpr_alloc().base;
+  cu->write_vgpr(base, 0, 0x22222222u);
+  cu->write_vgpr(base + 5, 0, 0x7f7f7f7fu);
+  ASSERT_TRUE(cu->execute_instruction(&ins, *wf).succeeded());
+  EXPECT_EQ(cu->read_vgpr(base + 8, 0), 0x3c003c00u);
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5WideConversionOverlapUsesEncodedData) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5, false, 16));
+  wf->set_exec_raw(1);
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  const auto decode = [&](uint8_t dst, uint16_t src) {
+    return decoder->decode_window(cdna5::build_vop3(cdna5::kVCvtScalePk8F16Fp4Vop3,
+                                                    {.vdst = dst, .src0 = src, .src1 = 256 + 6}));
+  };
+  auto other = decode(12, 256 + 8);
+  ASSERT_TRUE(other.succeeded());
+  for (uint8_t dst : {8, 0}) {
+    // The data actually reads v0. Only the second destination overlaps.
+    auto consumer = decode(dst, 256 + 40);
+    ASSERT_TRUE(consumer.succeeded());
+    ScopedOperandDelegate data(*const_cast<Operand *>(consumer.value()->src_operand(0)),
+                               const_cast<Operand *>(other.value()->src_operand(0)));
+    const auto count = cu->isa_diagnostic_count();
+    ASSERT_TRUE(cu->execute_instruction(consumer.value().get(), *wf).succeeded());
+    EXPECT_EQ(cu->isa_diagnostic_count() - count, dst == 0 ? 1u : 0u);
+  }
 }
 
 TEST_F(MemoryWaitOrderingTest, Cdna5BoundMatrixFactorKeepsRejectedFormatOrdering) {

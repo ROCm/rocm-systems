@@ -121,6 +121,7 @@ def _matrix_profile(
     wave_size_max: int | None = None,
     supports_gpr_idx: bool = False,
     uses_rj_arith_matrix: bool = False,
+    tied_destination_def_widths: dict[str, int] | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         uses_rj_arith_matrix=uses_rj_arith_matrix,
@@ -130,6 +131,7 @@ def _matrix_profile(
         wave_size=wave_size,
         wave_size_max=wave_size if wave_size_max is None else wave_size_max,
         supports_gpr_idx=supports_gpr_idx,
+        tied_destination_def_widths=tied_destination_def_widths or {},
     )
 
 
@@ -142,6 +144,7 @@ def _matrix_profile_for_arch(
         return _matrix_profile(
             uses_vgpr_msb_indexing=uses_vgpr_msb_indexing,
             swmmac_layout=SwmmacLayout.FIXED_WAVE,
+            tied_destination_def_widths=Cdna5Profile().tied_destination_def_widths,
             matrix_layout=MatrixLayout.WMMA_SPLIT_K,
             wave_size=32,
             wave_size_max=32,
@@ -327,8 +330,9 @@ def gen_mfma(
     """Call the matrix emitter with the selected ISA profile capability."""
     profile = _profile_for_arch(arch_name)
     if supports_gpr_idx is not None:
-        profile = SimpleNamespace(
+        profile = _matrix_profile(
             uses_rj_arith_matrix=profile.uses_rj_arith_matrix,
+            tied_destination_def_widths=profile.tied_destination_def_widths,
             uses_vgpr_msb_indexing=profile.uses_vgpr_msb_indexing,
             swmmac_layout=profile.swmmac_layout,
             matrix_layout=profile.matrix_layout,
@@ -1995,15 +1999,8 @@ def test_matrix_resolved_dense_operands_support_vgpr_and_inline_accumulators():
 
     body = _gen_mfma(inst, 'cdna5', profile)
 
-    for operand in ('vdst', 'src0', 'src1'):
-        assert (
-            f'Isa::resolved_vgpr_offset(wf, {operand}.opr_type_, '
-            f'{operand}.encoding_value_, {operand}.vgpr_msb_role())'
-        ) in body
-    assert (
-        'auto src2_off = Isa::resolved_vgpr_offset(wf, src2.opr_type_, '
-        'src2.encoding_value_, src2.vgpr_msb_role());'
-    ) in body
+    for operand in ('vdst', 'src0', 'src1', 'src2'):
+        assert f'{operand}.encoded_vgpr_offset(wf)' in body
     for base in ('dst', 'src0_base', 'src1_base'):
         assert body.index(f'if (!{base}_off)') < body.index(f'vb + *{base}_off')
     assert 'InstructionExecutionError::UnsupportedOperandValue' in body
@@ -2420,6 +2417,12 @@ def test_every_matrix_executor_uses_profile_selected_operand_bases(
         if is_rdna_sparse:
             if callee == 'arith::exec_sparse_matrix':
                 assert 'exec_sparse_matrix<8, 16, 4, 1, 32, 8>' in body
+                if uses_vgpr_msb_indexing:
+                    assert 'auto dst_off = vdst_result.encoded_vgpr_offset(wf);' in body
+                    assert (
+                        'auto accumulator_off = vdst.encoded_vgpr_offset(wf);' in body
+                    )
+                    assert 'index_base, vb + *accumulator_off' in call
             elif callee == 'arith::exec_swmmac':
                 assert 'uint64_t(index_key) << 7' in body
             else:
@@ -2442,14 +2445,8 @@ def test_matrix_f64_resolved_sources_use_normalized_base_expressions():
 
     body = _gen_mfma(inst, 'cdna2', profile)
 
-    assert (
-        'auto src0_base_off = Isa::resolved_vgpr_offset(wf, '
-        'src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());'
-    ) in body
-    assert (
-        'auto src1_base_off = Isa::resolved_vgpr_offset(wf, '
-        'src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());'
-    ) in body
+    assert 'auto src0_base_off = src0.encoded_vgpr_offset(wf);' in body
+    assert 'auto src1_base_off = src1.encoded_vgpr_offset(wf);' in body
     assert 'dst, src0_base, src1_base, s2,\n      inline_c' in body
 
 
@@ -3491,8 +3488,9 @@ def test_gfx1250_generated_high_vgpr_paths_use_logical_operands(
     assert 'vaddr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);' in vglobal
     for class_name in ('VFmamkF16Vop2', 'VFmamkF32Vop2', 'VFmamkF64Vop2'):
         constructor = _generated_constructor_body(vop2, class_name)
-        assert 'vsrc1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);' in constructor
-    assert 'src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);' in vop1
+        assert 'vsrc1.set_valu_source_role(amdgpu::VgprMsbRole::Src2);' in constructor
+    assert 'src0.set_valu_source_role(amdgpu::VgprMsbRole::Src0);' in vop1
+    assert 'op->set_vopd_source()' in vopd
     assert 'srcx1_.set_vgpr_msb_role(opx_ == kVopdFmamkF32' in vopd
     assert 'srcy1_.set_vgpr_msb_role(opy_ == kVopdFmamkF32' in vopd
 
@@ -6691,7 +6689,7 @@ def test_cdna5_variant_execution_callback_inventory(
     )[1].split('void VWmmaScaleF32Vop3px2::execute_impl', 1)[0]
     assert execute_body.index(
         'is_gfx1251_wmma_execution_state_valid'
-    ) < execute_body.index('resolved_vgpr_offset')
+    ) < execute_body.index('encoded_vgpr_offset')
     assert 'report_instruction_execution_error' in execute_body
     assert 'InstructionExecutionError::UnsupportedOperandValue' in execute_body
     assert 'throw ' not in execute_body
@@ -9963,6 +9961,7 @@ def test_generated_cdna5_swmmac_tied_destination_metadata(
     assert 'vdst(256, Operand::UnpackedVgpr{},' in constructor
     assert 'vdst_result(128, Operand::UnpackedVgpr{},' in constructor
     assert 'dst_operands_[0] = &vdst_result;' in constructor
+    assert 'vdst.set_valu_source_role(amdgpu::VgprMsbRole::Dst);' in constructor
     assert 'vdst_result.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);' in constructor
     assert 'src_operands_[0] = &vdst' not in constructor
 
