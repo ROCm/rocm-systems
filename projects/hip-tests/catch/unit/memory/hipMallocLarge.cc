@@ -132,6 +132,7 @@ class DeviceAllocation {
       case DeviceApi::kMalloc:
         status = hipMalloc(&ptr, bytes);
         break;
+#if HT_AMD
       case DeviceApi::kExtMallocDefault:
         status = hipExtMallocWithFlags(&ptr, bytes, hipDeviceMallocDefault);
         break;
@@ -141,6 +142,14 @@ class DeviceAllocation {
       case DeviceApi::kExtMallocUncached:
         status = hipExtMallocWithFlags(&ptr, bytes, hipDeviceMallocUncached);
         break;
+#else
+      // hipExtMallocWithFlags is AMD only; the tests do not generate these APIs elsewhere.
+      case DeviceApi::kExtMallocDefault:
+      case DeviceApi::kExtMallocFinegrained:
+      case DeviceApi::kExtMallocUncached:
+        status = hipErrorNotSupported;
+        break;
+#endif
       case DeviceApi::kMallocFromPoolAsync: {
         int device = 0;
         hipMemPool_t pool = nullptr;
@@ -324,7 +333,8 @@ constexpr size_t kVerifyHeadroom = 64 * kMiB;
  *    hipExtMallocWithFlags (default, fine-grained and uncached) and hipMallocFromPoolAsync from
  *    the default pool; 65539 x 65540 bytes with hipMallocPitch and hipMemAllocPitch; and a
  *    65539 x 1024 x 65 volume with hipMalloc3D. Checks that the pitch is at least the width, and
- *    fills and verifies every usable byte on the device.
+ *    fills and verifies every usable byte on the device. hipExtMallocWithFlags is tested on AMD
+ *    only.
  * Test source
  * ------------------------
  *  - unit/memory/hipMallocLarge.cc
@@ -333,10 +343,16 @@ constexpr size_t kVerifyHeadroom = 64 * kMiB;
  *  - HIP_VERSION >= 7.2
  */
 HIP_TEST_CASE(Unit_hipMallocLarge_DeviceApis) {
+#if HT_AMD
   const DeviceApi api = GENERATE(DeviceApi::kMalloc, DeviceApi::kExtMallocDefault,
                                  DeviceApi::kExtMallocFinegrained, DeviceApi::kExtMallocUncached,
                                  DeviceApi::kMallocFromPoolAsync, DeviceApi::kMallocPitch,
                                  DeviceApi::kMemAllocPitch, DeviceApi::kMalloc3D);
+#else
+  const DeviceApi api = GENERATE(DeviceApi::kMalloc, DeviceApi::kMallocFromPoolAsync,
+                                 DeviceApi::kMallocPitch, DeviceApi::kMemAllocPitch,
+                                 DeviceApi::kMalloc3D);
+#endif
   size_t bytes = kLargeBytes;
   if (api == DeviceApi::kMallocPitch || api == DeviceApi::kMemAllocPitch) {
     bytes = kPitchedWidth * kPitchedHeight;
@@ -388,7 +404,8 @@ HIP_TEST_CASE(Unit_hipHostMallocLarge_HostApis) {
  * ------------------------
  *  - Allocates one buffer of about 80% of free device memory with each device allocation API,
  *    fills and verifies every usable byte on the device, frees it, and checks that
- *    hipMemGetInfo reports the memory as free again.
+ *    hipMemGetInfo reports the memory as free again. hipExtMallocWithFlags is tested on AMD
+ *    only.
  * Test source
  * ------------------------
  *  - unit/memory/hipMallocLarge.cc
@@ -397,10 +414,16 @@ HIP_TEST_CASE(Unit_hipHostMallocLarge_HostApis) {
  *  - HIP_VERSION >= 7.2
  */
 HIP_TEST_CASE(Unit_hipMallocLarge_NearCapacity) {
+#if HT_AMD
   const DeviceApi api = GENERATE(DeviceApi::kMalloc, DeviceApi::kExtMallocDefault,
                                  DeviceApi::kExtMallocFinegrained, DeviceApi::kExtMallocUncached,
                                  DeviceApi::kMallocFromPoolAsync, DeviceApi::kMallocPitch,
                                  DeviceApi::kMemAllocPitch, DeviceApi::kMalloc3D);
+#else
+  const DeviceApi api = GENERATE(DeviceApi::kMalloc, DeviceApi::kMallocFromPoolAsync,
+                                 DeviceApi::kMallocPitch, DeviceApi::kMemAllocPitch,
+                                 DeviceApi::kMalloc3D);
+#endif
   const size_t free_before = FreeDeviceMemory();
   CheckDeviceAllocation(api, large_memory::NearCapacityBufferBytes(1));
   if (api == DeviceApi::kMallocFromPoolAsync) {
@@ -420,8 +443,8 @@ HIP_TEST_CASE(Unit_hipMallocLarge_NearCapacity) {
  * Test Description
  * ------------------------
  *  - Allocates device memory in equal chunks (1/64 of the total, at least 256 MiB) with
- *    hipMalloc, hipExtMallocWithFlags or hipMallocFromPoolAsync until the allocation fails.
- *    Checks that:
+ *    hipMalloc, hipExtMallocWithFlags (AMD only) or hipMallocFromPoolAsync until the allocation
+ *    fails. Checks that:
  *    - the failure is hipErrorOutOfMemory, and hipGetLastError reports it once;
  *    - at least 90% of the free memory that hipMemGetInfo reported at the start was allocated;
  *    - after each allocation, hipMemGetInfo reports the free memory reduced by the chunk size,
@@ -438,8 +461,12 @@ HIP_TEST_CASE(Unit_hipMallocLarge_NearCapacity) {
  *  - HIP_VERSION >= 7.2
  */
 HIP_TEST_CASE(Unit_hipMallocLarge_FillUntilOutOfMemory) {
+#if HT_AMD
   const DeviceApi api = GENERATE(DeviceApi::kMalloc, DeviceApi::kExtMallocDefault,
                                  DeviceApi::kMallocFromPoolAsync);
+#else
+  const DeviceApi api = GENERATE(DeviceApi::kMalloc, DeviceApi::kMallocFromPoolAsync);
+#endif
   INFO(ApiName(api));
   size_t free_start = 0, total = 0;
   HIP_CHECK(hipMemGetInfo(&free_start, &total));
