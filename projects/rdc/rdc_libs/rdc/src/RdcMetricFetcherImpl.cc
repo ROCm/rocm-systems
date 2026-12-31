@@ -1744,6 +1744,20 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
     }
   }
 
+  // The rows and clocks of the whole GPU's gpu_metrics are in KFD partition ID order. When AMD SMI
+  // lists only some of a GPU's partitions, as in a container given only partition 1, this
+  // partition's place on its socket can name another partition's share.
+  if (field_id == RDC_FI_GPU_CLOCK || field_id == RDC_FI_GPU_UTIL ||
+      field_id == RDC_FI_GPU_MM_DEC_UTIL) {
+    amdsmi_processor_handle own_handle = {};
+    uint32_t partition_id = 0;
+    if (get_processor_handle_from_id(gpu_index, &own_handle) == AMDSMI_STATUS_SUCCESS &&
+        get_kfd_partition_id(own_handle, &partition_id) == AMDSMI_STATUS_SUCCESS &&
+        !smi_not_available(partition_id) && partition_id != info.instance_index) {
+      return fail(AMDSMI_STATUS_UNEXPECTED_DATA);
+    }
+  }
+
   // gpu_metrics needs the socket-primary (whole-GPU) handle; xcp_stats[] is indexed by
   // partition via info.instance_index below. Encode an instance-0 socket-path entity so the
   // socket dispatch picks procs[0] (passing info.device_index raw would hit the wrong CPX GPU).
