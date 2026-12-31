@@ -89,8 +89,7 @@ class _MlApiTraceDiagnostics:
         name = type(first).__name__
         body = "\n".join(analysis_message(error) for error in group)
         indented_body = "\n".join(
-            line if line.startswith("\t") else "\t" + line
-            for line in body.splitlines()
+            line if line.startswith("\t") else "\t" + line for line in body.splitlines()
         )
         self._blocks.append(f"({self._next_id}) {kind} {name}\n{indented_body}")
         self._write()

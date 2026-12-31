@@ -6,7 +6,11 @@
 import pandas as pd
 import pytest
 
-from ml_api_tracing.analyze.errors import MlApiTraceInputError
+from ml_api_tracing.analyze.errors import (
+    MlApiTraceInputError,
+    analysis_cli_summary,
+    analysis_message,
+)
 from ml_api_tracing.analyze.trace_csv import (
     load_counter_trace_dataframe,
     load_ml_api_trace_pairs,
@@ -215,14 +219,34 @@ def test_load_csv_normalizes_aliases_and_preserves_projection_dtypes(
 
 
 @pytest.mark.parametrize(
-    ("kind", "failure", "detail"),
+    ("kind", "failure", "reason", "columns", "detail"),
     [
-        ("marker", "missing", "is missing required columns ['GUID']"),
-        ("counter", "null", "has null values in ['Kernel_Name']"),
+        (
+            "marker",
+            "missing",
+            "missing_columns",
+            ["GUID"],
+            "is missing required columns ['GUID']",
+        ),
+        (
+            "counter",
+            "null",
+            "null_values",
+            ["Kernel_Name"],
+            "has null values in ['Kernel_Name']",
+        ),
     ],
 )
 def test_load_csv_reports_required_column_errors(
-    tmp_path, write_ml_api_pass, linear_marker_row, counter_row, kind, failure, detail
+    tmp_path,
+    write_ml_api_pass,
+    linear_marker_row,
+    counter_row,
+    kind,
+    failure,
+    reason,
+    columns,
+    detail,
 ):
     marker = linear_marker_row(1, 0, 100)
     counter = counter_row(1, "kernel", 10, 20)
@@ -235,9 +259,14 @@ def test_load_csv_reports_required_column_errors(
     with pytest.raises(MlApiTraceInputError) as excinfo:
         read_pass_csv(tmp_path, kind)
 
-    assert str(excinfo.value) == (
+    error = excinfo.value
+    assert error.reason == reason
+    assert error.columns == columns
+    assert analysis_message(error) == (
         f"{kind.capitalize()} CSV {pass_csv_path(tmp_path, 0, kind)} {detail}"
     )
+    assert analysis_cli_summary(error) == "The ML API trace CSV is invalid."
+    assert f"reason={reason!r}" in str(error)
 
 
 def test_load_pairs_keeps_header_only_discovered_pair(tmp_path):
