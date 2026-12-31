@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "profiler-hub/cpp/writer/writer.hpp"
+#include "profiler-hub/cpp/writer.hpp"
 #include <profiler-hub/cpp/version.hpp>
 
 #include <benchmark/benchmark.h>

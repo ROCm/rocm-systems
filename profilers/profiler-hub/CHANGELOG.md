@@ -22,7 +22,7 @@ downstream consumer of the library.
 
 ### Added
 
-- Versioned write API, version 1. Include `<profiler-hub/cpp/writer/writer.hpp>` and
+- Versioned write API, version 1. Include `<profiler-hub/cpp/writer.hpp>` and
   define `PROFILER_HUB_WRITER_API_VERSION=1` in the build. `profiler_hub::writer_t`
   and `profiler_hub::writer_types` then name the version 1 writer and its records.
   The writer takes only the output path, generates the trace uuid itself and writes
@@ -52,9 +52,8 @@ downstream consumer of the library.
 ### Removed
 
 - Removed the unversioned writer, its public headers
-  (`<profiler-hub/cpp/writer.hpp>`, `<profiler-hub/cpp/writer_types.hpp>`,
-  `<profiler-hub/writer.hpp>`, `<profiler-hub/writer_types.hpp>`), and its
-  implementation. Include `<profiler-hub/cpp/writer/writer.hpp>` and define
+  (`<profiler-hub/cpp/writer_types.hpp>`, `<profiler-hub/writer.hpp>`,
+  `<profiler-hub/writer_types.hpp>`), and its implementation. Include `<profiler-hub/cpp/writer.hpp>` and define
   `PROFILER_HUB_WRITER_API_VERSION=1` instead. `writer_t` now takes the output path
   rather than a `storage_t`.
 - Removed `<profiler-hub/cpp/shared_types.hpp>`, `<profiler-hub/shared_types.hpp>` and

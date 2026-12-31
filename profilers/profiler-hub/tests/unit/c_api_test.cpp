@@ -4,7 +4,7 @@
 #include "profiler-hub/c/profiler_hub.h"
 
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer/writer.hpp"
+#include "profiler-hub/cpp/writer.hpp"
 
 #include <gtest/gtest.h>
 
