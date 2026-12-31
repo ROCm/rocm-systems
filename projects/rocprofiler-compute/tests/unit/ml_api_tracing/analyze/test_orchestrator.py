@@ -460,6 +460,41 @@ def test_process_empty_jit_does_not_open_worker_window(
     assert all(child.name != JAX_WORKER_THREADS_NAME for child in parent.children)
 
 
+def test_process_missing_source_warnings_share_one_id(
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
+):
+    monkeypatch.chdir(tmp_path)
+    warnings = []
+    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
+    write_ml_api_pass(
+        tmp_path,
+        0,
+        [
+            linear_marker_row(1, 0, 50, function="aten::mm:n/a|args=()|torch"),
+            linear_marker_row(2, 60, 110, function="aten::add:n/a|args=()|torch"),
+        ],
+        [
+            counter_row(1, "mm_kernel", 10, 20, dispatch_id=1),
+            counter_row(2, "add_kernel", 70, 80, dispatch_id=2),
+        ],
+    )
+    process_ml_api_trace_output(schema.Workload(), str(tmp_path))
+    assert len(warnings) == 1
+    cli_text = warnings[0][1]
+    assert cli_text == (
+        "MissingSourceLocationError (1): Some operators have no source location.\n"
+        "\tSee ml_api_trace_diagnostics.txt."
+    )
+    assert "aten::mm" not in cli_text
+    assert "aten::add" not in cli_text
+    assert "Start_Timestamp" not in cli_text
+    diagnostics_text = diagnostics_path().read_text()
+    assert diagnostics_text.startswith("(1) warning MissingSourceLocationError")
+    assert "Missing source location for operator aten::mm" in diagnostics_text
+    assert "aten::add" in diagnostics_text
+    assert "(2)" not in diagnostics_text
+
+
 def test_process_one_pass_builds_ml_api_trace_df(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
