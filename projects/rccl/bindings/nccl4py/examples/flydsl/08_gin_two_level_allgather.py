@@ -16,13 +16,17 @@ the world communicator, each with its own device communicator:
 
 The output is ``nranks * size`` bytes, rank ``r``'s contribution in sub-slot
 ``r``, and one buffer is a window of both communicators, so every put reads
-and writes the same offset. The contribution is split over ``blocks`` CTAs
-of one thread; per all-gather, CTA ``b``, on chunk ``b`` of each sub-slot:
+and writes the same offset. The contribution is split over ``blocks`` CTAs;
+per all-gather, CTA ``b``, on chunk ``b`` of each sub-slot:
 
-1. puts its own chunk to the rail peers, signalling ``b * H + h`` there;
-2. puts its own chunk to the other local ranks, then each rail peer's chunk
-   as that peer's signal arrives, signalling ``b * L + l`` there, H times;
+1. puts its own chunk to the rail peers, signalling ``b * H + h`` there, and
+   to the other local ranks, signalling ``b * L + l`` there;
+2. waits for every rail peer's signal, then puts those peers' chunks to the
+   other local ranks, with the same signal as in 1;
 3. waits for H signals from every other local rank.
+
+Each put of a step has a thread of its own. An SDMA put with a signal returns
+only once its copy is done, so one thread would send them one after another.
 
 A rank sends ``H - 1`` chunks across hosts and ``(L - 1) * H`` inside its
 host, ``nranks - 1`` chunks' worth in all, like a direct all-gather (07),
@@ -72,6 +76,8 @@ from gin_harness import (BACKENDS, COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, NET_BYTES
 MIB = 1 << 20
 SDMA = nccl.NcclGinType(BACKENDS["sdma"])
 CROSS = {"proxy": nccl.NcclGinType(BACKENDS["proxy"]), "sdma": SDMA}
+# Threads per CTA, a put each; a step with more puts than threads goes round again.
+PUT_THREADS = 32
 # Kernel parameter block, int64 each. BASES: per CTA, the rail signal count
 # before this launch, then the host one. TIMES: per CTA, end tick, then start.
 (P_RDC, P_RNET, P_HDC, P_HNET, P_COOP, P_RWIN, P_HWIN, P_BASES, P_TIMES, NPARAMS) = range(10)
@@ -82,15 +88,18 @@ def k_two_level_allgather(p_lo: fx.Int32, p_hi: fx.Int32, chunk_lo: fx.Int32,
                           chunk_hi: fx.Int32, nblocks: fx.Int32, iters: fx.Int32):
     """``iters`` all-gathers; CTA b moves chunk b of every contribution."""
     b, _, _ = fx.block_idx
-    bi = fx.Int32(b)
+    tx, _, _ = fx.thread_idx
+    bi, t = fx.Int32(b), fx.Int32(tx)
     p = ops.recombine(p_lo, p_hi)
     rdc, hdc = _load_u64(p, P_RDC), _load_u64(p, P_HDC)
     rnet = _load_u64(p, P_RNET) + _u64(bi) * NET_BYTES
     hnet = _load_u64(p, P_HNET) + _u64(bi) * NET_BYTES
     coop = _load_u64(p, P_COOP) + _u64(bi) * COOP_BYTES
-    ops.coop_init_thread(coop)
-    ops.gin_init(rnet, ops.gin_backend_mask_all(), rdc, fx.Int32(0))
-    ops.gin_init(hnet, ops.gin_backend_mask_all(), hdc, fx.Int32(0))
+    if t == 0:
+        ops.coop_init_thread(coop)
+        ops.gin_init(rnet, ops.gin_backend_mask_all(), rdc, fx.Int32(0))
+        ops.gin_init(hnet, ops.gin_backend_mask_all(), hdc, fx.Int32(0))
+    fx.gpu.barrier()
     rwin, hwin = _load_u64(p, P_RWIN), _load_u64(p, P_HWIN)
     bases, times = _load_u64(p, P_BASES), _load_u64(p, P_TIMES)
     rbase = _load_u64(bases, bi)
@@ -103,22 +112,32 @@ def k_two_level_allgather(p_lo: fx.Int32, p_hi: fx.Int32, chunk_lo: fx.Int32,
     mine = size * _u64(h * nl + l) + chunk * _u64(bi)
     t0 = _clock()
     for i in fx.range(iters):
-        for k in fx.range(fx.Int32(1), nh):
-            _put(rnet, rail, (h + k) % nh, rwin, mine, mine, chunk, bi * nh + h, coop)
-        for k in fx.range(fx.Int32(1), nl):
-            _put(hnet, host, (l + k) % nl, hwin, mine, mine, chunk, bi * nl + l, coop)
-        for k in fx.range(fx.Int32(1), nh):
-            src = (h + nh - k) % nh
-            _wait(rnet, coop, bi * nh + src, rbase + _u64(i) + 1)
+        for k in fx.range(t, nh - 1 + nl - 1, PUT_THREADS):
+            if k < nh - 1:
+                _put(rnet, rail, (h + 1 + k) % nh, rwin, mine, mine, chunk, bi * nh + h, coop)
+            else:
+                j = k - (nh - 1)
+                _put(hnet, host, (l + 1 + j) % nl, hwin, mine, mine, chunk, bi * nl + l, coop)
+        fx.gpu.barrier()
+        if t == 0:
+            for k in fx.range(fx.Int32(1), nh):
+                _wait(rnet, coop, bi * nh + (h + nh - k) % nh, rbase + _u64(i) + 1)
+        fx.gpu.barrier()
+        for k in fx.range(t, (nh - 1) * (nl - 1), PUT_THREADS):
+            src = (h + nh - 1 - k // (nl - 1)) % nh
             theirs = size * _u64(src * nl + l) + chunk * _u64(bi)
-            for j in fx.range(fx.Int32(1), nl):
-                _put(hnet, host, (l + j) % nl, hwin, theirs, theirs, chunk, bi * nl + l, coop)
-        for k in fx.range(fx.Int32(1), nl):
-            _wait(hnet, coop, bi * nl + (l + nl - k) % nl, hbase + _u64(nh) * (_u64(i) + 1))
-    _store_lsa_time(times, bi, _clock())
-    _store_lsa_time(times, fx.Int32(MAX_BLOCKS) + bi, t0)
-    ops.gin_flush(rnet, coop, fx.Int32(MO_ACQUIRE))
-    ops.gin_flush(hnet, coop, fx.Int32(MO_ACQUIRE))
+            _put(hnet, host, (l + 1 + k % (nl - 1)) % nl, hwin, theirs, theirs, chunk,
+                 bi * nl + l, coop)
+        fx.gpu.barrier()
+        if t == 0:
+            for k in fx.range(fx.Int32(1), nl):
+                _wait(hnet, coop, bi * nl + (l + nl - k) % nl, hbase + _u64(nh) * (_u64(i) + 1))
+        fx.gpu.barrier()
+    if t == 0:
+        _store_lsa_time(times, bi, _clock())
+        _store_lsa_time(times, fx.Int32(MAX_BLOCKS) + bi, t0)
+        ops.gin_flush(rnet, coop, fx.Int32(MO_ACQUIRE))
+        ops.gin_flush(hnet, coop, fx.Int32(MO_ACQUIRE))
 
 
 @flyc.jit
@@ -126,7 +145,7 @@ def launch_two_level_allgather(p0: fx.Int32, p1: fx.Int32, c0: fx.Int32, c1: fx.
                                nblocks: fx.Int32 = 1, iters: fx.Int32 = 1,
                                stream: fx.Stream = fx.Stream(None)):
     k_two_level_allgather(p0, p1, c0, c1, fx.Int32(nblocks), fx.Int32(iters)).launch(
-        grid=(nblocks, 1, 1), block=(1, 1, 1), stream=stream)
+        grid=(nblocks, 1, 1), block=(PUT_THREADS, 1, 1), stream=stream)
 
 
 class TwoLevelRank:
