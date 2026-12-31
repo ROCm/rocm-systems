@@ -81,6 +81,7 @@ HIP_TEST_CASE(Unit_hipLaunchByPtr_Negative_InvalidStream) {
   int* arg = alloc.ptr();
   HIP_CHECK(hipSetupArgument(&arg, sizeof(int*), 0));
   HIP_CHECK_ERROR(hipLaunchByPtr(reinterpret_cast<void*>(kernel_42)), hipErrorInvalidValue);
+  (void)hipGetLastError();
 
   HIP_CHECK(hipConfigureCall(dim3{1}, dim3{1}, 0, nullptr));
   HIP_CHECK(hipSetupArgument(&arg, sizeof(int*), 0));
