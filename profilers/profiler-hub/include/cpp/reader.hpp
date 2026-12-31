@@ -324,6 +324,36 @@ struct reader_t
         const reader_types::timeline_event_t& event) const;
 
     /**
+     * @brief Duration events that share a non-zero stack id with another row
+     * @return Group id and event of each such row. A stack id held by only one
+     *         row of rocpd_event is left out. Empty for a format without
+     *         stack ids.
+     */
+    [[nodiscard]] reader_types::event_group_key_list_t get_event_group_keys() const;
+
+    /**
+     * @brief Duration events with a non-zero stack id that overlap @p window
+     * @param window Unset bounds leave that side open
+     * @return Each event with its group id and the track resolve_track chooses
+     */
+    [[nodiscard]] reader_types::grouped_event_list_t get_grouped_events(
+        const reader_types::time_window_t& window) const;
+
+    /**
+     * @brief Every duration event whose stack id is one of @p group_ids
+     * @return Each event with its group id and the track resolve_track chooses
+     */
+    [[nodiscard]] reader_types::grouped_event_list_t get_event_group_members(
+        const std::vector<size_t>& group_ids) const;
+
+    /**
+     * @brief Stack id of @p event
+     * @return The stack id, or nullopt when it is 0, unset, or the row is missing
+     */
+    [[nodiscard]] std::optional<size_t> get_event_group_id(
+        const reader_types::timeline_event_t& event) const;
+
+    /**
      *@section Summary/Statistics (Aggregate Queries)
      * Get aggregated statistics for events. These perform GROUP BY queries.
      */

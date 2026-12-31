@@ -605,6 +605,13 @@ struct read_statements
 
     [[nodiscard]] bool hip_event_table_present() const { return m_hip_event_table; }
 
+    /** @brief rocpd_event and rocpd_sample names the timeline statements join. */
+    [[nodiscard]] std::string event_join_table_name() const { return event_join_table(); }
+    [[nodiscard]] std::string sample_join_table_name() const
+    {
+        return sample_join_table();
+    }
+
     [[nodiscard]] std::vector<interval_result> query_intervals(
         const std::string& sql) const
     {

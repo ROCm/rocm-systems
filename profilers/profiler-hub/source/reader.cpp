@@ -224,6 +224,30 @@ reader_t::impl::get_correlated_events(const reader_types::timeline_event_t&)
     return {};
 }
 
+reader_types::event_group_key_list_t
+reader_t::impl::get_event_group_keys()
+{
+    return {};
+}
+
+reader_types::grouped_event_list_t
+reader_t::impl::get_grouped_events(const reader_types::time_window_t&)
+{
+    return {};
+}
+
+reader_types::grouped_event_list_t
+reader_t::impl::get_event_group_members(const std::vector<size_t>&)
+{
+    return {};
+}
+
+std::optional<size_t>
+reader_t::impl::get_event_group_id(const reader_types::timeline_event_t&)
+{
+    return std::nullopt;
+}
+
 void
 reader_t::impl::apply_pagination(reader_types::timeline_event_list_t& events,
                                  const reader_types::pagination_t&    pagination)
@@ -441,6 +465,30 @@ reader_types::timeline_event_list_t
 reader_t::get_correlated_events(const reader_types::timeline_event_t& event) const
 {
     return m_impl->get_correlated_events(event);
+}
+
+reader_types::event_group_key_list_t
+reader_t::get_event_group_keys() const
+{
+    return m_impl->get_event_group_keys();
+}
+
+reader_types::grouped_event_list_t
+reader_t::get_grouped_events(const reader_types::time_window_t& window) const
+{
+    return m_impl->get_grouped_events(window);
+}
+
+reader_types::grouped_event_list_t
+reader_t::get_event_group_members(const std::vector<size_t>& group_ids) const
+{
+    return m_impl->get_event_group_members(group_ids);
+}
+
+std::optional<size_t>
+reader_t::get_event_group_id(const reader_types::timeline_event_t& event) const
+{
+    return m_impl->get_event_group_id(event);
 }
 
 reader_types::event_summary_list_t
