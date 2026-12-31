@@ -55,8 +55,7 @@ __device__ __forceinline__ int ddaLL128SliceBytes(size_t bytes, size_t s) {
   return rem < (size_t)kSliceBytes ? (int)rem : kSliceBytes;
 }
 
-// Rank of peer index i after `rank`, wrapping at nRanks: i = 0 is the next rank. 0 <= rank, i < nRanks.
-// rank + 1 + i is below 2 * nRanks, so one subtract wraps it: no divide in the runtime-rank kernels.
+// Rank i + 1 places after `rank` (0 <= rank, i < nRanks), wrapped by one subtract instead of a divide.
 __host__ __device__ __forceinline__ constexpr int ddaLL128PeerRank(int rank, int i, int nRanks) {
   const int r = rank + 1 + i;
   return r >= nRanks ? r - nRanks : r;
@@ -124,11 +123,11 @@ struct DdaLL128Ctx {
     return slot(peerScratch, self, peer, base);
   }
 
-  // Rank of my peer index i: i = 0 is the rank after me. 0 <= i < nRanks - 1.
+  // Rank of my peer index i, 0 <= i < nRanks - 1.
   __device__ __forceinline__ int peer(int i) const {
     return ddaLL128PeerRank(self, i, nRanks);
   }
-  // Item i of the (slice, peer) walk: slice i / (nRanks - 1), peer index i % (nRanks - 1).
+  // Item i of the (slice, peer) walk.
   __device__ __forceinline__ DdaLL128PeerItem peerItem(size_t i) const {
     const size_t s = i / (size_t)(nRanks - 1);
     return {s, peer((int)(i - s * (size_t)(nRanks - 1)))};

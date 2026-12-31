@@ -193,9 +193,7 @@ __launch_bounds__(kDdaLL128RsPeerMaxThreads) __global__
   const size_t items = slicesTotal * (size_t)(nRanks - 1);
   const size_t nwarps = blockDim.x / kDdaLL128Warp;
   for (size_t i = (size_t)blockIdx.x * nwarps + (size_t)p.warp; i < items; i += (size_t)gridDim.x * nwarps) {
-    const DdaLL128PeerItem item = wire.peerItem(i);
-    const size_t s = item.slice;
-    const int peer = item.peer;
+    const auto [s, peer] = wire.peerItem(i);
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
     const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     uint64_t regs[kDdaLL128WordsPerThread] = {};

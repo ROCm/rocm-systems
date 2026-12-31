@@ -343,9 +343,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   // Phase 1: send each item's peer the slice of the shard that peer owns.
   for (size_t i = gwarp; i < items; i += wstride) {
-    const DdaLL128PeerItem item = wire.peerItem(i);
-    const size_t s = item.slice;
-    const int peer = item.peer;
+    const auto [s, peer] = wire.peerItem(i);
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
     const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     uint64_t regs[kDdaLL128WordsPerThread] = {};
@@ -397,9 +395,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   // Phase 3: collect each item's peer's reduced shard slice into the rest of recvbuff.
   for (size_t i = gwarp; i < items; i += wstride) {
-    const DdaLL128PeerItem item = wire.peerItem(i);
-    const size_t s = item.slice;
-    const int peer = item.peer;
+    const auto [s, peer] = wire.peerItem(i);
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
     const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     const uint64_t* gatherSlot = wire.recvSlot(peerScratch, peer, bankWordsNext);
