@@ -176,6 +176,7 @@ else()
                      "src/dxg/wddm/gpu_memory.cpp"
                      "src/dxg/wddm/va_mgr.cpp"
                      "src/dxg/wddm/queue.cpp"
+                     "src/dxg/wddm/sdma_blit.cpp"
                      "src/dxg/wddm/cmd_util.cpp"
                      "src/dxg/extsem.cpp" )
   else()

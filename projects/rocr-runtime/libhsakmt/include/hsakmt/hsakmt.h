@@ -1493,6 +1493,58 @@ hsaKmtMemoryCpuMap(
     void** out_cpu_ptr
 );
 
+/**
+  Place a CPU mapping of Handle on TargetVa, a range the caller has reserved.
+  Drivers that cannot map at a caller-chosen address (WDDM/DXG, where Lock2 maps
+  where the kernel picks) relocate internally and keep owning the vacated address.
+
+  Permissions is a mask of HsaCpuViewPermission. The view is left protected to
+  match, so the caller need not protect TargetVa itself. Re-issuing the call for a
+  view already placed on TargetVa just re-applies the permissions, and a request of
+  HSA_CPU_VIEW_PERMISSION_NONE tears the view down rather than placing an
+  unreachable one -- a handle supports only one view, so spending it on a range
+  nothing can touch would block a later grant.
+
+  The two refusals are distinct. NOT_IMPLEMENTED: no relocation needed, map the
+  device file yourself. NOT_SUPPORTED: this handle has no CPU view, or already
+  has one elsewhere -- only one view per handle is supported.
+*/
+HSAKMT_STATUS
+HSAKMTAPI
+hsaKmtMemoryCpuMapToVa(
+    HsaMemoryObjectHandle Handle,
+    void* TargetVa,
+    HSAuint64 Offset,
+    HSAuint64 Size,
+    HSAuint32 Permissions
+);
+
+/**
+  Copy Size bytes between two memory objects using the device's own copy engine.
+  Neither has to be mapped or CPU reachable, so this serves a caller that holds nothing
+  but the two handles. Returns once the copy has retired.
+*/
+HSAKMT_STATUS
+HSAKMTAPI
+hsaKmtMemoryCopyLinear(
+    HsaMemoryObjectHandle Dst,
+    HsaMemoryObjectHandle Src,
+    HSAuint64 Size
+);
+
+/**
+  Undo hsaKmtMemoryCpuMapToVa(): release the driver pin and leave TargetVa as the
+  caller's reserved, inaccessible range.
+*/
+HSAKMT_STATUS
+HSAKMTAPI
+hsaKmtMemoryCpuUnmapFromVa(
+    HsaMemoryObjectHandle Handle,
+    void* TargetVa,
+    HSAuint64 Offset,
+    HSAuint64 Size
+);
+
 HSAKMT_STATUS
 HSAKMTAPI
 hsaKmtMemHandleFree(
