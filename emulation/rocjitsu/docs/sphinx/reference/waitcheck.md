@@ -134,6 +134,8 @@ waitcheck prints analysis summaries and diagnostics to standard output. Analysis
 
 With `--diagnostics-jsonl`, each diagnostic is written as one JSON object per line. Each record carries the exact input path, code-object index, producer and consumer instructions, and a replay command. Kernel name and entry point are present when the code object supplies a kernel descriptor.
 
+Some diagnostics come from an inconclusive path search: the analysis could neither confirm nor rule out a path that reaches the consumer with the operation pending, for example because the search reached its state limit. These diagnostics are still reported. Text output appends `(path search incomplete)`, JSONL records carry `"path_search": "incomplete"` rather than `"complete"`, and summaries add `path-search-incomplete=N` when N is nonzero.
+
 When `--summary-only` is used, only final batch totals are printed. For `--exhaustive` sweeps, the summary reports completed versus discovered code objects and merged entry/wave groups as `code-objects=C/D kernels=C/D`. Rejected kernel descriptors count as unchecked. A complete sweep has matching counts and `analysis-errors=0`. Instruction and memory-event totals include each completed group once, even if the image is incomplete.
 
 ## Exit codes

@@ -95,6 +95,7 @@ struct ScanTotals {
   size_t instructions_analyzed = 0;
   size_t memory_events_tracked = 0;
   size_t diagnostics = 0;
+  size_t diagnostics_path_search_incomplete = 0;
   size_t counter_parity_fields = 0;
   size_t counter_parity_exact = 0;
   size_t counter_underaccounting = 0;
@@ -107,6 +108,7 @@ struct ScanTotals {
     instructions_analyzed += report.instructions_analyzed;
     memory_events_tracked += report.memory_events_tracked;
     diagnostics += report.diagnostics_observed;
+    diagnostics_path_search_incomplete += report.diagnostics_path_search_incomplete;
   }
 };
 
@@ -358,6 +360,8 @@ private:
     write_json_string(output_, diagnostic.instruction);
     output_ << ",\"producer_instruction\":";
     write_json_string(output_, diagnostic.producer_instruction);
+    output_ << ",\"path_search\":";
+    write_json_string(output_, diagnostic.path_search_incomplete ? "incomplete" : "complete");
   }
 
   void write_details(const WaitcheckCounterUnderaccountingDiagnostic &diagnostic) {
@@ -757,7 +761,8 @@ void print_diagnostics(const std::string &input_path, rj_code_target_id_t target
                 << hex_value(diag.kernel_entry_offset);
     }
     std::cout << ":" << diag.section_name << "+" << hex_value(diag.section_offset) << ": "
-              << (provisional ? "provisional: " : "") << diag.message << "\n";
+              << (provisional ? "provisional: " : "") << diag.message
+              << (diag.path_search_incomplete ? " (path search incomplete)" : "") << "\n";
     std::cout << "  producer " << diag.section_name << "+"
               << hex_value(diag.producer_section_offset) << ": " << diag.producer_instruction
               << "\n";
@@ -818,6 +823,9 @@ void print_summary(const std::string &input_path, rj_code_target_id_t target,
   std::cout << ": instructions=" << report.instructions_analyzed
             << " memory-events=" << report.memory_events_tracked
             << " diagnostics=" << report.diagnostics_observed;
+  if (report.diagnostics_path_search_incomplete != 0) {
+    std::cout << " path-search-incomplete=" << report.diagnostics_path_search_incomplete;
+  }
   if (options.check_counter_parity) {
     std::cout << " parity-fields=" << report.counter_parity_fields_checked
               << " parity-exact=" << report.counter_parity_exact << " counter-underaccounting="
@@ -982,6 +990,7 @@ void merge_kernel_analysis(CodeObjectAnalysis &code_object_result,
   combined.kernels_discovered += kernel.kernels_discovered;
   combined.kernels_analyzed += kernel.kernels_analyzed;
   combined.diagnostics_observed += kernel.diagnostics_observed;
+  combined.diagnostics_path_search_incomplete += kernel.diagnostics_path_search_incomplete;
   combined.diagnostics_truncated = combined.diagnostics_truncated || kernel.diagnostics_truncated;
   combined.counter_parity_wait_groups += kernel.counter_parity_wait_groups;
   combined.counter_parity_fields_checked += kernel.counter_parity_fields_checked;
@@ -1400,6 +1409,10 @@ int run_waitcheck(int argc, char **argv) {
               << " instructions=" << totals.instructions_analyzed
               << " memory-events=" << totals.memory_events_tracked
               << " diagnostics=" << (incomplete ? ">=" : "") << totals.diagnostics;
+    if (totals.diagnostics_path_search_incomplete != 0) {
+      std::cout << " path-search-incomplete=" << (incomplete ? ">=" : "")
+                << totals.diagnostics_path_search_incomplete;
+    }
     if (options.check_counter_parity) {
       std::cout << " parity-fields=" << totals.counter_parity_fields
                 << " parity-exact=" << totals.counter_parity_exact << " counter-underaccounting="

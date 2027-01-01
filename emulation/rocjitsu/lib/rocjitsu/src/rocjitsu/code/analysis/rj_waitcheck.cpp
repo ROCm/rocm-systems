@@ -198,6 +198,8 @@ public_diagnostic(const WaitcheckDiagnostic &diagnostic) {
       .required_count = diagnostic.required_count,
       .message = diagnostic.message.c_str(),
       .code = public_diagnostic_code(diagnostic.kind),
+      .reserved0 = 0,
+      .path_search_incomplete = diagnostic.path_search_incomplete ? 1U : 0U,
   };
 }
 

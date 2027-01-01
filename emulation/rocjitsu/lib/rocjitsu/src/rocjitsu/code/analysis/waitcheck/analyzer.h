@@ -659,7 +659,8 @@ private:
                                  CounterParityRequirement &candidate);
   void emit_diagnostic(const Instruction &inst, const PendingEvent &event, RegisterRef reg,
                        WaitcheckAccessKind access, uint32_t required_count, uint64_t section_offset,
-                       uint64_t file_offset, rocjitsu::IsaFamily arch);
+                       uint64_t file_offset, rocjitsu::IsaFamily arch,
+                       bool path_search_incomplete = false);
   void emit_sgpr_hazard_diagnostic(const Instruction &inst, const SgprHazardProducer *producer,
                                    RegisterRef reg, std::string_view depctr_field,
                                    uint64_t section_offset, uint64_t file_offset,
@@ -679,7 +680,8 @@ private:
   [[nodiscard]] std::optional<CounterParityRequirement>
   trans_result_requirement(const PendingState &state, const Instruction &consumer,
                            const WaitDefUse &du, rocjitsu::IsaFamily arch, uint64_t section_offset,
-                           uint64_t file_offset, const PendingWaitGroup *omitted = nullptr);
+                           uint64_t file_offset, const PendingWaitGroup *omitted = nullptr,
+                           bool *path_search_incomplete = nullptr);
   static bool export_issues_without_active_lanes(const Instruction &inst);
   void advance_trans_result_hazards(PendingState &state, const Instruction &inst,
                                     const WaitDefUse &du, rocjitsu::IsaFamily arch) const;
@@ -954,10 +956,12 @@ private:
                                                   const Instruction &consumer, RegisterRef reg,
                                                   WaitcheckAccessKind access,
                                                   rocjitsu::IsaFamily arch) const;
-  [[nodiscard]] bool should_emit_cfg_diagnostic(const PendingEvent &event,
-                                                const Instruction &consumer, RegisterRef reg,
-                                                WaitcheckAccessKind access,
-                                                uint64_t consumer_offset, rocjitsu::IsaFamily arch);
+  /// @brief Whether a CFG candidate is reported, and whether its path search was conclusive.
+  enum class CfgDiagnosticDecision : uint8_t { Suppress, Report, ReportIncompleteSearch };
+  [[nodiscard]] CfgDiagnosticDecision
+  cfg_diagnostic_decision(const PendingEvent &event, const Instruction &consumer, RegisterRef reg,
+                          WaitcheckAccessKind access, uint64_t consumer_offset,
+                          rocjitsu::IsaFamily arch);
   [[nodiscard]] bool event_can_reach_wait(const PendingEvent &event, uint64_t wait_offset,
                                           rocjitsu::IsaFamily arch);
 
@@ -1007,7 +1011,9 @@ private:
   };
   std::optional<Gfx11PendingResults> gfx11_pending_results(const PendingEvent &event,
                                                            rocjitsu::IsaFamily arch);
-  bool gfx11_result_retired(const PendingEvent &event, uint64_t offset, rocjitsu::IsaFamily arch);
+  // An applicable retirement search returns nullopt if it cannot finish.
+  std::optional<bool> gfx11_result_retired(const PendingEvent &event, uint64_t offset,
+                                           rocjitsu::IsaFamily arch);
   bool scratch_access_excludes_flat_result(const PendingEvent &event, const Instruction &consumer,
                                            rocjitsu::IsaFamily arch);
   template <typename Visitor>
