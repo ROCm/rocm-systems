@@ -908,6 +908,7 @@ private:
                             std::span<const size_t> consumers);
   bool prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer) const;
   std::unordered_map<uint64_t, bool> tensor_drain_cache_;
+  static void update_path_scalar_results(PathMasks &masks, const CfgInstructionView &view);
   void update_path_masks(PathMasks &masks, const CfgInstructionView &view,
                          const ScalarConstraints &facts, bool track_exec_source,
                          bool writes_only_sgpr, bool track_saved_exec, bool track_rdna1_ds_result,
@@ -941,7 +942,7 @@ private:
       bool scalar_full_drains_only = false, bool track_younger_predicates = false,
       std::optional<MaskedSccPredicate> masked_guard = {}, std::optional<LoopParity> parity = {},
       std::optional<WaitcheckAccessKind> query_access = {},
-      std::optional<unsigned> source_lookback = {});
+      std::optional<unsigned> source_lookback = {}, bool include_post_issue_repeats = true);
   [[nodiscard]] static bool is_exec_masked_lane_access(const Instruction &consumer,
                                                        RegisterRef reg);
   [[nodiscard]] bool access_requires_active_lane(const Instruction &consumer,
@@ -1451,7 +1452,7 @@ private:
   std::optional<uint64_t> current_function_entry_;
   std::optional<uint16_t> current_call_return_sreg_;
   std::map<std::tuple<uint64_t, uint64_t, WaitCounterKind, bool, bool, uint32_t,
-                      std::optional<WaitRange>, std::optional<LaneOperand>, bool, bool,
+                      std::optional<WaitRange>, std::optional<LaneOperand>, bool, bool, bool,
                       std::optional<MaskedSccPredicate>, std::optional<LoopParity>, WaitEventKind,
                       bool, uint8_t, bool, uint16_t, bool, std::optional<unsigned>>,
            std::optional<bool>>
