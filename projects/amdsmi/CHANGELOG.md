@@ -28,6 +28,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed the xGMI traffic counters showing `N/A` on MI450 GPUs with amdgpu 7.2.4 and later drivers**.  
   - `amdsmi_get_gpu_metrics_info()` now reports MI450's xGMI traffic to and from the CPU in KB with these drivers, and `amd-smi xgmi -m` shows it for the CPU link. With drivers before 7.2.4, MI450 still reports the driver's raw counts in these fields, not KB.
 
+- **A clock limit that the GPU rejects no longer makes every later clock limit on that GPU fail**.  
+  - After `amdsmi_set_gpu_clk_limit()` or `amdsmi_set_gpu_od_clk_info()` is rejected, for example for a maximum below the minimum, the GPU keeps its earlier limits, and the next valid limit for any clock applies.
+
 - **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
   - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
 

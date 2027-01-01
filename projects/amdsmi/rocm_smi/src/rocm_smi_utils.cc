@@ -1414,4 +1414,65 @@ void sleep_interruptible(const struct timespec& duration) {
 void sleep_interruptible(uint32_t seconds) {
   sleep_interruptible({static_cast<time_t>(seconds), 0});
 }
+
+bool od_clock_level_mhz(const std::vector<std::string>& lines, rsmi_clk_type_t type, uint32_t level,
+                        uint64_t* mhz) {
+  const char* od_header = nullptr;
+  const char* alias_header = nullptr;
+  switch (type) {
+    case RSMI_CLK_TYPE_SYS:
+      od_header = "OD_SCLK:";
+      alias_header = "GFXCLK:";
+      break;
+    case RSMI_CLK_TYPE_MEM:
+      od_header = "OD_MCLK:";
+      alias_header = "MCLK:";
+      break;
+    case RSMI_CLK_TYPE_DF:
+      od_header = "OD_FCLK:";
+      alias_header = "FCLK:";
+      break;
+    default:
+      return false;
+  }
+  if (mhz == nullptr) {
+    return false;
+  }
+  bool in_section = false;
+  for (const std::string& line : lines) {
+    // Section headers end with ':'; any other header ends the clock's section.
+    if (!line.empty() && line.back() == ':') {
+      in_section = line == od_header || line == alias_header;
+      continue;
+    }
+    unsigned int index = 0;
+    unsigned int value = 0;
+    char unit[10] = {};
+    if (in_section && sscanf(line.c_str(), "%u: %u%9s", &index, &value, unit) == 3 &&
+        index == level) {
+      *mhz = value;
+      return true;
+    }
+  }
+  return false;
+}
+
+rsmi_status_t od_stage_and_commit(const std::function<rsmi_status_t(const std::string&)>& write,
+                                  const std::string& stage, const std::vector<std::string>& undo) {
+  rsmi_status_t ret = write(stage);
+  if (ret == RSMI_STATUS_SUCCESS) {
+    ret = write("c");
+  }
+  if (ret != RSMI_STATUS_SUCCESS) {
+    for (const std::string& line : undo) {
+      if (write(line) != RSMI_STATUS_SUCCESS) {
+        std::ostringstream ss;
+        ss << __PRETTY_FUNCTION__
+           << " | could not stage again: " << line.substr(0, line.find('\n'));
+        LOG_ERROR(ss);
+      }
+    }
+  }
+  return ret;
+}
 }  // namespace amd::smi
