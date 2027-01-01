@@ -263,4 +263,39 @@ HIP_TEST_CASE(Unit_hipLinkAddFile_Negative) {
     }
     HIP_CHECK(hipLinkDestroy(linkstate));
 }
+/**
+ * Test Description
+ * ------------------------
+ *  - An invalid link state (nullptr, or a state that was already destroyed) must be reported with
+ * the same error code, hipErrorInvalidHandle, by hipLinkAddData, hipLinkAddFile, hipLinkComplete
+ * and hipLinkDestroy.
+ *
+ * Test source
+ * ------------------------
+ *  - unit/module/hipLinkCreate.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.4
+ */
+HIP_TEST_CASE(Unit_hipLink_Negative_InvalidHandle) {
+  hipLinkState_t linkstate = nullptr;
+
+  SECTION("nullptr link state") {}
+  SECTION("destroyed link state") {
+    HIP_CHECK(hipLinkCreate(0, nullptr, nullptr, &linkstate));
+    HIP_CHECK(hipLinkDestroy(linkstate));
+  }
+
+  uint32_t dummy_input = 0x12345678;
+  void* link_out = nullptr;
+  size_t link_size = 0;
+
+  HIP_CHECK_ERROR(hipLinkAddData(linkstate, hipJitInputSpirv, &dummy_input, sizeof(dummy_input),
+                                 "dummy", 0, nullptr, nullptr),
+                  hipErrorInvalidHandle);
+  HIP_CHECK_ERROR(hipLinkAddFile(linkstate, hipJitInputSpirv, SPIRV_FILE, 0, nullptr, nullptr),
+                  hipErrorInvalidHandle);
+  HIP_CHECK_ERROR(hipLinkComplete(linkstate, &link_out, &link_size), hipErrorInvalidHandle);
+  HIP_CHECK_ERROR(hipLinkDestroy(linkstate), hipErrorInvalidHandle);
+}
 #endif
