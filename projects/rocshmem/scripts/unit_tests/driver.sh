@@ -70,7 +70,12 @@ function run_mpirun {
     local np=$1
     local gtest_filter=$2
     local debug_level=${3:-WARN}
-    cmd_str="ROCSHMEM_DEBUG_LEVEL=$debug_level mpirun -np $np --timeout $mpi_timeout $binary_name --gtest_filter=$gtest_filter >> $log_file 2>&1"
+    local extra_env=${4:-}
+    local env_prefix="ROCSHMEM_DEBUG_LEVEL=$debug_level"
+    if [ -n "$extra_env" ]; then
+        env_prefix="$env_prefix $extra_env"
+    fi
+    cmd_str="$env_prefix mpirun -np $np --timeout $mpi_timeout $binary_name --gtest_filter=$gtest_filter >> $log_file 2>&1"
     echo $cmd_str
     eval $cmd_str
 
@@ -106,6 +111,10 @@ case $mode in
         # Library lifecycle tests init/finalize rocSHMEM and need their own process
         init_status_tests="InitStatus.*"
         test_with_two_pes+=":$init_status_tests"
+        # TeamSplit2dTest needs 2 ranks and ROCSHMEM_MAX_NUM_TEAMS=1 to exercise
+        # the cleanup path; the split succeeds at the default limit and skips.
+        team_split_2d_tests="TeamSplit2dTest.*"
+        test_with_two_pes+=":$team_split_2d_tests"
         if [ $NUM_GPUS -ge 4 ]
         then
           run_mpirun 4 "-$test_with_two_pes"
@@ -116,6 +125,7 @@ case $mode in
           run_mpirun 2 "$tdm_tests"
           run_mpirun 2 "$constmem_tests" TRACE
           run_mpirun 2 "$init_status_tests"
+          run_mpirun 2 "$team_split_2d_tests" WARN "ROCSHMEM_MAX_NUM_TEAMS=1"
         fi
         ;;
     custom)
