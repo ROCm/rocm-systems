@@ -63,6 +63,7 @@ int vamdgpu_query_gpu_info(amdgpu_device_handle handle, void* out) {
   vhsakmt_device_handle dev = vhsakmt_dev();
   uint64_t device_id = vhsakmt_drm_device_id(dev, handle);
   if (!device_id || !out) return -EINVAL;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req)),
@@ -73,7 +74,7 @@ int vamdgpu_query_gpu_info(amdgpu_device_handle handle, void* out) {
       },
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
   if (!rsp) return -ENOMEM;
 
   rsp->ret = -EOPNOTSUPP;
@@ -132,6 +133,7 @@ int vdrmCommandWriteRead(int fd, unsigned long drmCommandIndex, void* data, unsi
   pthread_mutex_unlock(&dev->vhsakmt_mutex);
   if (!device_id) return -EBADF;
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(req)),
@@ -146,7 +148,7 @@ int vdrmCommandWriteRead(int fd, unsigned long drmCommandIndex, void* data, unsi
   req.info.return_pointer = 0;
 
   uint32_t response_size = sizeof(*rsp) + info->return_size;
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, response_size);
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, response_size);
   if (!rsp) return -ENOMEM;
   rsp->ret = -EOPNOTSUPP;
 
@@ -176,6 +178,7 @@ HSAKMT_STATUS vhsaKmtGetAMDGPUDeviceHandle(HSAuint32 NodeId, HsaAMDGPUDeviceHand
     return HSAKMT_STATUS_SUCCESS;
   }
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req)),
@@ -186,7 +189,7 @@ HSAKMT_STATUS vhsaKmtGetAMDGPUDeviceHandle(HSAuint32 NodeId, HsaAMDGPUDeviceHand
       },
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
   if (!rsp) {
     pthread_mutex_unlock(&dev->vhsakmt_mutex);
     return -ENOMEM;
@@ -196,13 +199,14 @@ HSAKMT_STATUS vhsaKmtGetAMDGPUDeviceHandle(HSAuint32 NodeId, HsaAMDGPUDeviceHand
   memset(&rsp->drm_device_rsp, 0, sizeof(rsp->drm_device_rsp));
   int ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
   if (!ret) ret = rsp->ret;
+  query_drm_device_rsp drm_device_rsp = rsp->drm_device_rsp;
   if (!ret && (rsp->hdr.len < sizeof(*rsp) ||
-               rsp->drm_device_rsp.version != VHSAKMT_DRM_PROTOCOL_VERSION ||
-               !(rsp->drm_device_rsp.commands & VHSAKMT_DRM_COMMAND_INFO) ||
-               !rsp->drm_device_rsp.device_id))
+               drm_device_rsp.version != VHSAKMT_DRM_PROTOCOL_VERSION ||
+               !(drm_device_rsp.commands & VHSAKMT_DRM_COMMAND_INFO) ||
+               !drm_device_rsp.device_id))
     ret = -EOPNOTSUPP;
   if (!ret) {
-    node->drm_device_id = rsp->drm_device_rsp.device_id;
+    node->drm_device_id = drm_device_rsp.device_id;
     node->amdgpu_device_handle = (HsaAMDGPUDeviceHandle)node;
     node->amdgpu_fd = INT_MAX - (int)NodeId;
     *DeviceHandle = node->amdgpu_device_handle;
@@ -222,6 +226,7 @@ int vamdgpu_bo_free(amdgpu_bo_handle buf_handle) {
   vhsakmt_device_handle vdev = vhsakmt_dev();
   vhsakmt_bo_handle vbo = (vhsakmt_bo_handle)buf_handle;
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -230,10 +235,11 @@ int vamdgpu_bo_free(amdgpu_bo_handle buf_handle) {
       .res_id = vbo->real.res_id,
   };
 
-  rsp = vhsakmt_alloc_rsp(vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(vdev, &req.hdr, __FUNCTION__);
+  int ret = vhsakmt_execbuf_rsp(vdev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
+  if (ret) return ret;
 
   pthread_mutex_lock(&vbo->amdgpu_bo.lock);
   if (vbo->amdgpu_bo.imported) {
@@ -247,7 +253,7 @@ int vamdgpu_bo_free(amdgpu_bo_handle buf_handle) {
   }
   pthread_mutex_unlock(&vbo->amdgpu_bo.lock);
 
-  return rsp->ret;
+  return 0;
 }
 
 int vamdgpu_bo_export(amdgpu_bo_handle buf_handle, enum amdgpu_bo_handle_type type,
@@ -262,6 +268,7 @@ int vamdgpu_bo_export(amdgpu_bo_handle buf_handle, enum amdgpu_bo_handle_type ty
     return -EINVAL;
   }
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -274,15 +281,15 @@ int vamdgpu_bo_export(amdgpu_bo_handle buf_handle, enum amdgpu_bo_handle_type ty
           },
   };
 
-  rsp = vhsakmt_alloc_rsp(vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(vdev, &req.hdr, __FUNCTION__);
-  if (rsp->ret) return rsp->ret;
+  int ret = vhsakmt_execbuf_rsp(vdev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
+  if (ret) return ret;
 
   *shared_handle = rsp->shared_handle;
 
-  return rsp->ret;
+  return 0;
 }
 
 static vhsakmt_bo_handle vhsakmt_bo_from_resid(vhsakmt_device_handle dev, uint32_t res_id) {
@@ -292,12 +299,13 @@ static vhsakmt_bo_handle vhsakmt_bo_from_resid(vhsakmt_device_handle dev, uint32
       .type = VHSAKMT_CCMD_MEMORY_MAP_USERPTR,
       .res_id = res_id,
   };
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp =
-      vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+      vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return NULL;
 
-  rsp->map_userptr_rsp.userptr_handle = 0;
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  if (vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__))
+    return NULL;
 
   bo = vhsakmt_find_bo_by_addr(dev, (void*)rsp->map_userptr_rsp.userptr_handle);
 
@@ -327,6 +335,7 @@ int vamdgpu_bo_import(amdgpu_device_handle dev, enum amdgpu_bo_handle_type type,
   obj = vhsakmt_bo_from_resid(vdev, res_id);
   if (!obj) return HSAKMT_STATUS_INVALID_HANDLE;
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -340,7 +349,7 @@ int vamdgpu_bo_import(amdgpu_device_handle dev, enum amdgpu_bo_handle_type type,
           },
   };
 
-  rsp = vhsakmt_alloc_rsp(vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   rsp->ret = -EOPNOTSUPP;
@@ -379,6 +388,7 @@ int vamdgpu_bo_va_op(amdgpu_bo_handle bo, uint64_t offset, uint64_t size, uint64
   vhsakmt_device_handle vdev = vhsakmt_dev();
   vhsakmt_bo_handle vbo = (vhsakmt_bo_handle)bo;
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -395,7 +405,7 @@ int vamdgpu_bo_va_op(amdgpu_bo_handle bo, uint64_t offset, uint64_t size, uint64
           },
   };
 
-  rsp = vhsakmt_alloc_rsp(vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(vdev, &req.hdr, __FUNCTION__);
@@ -410,6 +420,7 @@ int vamdgpu_bo_query_info(amdgpu_bo_handle bo, struct amdgpu_bo_info* info) {
 
   if (!(vbo->bo_type & VHSA_BO_AMDGPU)) return -EINVAL;
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -417,7 +428,7 @@ int vamdgpu_bo_query_info(amdgpu_bo_handle bo, struct amdgpu_bo_info* info) {
       .res_id = vbo->real.res_id,
   };
 
-  rsp = vhsakmt_alloc_rsp(vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(vdev, &req.hdr, __FUNCTION__);
@@ -436,6 +447,7 @@ int vamdgpu_bo_set_metadata(amdgpu_bo_handle bo, struct amdgpu_bo_metadata* info
 
   if (!(vbo->bo_type & VHSA_BO_AMDGPU)) return -EINVAL;
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(
@@ -444,7 +456,7 @@ int vamdgpu_bo_set_metadata(amdgpu_bo_handle bo, struct amdgpu_bo_metadata* info
       .res_id = vbo->real.res_id,
       .amdgpu_bo_metadata = *info,
   };
-  rsp = vhsakmt_alloc_rsp(vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(vdev, &req.hdr, __FUNCTION__);
