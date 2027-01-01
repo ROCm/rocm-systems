@@ -53,7 +53,7 @@
 #include <unistd.h>
 #include <vector>
 
-#include "../common/ScopedEnv.hpp"
+#include "../common/ScopedEnvVar.hpp"
 #include "fakes/hip_fakes.h"
 #include "linux-test-common.h"
 
@@ -194,7 +194,7 @@ TEST_F(LinuxProcessMicrotest, AlignedAllocHonoursTheAlignment) {
 }
 
 TEST_F(LinuxProcessMicrotest, SetEnvNeverOverwrites) {
-  RcclUnitTesting::ScopedEnv env("NCCL_LINUX_TEST_VAR", nullptr);
+  RcclUnitTesting::ScopedEnvVar env("NCCL_LINUX_TEST_VAR", nullptr);
   ncclOsSetEnv("NCCL_LINUX_TEST_VAR", "first");
   EXPECT_STREQ(getenv("NCCL_LINUX_TEST_VAR"), "first");
   ncclOsSetEnv("NCCL_LINUX_TEST_VAR", "second");

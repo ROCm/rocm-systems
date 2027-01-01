@@ -20,7 +20,7 @@
 
 #include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
-#include "common/ScopedEnv.hpp"
+#include "common/ScopedEnvVar.hpp"
 #include "nccl_common.h"
 #include "nccl_profiler.h"
 
@@ -89,7 +89,7 @@ void CheckPlugins(int collectiveSlot) {
     setMask(slot == collectiveSlot ? ncclProfileCollApi : ncclProfileGroupApi);
     list += (slot ? "," : "") + plugins[slot].path;
   }
-  ScopedEnv profilerPlugins("NCCL_PROFILER_PLUGIN", list.c_str());
+  ScopedEnvVar profilerPlugins("NCCL_PROFILER_PLUGIN", list.c_str());
 
   {
     CollectiveResources resources;

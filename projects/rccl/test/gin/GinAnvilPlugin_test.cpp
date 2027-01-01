@@ -10,7 +10,7 @@
 
 #include "gin_anvil_plugin_test_stubs.h"
 
-#include "../common/ScopedEnv.hpp"
+#include "../common/ScopedEnvVar.hpp"
 
 #include "gin/gin_anvil_reach.h"
 #include "gin/gin_host_anvil_sdma.h"
@@ -142,7 +142,7 @@ class GinAnvilPluginTest : public ::testing::Test {
 
 // G1: wrong NCCL_GIN_TYPE.
 TEST_F(GinAnvilPluginTest, Init_WrongGinType) {
-  ScopedEnv ty("NCCL_GIN_TYPE", "4");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", "4");
   void* ictx = nullptr;
   EXPECT_EQ(plugin_.init(&ictx, 0, nullptr), ncclInternalError);
   EXPECT_EQ(ictx, nullptr);
@@ -150,8 +150,8 @@ TEST_F(GinAnvilPluginTest, Init_WrongGinType) {
 
 // AICOMRCCL-3418: with NCCL_GIN_TYPE unset, RCCL_GIN_TYPE_LIST decides.
 TEST_F(GinAnvilPluginTest, Init_ListedInGinTypes) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,7");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,7");
   void* ictx = nullptr;
   ASSERT_EQ(plugin_.init(&ictx, 0, nullptr), ncclSuccess);
   ASSERT_NE(ictx, nullptr);
@@ -159,15 +159,15 @@ TEST_F(GinAnvilPluginTest, Init_ListedInGinTypes) {
 }
 
 TEST_F(GinAnvilPluginTest, Init_NotListedInGinTypes) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,2");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,2");
   void* ictx = nullptr;
   EXPECT_EQ(plugin_.init(&ictx, 0, nullptr), ncclInternalError);
   EXPECT_EQ(ictx, nullptr);
 }
 
 TEST_F(GinAnvilPluginTest, Init_GinTypeOverridesGinTypes) {
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,2");
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,2");
   void* ictx = nullptr;
   ASSERT_EQ(plugin_.init(&ictx, 0, nullptr), ncclSuccess);
   ASSERT_NE(ictx, nullptr);
@@ -175,8 +175,8 @@ TEST_F(GinAnvilPluginTest, Init_GinTypeOverridesGinTypes) {
 }
 
 TEST_F(GinAnvilPluginTest, Init_OnByDefault) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", nullptr);
   void* ictx = nullptr;
   ASSERT_EQ(plugin_.init(&ictx, 0, nullptr), ncclSuccess);
   ASSERT_NE(ictx, nullptr);
@@ -185,8 +185,8 @@ TEST_F(GinAnvilPluginTest, Init_OnByDefault) {
 
 // An empty NCCL_GIN_TYPE is unset, as ncclParamGinType() reads it, not a type that matches nothing.
 TEST_F(GinAnvilPluginTest, Init_EmptyGinTypeIsUnset) {
-  ScopedEnv ty("NCCL_GIN_TYPE", "");
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+  ScopedEnvVar ty("NCCL_GIN_TYPE", "");
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", nullptr);
   void* ictx = nullptr;
   ASSERT_EQ(plugin_.init(&ictx, 0, nullptr), ncclSuccess);
   ASSERT_NE(ictx, nullptr);
@@ -438,8 +438,8 @@ TEST_F(GinAnvilPluginTest, CreateContext_MissingInfra) {
 
 // G11: createContext success + env-driven fields.
 TEST_F(GinAnvilPluginTest, CreateContext_EnvAndCounters) {
-  ScopedEnv th("NCCL_GIN_ANVIL_SDMA_THRESHOLD", "256");
-  ScopedEnv fs("NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL", "1");
+  ScopedEnvVar th("NCCL_GIN_ANVIL_SDMA_THRESHOLD", "256");
+  ScopedEnvVar fs("NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL", "1");
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -486,7 +486,7 @@ TEST_F(GinAnvilPluginTest, CreateContext_SplitPlanAndMinBytes) {
                {"4M", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT}};
   for (const auto& c : cases) {
     SCOPED_TRACE(c.env);
-    ScopedEnv mb("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES", c.env);
+    ScopedEnvVar mb("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES", c.env);
     void* ictx = nullptr;
     initCtx(&ictx);
     void* coll = nullptr;
@@ -862,7 +862,7 @@ TEST_F(GinAnvilPluginTest, Misc_NoOpPaths) {
 // no longer honored. Even with the (now-ignored) env set to a former multi-channel
 // value, connect + createContext must bring the context up with numChannels == 1.
 TEST_F(GinAnvilPluginTest, Connect_NumChannelsForcedSingle) {
-  ScopedEnv ch("NCCL_GIN_ANVIL_SDMA_NUM_CHANNELS", "4");
+  ScopedEnvVar ch("NCCL_GIN_ANVIL_SDMA_NUM_CHANNELS", "4");
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -1361,7 +1361,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_InjectFailRankAbortsBind) {
   GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
   GinAnvilPluginStubs::SetConnCheckMissingCalls(-1);
 
-  ScopedEnv inj("NCCL_GIN_ANVIL_SDMA_CONN_INJECT_FAIL_RANK", "0");
+  ScopedEnvVar inj("NCCL_GIN_ANVIL_SDMA_CONN_INJECT_FAIL_RANK", "0");
   GinAnvilPluginStubs::SetBootstrapNranks(2);
   mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
   void* ictx = nullptr;
@@ -1386,7 +1386,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_InjectFailRankAbortsBind) {
 
 // G22: conn-check bypassed when NCCL_GIN_ANVIL_SDMA_CONN_CHECK=0.
 TEST_F(GinAnvilPluginTest, ConnCheck_EnvBypassSkipsGate) {
-  ScopedEnv bypass("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "0");
+  ScopedEnvVar bypass("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "0");
   GinAnvilPluginStubs::SetBootstrapNranks(2);
   GinAnvilPluginStubs::SetConnCheckMissingCalls(-1);
   mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
@@ -1411,7 +1411,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_EnvBypassSkipsGate) {
 }
 
 TEST_F(GinAnvilPluginTest, ConnCheck_InconsistentEnvBypassFailsCollectively) {
-  ScopedEnv bypass("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "0");
+  ScopedEnvVar bypass("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "0");
   GinAnvilPluginStubs::SetBootstrapNranks(2);
   mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
   void* ictx = nullptr;
@@ -1546,7 +1546,7 @@ TEST_F(GinAnvilPluginTest, BindSignals_SkippedConnCheckStillRunsOncePerSpan) {
 }
 
 TEST_F(GinAnvilPluginTest, ConnCheck_NonNumericEnvValueKeepsGateEnabled) {
-  ScopedEnv enabled("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "true");
+  ScopedEnvVar enabled("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "true");
   void* rawDevLsa = nullptr;
   ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * 2), hipSuccess);
   HipAllocation devLsa(rawDevLsa);
@@ -2140,7 +2140,7 @@ TEST_F(GinAnvilPluginTest, LiveInitCtx_FailedInitAndNullFinalizeLeaveCountUnchan
 
   void* ictx = nullptr;
   {
-    ScopedEnv ty("NCCL_GIN_TYPE", "4");
+    ScopedEnvVar ty("NCCL_GIN_TYPE", "4");
     EXPECT_EQ(plugin_.init(&ictx, 0, nullptr), ncclInternalError);
   }
   GinAnvilPluginStubs::SetProbeResult(0);

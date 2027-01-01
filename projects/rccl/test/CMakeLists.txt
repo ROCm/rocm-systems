@@ -350,6 +350,7 @@ if(BUILD_TESTS)
     ProfilerApiEventRankTests.cpp
     TunerPluginConstantsTests.cpp
     CpuAffinityTests.cpp
+    EnvIsolationTests.cpp
     TransportEncryptionTests.cpp
     ProxyProtocolTests.cpp
     TopoCpuArchTests.cpp

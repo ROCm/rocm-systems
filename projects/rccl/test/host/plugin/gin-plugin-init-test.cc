@@ -35,7 +35,7 @@
 #include "plugin.h"
 #include "gin/gin_anvil_reach.h"
 
-#include "../common/ScopedEnv.hpp"
+#include "../common/ScopedEnvVar.hpp"
 #include "fakes/bootstrap_stubs.h"
 #include "fakes/nccl_fakes.h"
 
@@ -117,7 +117,7 @@ const char* ncclGetPluginLibName(ncclPluginType) { return ""; }
 
 namespace {
 
-using RcclUnitTesting::ScopedEnv;
+using RcclUnitTesting::ScopedEnvVar;
 
 class GinPluginInitTest : public ::testing::Test {
  protected:
@@ -353,18 +353,18 @@ TEST_F(GinFinalizeTest, LiveBackend_SetDefaultBackendArmsSupported) {
 // AICOMRCCL-3418: with NCCL_GIN_TYPE unset, a backend whose type is not listed in
 // RCCL_GIN_TYPE_LIST is not registered on the comm.
 TEST_F(GinFinalizeTest, AssignToComm_HonorsGinTypesList) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
   fake_.netDeviceType = NCCL_NET_DEVICE_GIN_PROXY;
   struct ncclGinState* ginState = &comm_.ginState;
   bool isAssigned = true;
   {
-    ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,7");
+    ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,7");
     ASSERT_EQ(ncclGinPluginAssignToComm(&comm_, 0, nullptr, &isAssigned), ncclSuccess);
     EXPECT_FALSE(isAssigned);
     EXPECT_EQ(ginState->numActiveBackends, 0);
   }
   {
-    ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,2");
+    ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,2");
     ASSERT_EQ(ncclGinPluginAssignToComm(&comm_, 0, nullptr, &isAssigned), ncclSuccess);
     EXPECT_TRUE(isAssigned);
     ASSERT_EQ(ginState->numActiveBackends, 1);
@@ -374,8 +374,8 @@ TEST_F(GinFinalizeTest, AssignToComm_HonorsGinTypesList) {
 
 // The backend record keeps the barrier preference the plugin reports, which sizes NCCL's own GIN barriers.
 TEST_F(GinFinalizeTest, AssignToComm_RecordsThePluginsBarrierOptions) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", nullptr);
   fake_.netDeviceType = NCCL_NET_DEVICE_GIN_PROXY;
   const struct {
     ncclGinBarrierOptions_t reported;
@@ -397,8 +397,8 @@ TEST_F(GinFinalizeTest, AssignToComm_RecordsThePluginsBarrierOptions) {
 
 // An empty NCCL_GIN_TYPE is unset to ncclParamGinType(), so the list still filters.
 TEST_F(GinFinalizeTest, AssignToComm_EmptyGinType_StillHonorsGinTypesList) {
-  ScopedEnv ty("NCCL_GIN_TYPE", "");
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,7");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", "");
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,7");
   fake_.netDeviceType = NCCL_NET_DEVICE_GIN_PROXY;
   bool isAssigned = true;
   ASSERT_EQ(ncclGinPluginAssignToComm(&comm_, 0, nullptr, &isAssigned), ncclSuccess);
@@ -460,21 +460,21 @@ TEST(GinTypeListTest, RejectsTypesThatNameNoBackend) {
 }
 
 TEST(GinTypeListTest, GinTypeWinsOverGinTypes) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", nullptr);
   EXPECT_FALSE(ncclGinTypeEnabled(6, /*enabledByDefault=*/false));
   EXPECT_TRUE(ncclGinTypeEnabled(7, /*enabledByDefault=*/true));
   {
-    ScopedEnv gdaAndProxy("RCCL_GIN_TYPE_LIST", "6,2");
+    ScopedEnvVar gdaAndProxy("RCCL_GIN_TYPE_LIST", "6,2");
     EXPECT_TRUE(ncclGinTypeEnabled(6, false));
     EXPECT_FALSE(ncclGinTypeEnabled(7, true));
-    ScopedEnv sdmaOnly("NCCL_GIN_TYPE", "7");
+    ScopedEnvVar sdmaOnly("NCCL_GIN_TYPE", "7");
     EXPECT_FALSE(ncclGinTypeEnabled(6, false));
     EXPECT_TRUE(ncclGinTypeEnabled(7, true));
   }
   {
     // A list with no valid entry is ignored, so the defaults apply.
-    ScopedEnv noValidEntry("RCCL_GIN_TYPE_LIST", "x");
+    ScopedEnvVar noValidEntry("RCCL_GIN_TYPE_LIST", "x");
     EXPECT_FALSE(ncclGinTypeEnabled(6, false));
     EXPECT_TRUE(ncclGinTypeEnabled(7, true));
   }
@@ -483,15 +483,15 @@ TEST(GinTypeListTest, GinTypeWinsOverGinTypes) {
 // ncclParamGinType() reads an empty NCCL_GIN_TYPE as unset, so the list applies and,
 // without a list, each backend keeps its default.
 TEST(GinTypeListTest, EmptyGinTypeCountsAsUnset) {
-  ScopedEnv ty("NCCL_GIN_TYPE", "");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", "");
   {
-    ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+    ScopedEnvVar list("RCCL_GIN_TYPE_LIST", nullptr);
     EXPECT_EQ(ncclGinTypeEnv(), nullptr);
     EXPECT_FALSE(ncclGinTypeEnabled(6, /*enabledByDefault=*/false));
     EXPECT_TRUE(ncclGinTypeEnabled(7, /*enabledByDefault=*/true));
   }
   {
-    ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,7");
+    ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,7");
     uint64_t mask = 0;
     ASSERT_TRUE(ncclGinTypeListMask(&mask));
     EXPECT_EQ(mask, BIT(6) | BIT(7));
