@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -344,6 +345,102 @@ TEST(evaluate_ast, counter_constants)
         auto reconstructed_id = rocprofiler::counters::rec_to_counter_id(ret->at(0).id);
         auto base_metric = rocprofiler::counters::get_base_metric_from_counter_id(reconstructed_id);
         EXPECT_EQ(base_metric, metrics[name].id());
+    }
+}
+
+TEST(evaluate_ast, agent_property_num_xcc)
+{
+    auto agent    = rocprofiler_agent_t{};
+    agent.num_xcc = 8;
+
+    EXPECT_TRUE(rocprofiler::counters::has_agent_property("num_xcc"));
+    auto value = rocprofiler::counters::get_agent_property("num_xcc", agent);
+    ASSERT_TRUE(value);
+    EXPECT_EQ(*value, 8);
+
+    EXPECT_FALSE(rocprofiler::counters::has_agent_property("not_an_agent_property"));
+    EXPECT_FALSE(rocprofiler::counters::get_agent_property("not_an_agent_property", agent));
+}
+
+TEST(evaluate_ast, agent_property_topology_values)
+{
+    auto agent                    = rocprofiler_agent_t{};
+    agent.max_engine_clk_fcompute = 2100;
+    agent.local_mem_size          = uint64_t{64} << 30;
+    agent.fw_version.Value        = 194;
+    agent.sdma_fw_version.Value   = 27;
+    agent.capability.Value        = 2893521600;
+
+    const std::unordered_map<std::string_view, int64_t> expected = {
+        {"max_engine_clk_fcompute", 2100},
+        {"local_mem_size", int64_t{64} << 30},
+        {"fw_version", 194},
+        {"sdma_fw_version", 27},
+        {"capability", 2893521600},
+    };
+    for(const auto& [name, value] : expected)
+    {
+        auto result = rocprofiler::counters::get_agent_property(name, agent);
+        ASSERT_TRUE(result) << name;
+        EXPECT_EQ(*result, value) << name;
+    }
+
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    agent.sdma_fw_version.uCodeCompute = 0x1234;
+    EXPECT_EQ(rocprofiler::counters::get_agent_property("fw_version", agent).value_or(-1), 0x1234);
+    EXPECT_EQ(rocprofiler::counters::get_agent_property("sdma_fw_version", agent).value_or(-1), 27);
+#endif
+}
+
+TEST(evaluate_ast, unrepresentable_properties_have_no_mapping)
+{
+    // unique_id does not fit exactly in a double. The rest are read per cache, memory bank, or
+    // IO link, so an agent has many differing values and no single constant.
+    for(const auto* prop : {"unique_id", "size", "level", "weight", "min_latency", "heap_type"})
+    {
+        EXPECT_FALSE(rocprofiler::counters::has_agent_property(prop)) << prop;
+    }
+}
+
+TEST(evaluate_ast, read_special_counters_num_xcc)
+{
+    auto agent    = rocprofiler_agent_t{};
+    agent.num_xcc = 6;
+
+    const uint64_t   metric_id = 7;
+    std::set<Metric> required  = {
+        Metric("constant", "num_xcc", "", "", "num_xcc", "", "yes", metric_id)};
+    std::unordered_map<uint64_t, std::vector<rocprofiler_record_counter_t>> decode;
+    EvaluateAST::read_special_counters(agent, required, decode);
+
+    auto* records = rocprofiler::common::get_val(decode, metric_id);
+    ASSERT_TRUE(records);
+    ASSERT_EQ(records->size(), 1);
+    EXPECT_EQ(records->at(0).counter_value, 6);
+}
+
+TEST(evaluate_ast, constant_counters_have_values)
+{
+    rocprofiler::agent::get_agents();
+    const auto& agent_props    = rocprofiler::agent::get_agent_available_properties();
+    const bool  expect_num_xcc = agent_props.count("num_xcc") > 0;
+
+    auto loaded_metrics = rocprofiler::counters::loadMetrics();
+    for(const auto& [arch, metrics] : loaded_metrics->arch_to_metric)
+    {
+        bool found_num_xcc = false;
+        for(const auto& metric : metrics)
+        {
+            if(metric.constant().empty()) continue;
+            EXPECT_TRUE(rocprofiler::counters::has_agent_property(metric.name()))
+                << arch << " exposes constant counter '" << metric.name()
+                << "' that has no agent property mapping";
+            if(metric.name() == "num_xcc") found_num_xcc = true;
+        }
+        if(expect_num_xcc)
+        {
+            EXPECT_TRUE(found_num_xcc) << arch << " does not expose num_xcc";
+        }
     }
 }
 

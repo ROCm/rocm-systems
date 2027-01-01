@@ -21,6 +21,7 @@
 // THE SOFTWARE.
 
 #include "metrics.hpp"
+#include "evaluate_ast.hpp"
 #include "id_decode.hpp"
 
 #include "lib/common/environment.hpp"
@@ -131,6 +132,9 @@ make_yaml_counter_definition(const Metric& metric)
  * rocprofiler_agent_t will have a counter id associated with it and can be
  * used in derived counters (exact support properties that can be used can
  * be viewed in evaluate_ast.cpp:get_agent_property()).
+ *
+ * Properties read from the topology without a value mapping are not exposed,
+ * so requesting one fails at configuration instead of always reporting 0.
  */
 std::vector<Metric>
 get_constants(uint64_t starting_id)
@@ -140,6 +144,13 @@ get_constants(uint64_t starting_id)
     rocprofiler::agent::get_agents();
     for(const auto& prop : rocprofiler::agent::get_agent_available_properties())
     {
+        if(!has_agent_property(prop))
+        {
+            ROCP_INFO << fmt::format(
+                "agent property '{}' has no constant counter mapping; not exposed as a counter",
+                prop);
+            continue;
+        }
         constants.emplace_back("constant",
                                prop,
                                "",
