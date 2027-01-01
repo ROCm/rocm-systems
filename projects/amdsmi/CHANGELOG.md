@@ -31,6 +31,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
   - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
 
+- **Fixed the documented unit of the overdrive clock ranges in `amdsmi_od_volt_freq_data_t`** (documentation-only ABI change).  
+  - The header gave the current clock ranges and the clock limits in MHz; `amdsmi_get_gpu_od_volt_info()` returns them in Hz.
+
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
 
