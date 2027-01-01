@@ -6445,6 +6445,8 @@ Field | Description
 `mp_mode` | String of the current memory partition mode (e.g. `"NPS1"`)
 `num_numa_ranges` | Number of NUMA ranges (currently `"N/A"`)
 `numa_range` | NUMA range information (currently `"N/A"`)
+`pending_mp_mode` | String of the pending memory partition mode (e.g. `"NPS2"`); `"NONE"` if the driver reports that no change is pending; `"UNKNOWN"` if the installed amdgpu driver doesn't report pending state yet or it couldn't be read; `"N/A"` for a value this Python package doesn't recognize
+`pending_action` | String of the action required to apply `pending_mp_mode`: `"NONE"`, `"DRIVER_RELOAD"`, or `"SYSTEM_REBOOT"`. Always `"DRIVER_RELOAD"` if the driver doesn't report pending state yet (a reload is how such a driver applies a change), `"UNKNOWN"` if the pending state couldn't be read, and `"N/A"` for a value this Python package doesn't recognize
 
 Exceptions that can be thrown by `amdsmi_get_gpu_memory_partition_config` function:
 
@@ -6485,7 +6487,7 @@ Refer to [amd_smi_partition_example.py](https://github.com/ROCm/rocm-systems/blo
 
 ### amdsmi_set_gpu_memory_partition_mode
 
-Description: Set the memory partition mode for the given GPU using the newer partition mode API. All GPU processes must be idle before calling this function. The change takes effect at the next driver reload. Requesting the current mode cancels a pending change; older amdgpu drivers ignore that request because of a driver bug.
+Description: Set the memory partition mode for the given GPU using the newer partition mode API. All GPU processes must be idle before calling this function. The change takes effect at the next driver reload or, on some platforms, a full system reboot. `amdsmi_get_gpu_memory_partition_config()`'s `pending_action` reports which. On amdgpu drivers that don't report pending state it is always `"DRIVER_RELOAD"`. Requesting the current mode cancels a pending change on amdgpu drivers that support it; older drivers ignore that request because of a driver bug and keep the earlier request pending instead.
 
 Input parameters:
 

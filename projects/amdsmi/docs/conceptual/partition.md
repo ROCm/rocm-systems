@@ -345,22 +345,37 @@ Changing partition settings has strict requirements:
 - **Primary partition only** -- set calls on a secondary partition return
   `AMDSMI_STATUS_NOT_SUPPORTED`.
 - **Idle GPU** -- no workloads may run on any partition of the physical GPU.
-- **Driver reload for memory partition changes** -- after the set call succeeds, stop all GPU
-  processes and run:
+- **Applying memory partition changes** -- after the set call succeeds, stop all GPU processes,
+  then check the `PENDING_ACTION` that `amd-smi set --memory-partition` reported (see below) for
+  whether the platform needs a driver reload:
 
   ```shell
   sudo modprobe -r amdgpu && sudo modprobe amdgpu
   ```
 
-  The reload reconfigures **all GPUs in the hive** at once.
+  or a full system reboot. A driver reload reconfigures **all GPUs in the hive** at once. The C
+  and Python set calls return only a status: read `pending_action` from
+  `amdsmi_get_gpu_memory_partition_config()` instead. An amdgpu driver that doesn't yet report
+  pending state applies a change with a driver reload, so there it is always
+  `AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD` (`DRIVER_RELOAD` in Python and the
+  CLI), whether or not a change is pending.
 
 ```{warning}
-The memory partition set call alone does not apply the change. Until the driver reloads, the system
-keeps using the old configuration.
+The memory partition set call alone does not apply the change. Until the driver reloads or the
+system reboots (platform-dependent -- see `PENDING_ACTION`), the system keeps using the old
+configuration.
 
 Setting the current memory partition again cancels a pending change. Older amdgpu drivers ignore
 that request because of a driver bug, so the next reload still applies the change; update to an
-amdgpu driver that has the fix. amd-smi cannot show whether a change is pending.
+amdgpu driver that has the fix.
+
+`amdsmi_get_gpu_memory_partition_config()`'s `pending_mp_mode` and `pending_action` fields (and
+`amd-smi partition --memory`'s and `amd-smi static --partition`'s `PENDING_PARTITION`/
+`PENDING_ACTION` columns) report a pending change and whether it needs a driver reload or a
+system reboot, once the installed amdgpu driver reports one. Until then `PENDING_ACTION` is
+always `DRIVER_RELOAD`, which is how such a driver applies a change, and `PENDING_PARTITION`
+is `UNKNOWN`: whether a change is pending is not known. `amd-smi set --memory-partition` shows
+the mode it just requested as the pending one.
 
 Before [ROCm 7.0](https://github.com/ROCm/rocm-systems/blob/develop/projects/amdsmi/CHANGELOG.md#amd_smi_lib-for-rocm-700),
 the set API reloaded the driver itself. Since
@@ -512,6 +527,13 @@ struct with:
 - **`num_numa_ranges`** — number of NUMA memory ranges visible in this partition.
 - **`numa_range[]`** — per-range entries with `memory_type`, `start`, and `end` addresses,
   describing the physical HBM layout as seen from the current partition context.
+- **`pending_mp_mode`** — the NPS mode a pending (not yet applied) change will switch to, or
+  `AMDSMI_MEMORY_PARTITION_UNKNOWN` when none is pending or the pending mode is not known:
+  `pending_action` tells which.
+- **`pending_action`** — the action required to apply `pending_mp_mode`:
+  `AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE`, `..._DRIVER_RELOAD`, or `..._SYSTEM_REBOOT`.
+  Always `..._DRIVER_RELOAD` when the driver doesn't report pending state yet (see the warning
+  above), and `..._UNKNOWN` when the pending state couldn't be read.
 
 #### Setting partitions by profile index
 

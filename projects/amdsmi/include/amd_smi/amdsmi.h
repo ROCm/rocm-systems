@@ -1233,6 +1233,19 @@ typedef union {
 } amdsmi_nps_caps_t;
 
 /**
+ * @brief Action required to apply a pending memory partition (NPS) mode
+ * change.
+ *
+ * @cond @tag{gpu_bm_linux} @tag{host} @endcond
+ */
+typedef enum {
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,        //!< Pending state not known
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 1,           //!< No change is pending
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD = 2,  //!< A driver reload applies a change
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT = 3,  //!< A system reboot applies a change
+} amdsmi_memory_partition_pending_action_t;
+
+/**
  * @brief Memory Partition Configuration.
  * This structure is used to identify various memory partition configurations.
  *
@@ -1247,7 +1260,19 @@ typedef struct {
     uint64_t start;
     uint64_t end;
   } numa_range[AMDSMI_MAX_NUM_NUMA_NODES];
-  uint64_t reserved[11];
+  amdsmi_memory_partition_type_t pending_mp_mode;          /**< Mode of a pending change, or
+                                                                AMDSMI_MEMORY_PARTITION_UNKNOWN when
+                                                                none is pending or the pending mode
+                                                                is not known: pending_action tells
+                                                                which. */
+  amdsmi_memory_partition_pending_action_t pending_action; /**< Action required to apply
+                                                                pending_mp_mode. On an amdgpu driver
+                                                                that doesn't report pending state it
+                                                                is always a driver reload, with
+                                                                pending_mp_mode unknown: a reload is
+                                                                how such a driver applies a
+                                                                change. */
+  uint64_t reserved[10];
 } amdsmi_memory_partition_config_t;
 
 /**
@@ -8031,12 +8056,15 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition(amdsmi_processor_handle processo
  *  device's memory partition setting. This function does not allow any concurrent operations.
  *  Device must be idle and have no workloads when performing set partition operations.
  *
- *  On @platform{gpu_bm_linux} AMDGPU driver restart is REQUIRED to complete updating to
- *  the new memory partition setting.
+ *  On @platform{gpu_bm_linux}, applying the new memory partition setting requires either
+ *  an AMDGPU driver restart or, on some platforms, a full system reboot.
+ *  ::amdsmi_get_gpu_memory_partition_config()'s @p pending_action reports which. amdgpu
+ *  drivers that don't report pending state apply the change with a driver restart, so
+ *  there it is always ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD.
  *
  *  Requesting the current mode cancels a different mode requested since the driver was
- *  loaded. Older amdgpu drivers ignore that request because of a driver bug, so the next
- *  driver reload still applies the other mode.
+ *  loaded, on amdgpu drivers that support it. Older drivers ignore that request because
+ *  of a driver bug, so the next reload or reboot still applies the other mode.
  *
  *  @param[in] processor_handle Device which to query
  *
@@ -8062,6 +8090,15 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
  *
  *  @platform{gpu_bm_linux} @platform{host} @platform{guest_1vf} @platform{guest_mvf}
  *
+ *  @details On @platform{gpu_bm_linux}, @p config also reports a pending memory partition
+ *  mode change (@p pending_mp_mode) and the action required to apply it (@p pending_action:
+ *  none, driver reload, or system reboot) when the installed amdgpu driver reports it. A
+ *  driver that doesn't report it applies a change with a driver reload, so there
+ *  @p pending_action is always ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD and
+ *  @p pending_mp_mode is ::AMDSMI_MEMORY_PARTITION_UNKNOWN, whether or not a change is
+ *  pending. When reading the pending state fails (logged), @p pending_action is
+ *  ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN and this call still succeeds.
+ *
  *  @param[in] processor_handle a processor handle
  *
  *  @param[out] config reference to the memory partition config.
@@ -8086,15 +8123,15 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
  *  device's memory partition setting. This function does not allow any concurrent operations.
  *  Device must be idle and have no workloads when performing set partition operations.
  *
- *  @details On @platform{gpu_bm_linux} AMDGPU driver restart is REQUIRED to complete updating
- *  to the new memory partition setting.
- *
- *  On @platform{gpu_bm_linux} AMDGPU driver restart is REQUIRED to complete updating to
- *  the new memory partition setting.
+ *  @details On @platform{gpu_bm_linux}, applying the new memory partition setting requires
+ *  either an AMDGPU driver restart or, on some platforms, a full system reboot.
+ *  ::amdsmi_get_gpu_memory_partition_config()'s @p pending_action reports which. amdgpu
+ *  drivers that don't report pending state apply the change with a driver restart, so
+ *  there it is always ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD.
  *
  *  Requesting the current mode cancels a different mode requested since the driver was
- *  loaded. Older amdgpu drivers ignore that request because of a driver bug, so the next
- *  driver reload still applies the other mode.
+ *  loaded, on amdgpu drivers that support it. Older drivers ignore that request because
+ *  of a driver bug, so the next reload or reboot still applies the other mode.
  *
  *  @param[in] processor_handle A processor handle
  *

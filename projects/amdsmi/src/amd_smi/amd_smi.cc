@@ -213,6 +213,17 @@ static_assert(offsetof(rsmi_gpu_metrics_t, apu_metrics) ==
                   offsetof(amdsmi_gpu_metrics_t, apu_metrics),
               "GPU metrics: apu_metrics (last field) offset mismatch");
 
+// config->pending_action is a straight cast from rsmi_memory_partition_pending_action_t, so the
+// values must match.
+static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN) ==
+              static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN));
+static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE) ==
+              static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE));
+static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD) ==
+              static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD));
+static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT) ==
+              static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT));
+
 static void copy_rsmi_gpu_metrics_to_amdsmi(const rsmi_gpu_metrics_t& rsmi_metrics,
                                             amdsmi_gpu_metrics_t* amdsmi_metrics) {
   if (amdsmi_metrics == nullptr) return;
@@ -4307,6 +4318,43 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
     } else if (current_mem_partition_str == "NPS8") {
       config->mp_mode = AMDSMI_MEMORY_PARTITION_NPS8;
     }
+  }
+
+  // Pending memory partition (NPS) mode change, if any. *config = {} above leaves both
+  // pending fields UNKNOWN, which stands when the pending read fails or isn't supported.
+  constexpr uint32_t kPendingPartitionSize = 8;
+  char pending_mem_partition[kPendingPartitionSize] = {};
+  rsmi_memory_partition_pending_action_t pending_action =
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN;
+  auto status_pending = rsmi_wrapper(rsmi_dev_memory_partition_pending_get, processor_handle, 0,
+                                     pending_mem_partition, kPendingPartitionSize, &pending_action);
+  ss << __PRETTY_FUNCTION__ << " | rsmi_dev_memory_partition_pending_get() returned: "
+     << smi_amdgpu_get_status_string(status_pending, false)
+     << " | Data (pending_partition): " << pending_mem_partition
+     << " | Data (pending_action): " << pending_action;
+  LOG_DEBUG(ss);
+  if (status_pending == AMDSMI_STATUS_SUCCESS) {
+    std::string pending_mem_partition_str(pending_mem_partition);
+    if (pending_mem_partition_str == "NPS1") {
+      config->pending_mp_mode = AMDSMI_MEMORY_PARTITION_NPS1;
+    } else if (pending_mem_partition_str == "NPS2") {
+      config->pending_mp_mode = AMDSMI_MEMORY_PARTITION_NPS2;
+    } else if (pending_mem_partition_str == "NPS4") {
+      config->pending_mp_mode = AMDSMI_MEMORY_PARTITION_NPS4;
+    } else if (pending_mem_partition_str == "NPS8") {
+      config->pending_mp_mode = AMDSMI_MEMORY_PARTITION_NPS8;
+    }
+    config->pending_action = static_cast<amdsmi_memory_partition_pending_action_t>(pending_action);
+  } else if (status_pending != AMDSMI_STATUS_NOT_SUPPORTED) {
+    // NOT_SUPPORTED just means this device/driver has no pending-state capability -
+    // defaults already cover that. Anything else (e.g. a genuine sysfs read
+    // failure) is logged but left best-effort, matching how a malformed pending
+    // line is handled one layer down: failing the whole call here would also
+    // lose the current mode and caps already read above.
+    ss << __PRETTY_FUNCTION__ << " | WARNING: rsmi_dev_memory_partition_pending_get() failed: "
+       << smi_amdgpu_get_status_string(status_pending, false)
+       << "; reporting the pending state as unknown";
+    LOG_WARN(ss);
   }
 
   // Add memory partition capabilities here

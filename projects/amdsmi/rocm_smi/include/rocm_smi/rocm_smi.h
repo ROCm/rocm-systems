@@ -442,6 +442,17 @@ typedef rsmi_memory_partition_type_t rsmi_memory_partition_type;
 /// \endcond
 
 /**
+ * @brief Action required to apply a pending memory partition (NPS) mode
+ * change. Mirrors ::amdsmi_memory_partition_pending_action_t.
+ */
+typedef enum {
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,        //!< Pending state not known
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 1,           //!< No pending mode change
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD = 2,  //!< Pending change needs a driver reload
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT = 3,  //!< Pending change needs a system reboot
+} rsmi_memory_partition_pending_action_t;
+
+/**
  * @brief XCP resources.
  * This enum is used to identify
  * various accelerator resource types.
@@ -5778,6 +5789,46 @@ rsmi_status_t rsmi_dev_memory_partition_capabilities_get(uint32_t dv_ind,
  */
 rsmi_status_t rsmi_dev_memory_partition_set(uint32_t dv_ind,
                                             rsmi_memory_partition_type_t memory_partition);
+
+/**
+ *  @brief Retrieves a selected device's pending memory partition (NPS) mode
+ *  change, if any.
+ *
+ *  @details On drivers that report pending state, current_memory_partition's
+ *  sysfs file has a second line: "P: NONE" when nothing is pending, or
+ *  "P: <mode> A: <D|S>" for a pending mode change and the action required to
+ *  apply it. This function reads and parses that second line. A driver that
+ *  doesn't report pending state has no second line and applies a change with
+ *  a reload.
+ *
+ *  @param[in] dv_ind a device index
+ *
+ *  @param[inout] pending_partition a pointer to a char string variable,
+ *  which the device's pending memory partition mode will be written to
+ *  ("NPS1"/"NPS2"/"NPS4"/"NPS8"/"UNKNOWN"; "UNKNOWN" when no mode is pending
+ *  or the pending mode is not known).
+ *
+ *  @param[in] len the length of the caller provided buffer @p pending_partition ,
+ *  suggested length is 8 or greater.
+ *
+ *  @param[inout] pending_action a pointer to a ::rsmi_memory_partition_pending_action_t
+ *  variable, which the action required to apply the pending mode (if any)
+ *  will be written to. ::RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE when the
+ *  driver reports that nothing is pending,
+ *  ::RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD when it doesn't report
+ *  pending state, and ::RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN when the
+ *  second line does not parse.
+ *
+ *  @retval ::RSMI_STATUS_SUCCESS call was successful
+ *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
+ *  @retval ::RSMI_STATUS_FILE_ERROR problem reading the sysfs file
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED installed software or hardware does not
+ *  support this function
+ *
+ */
+rsmi_status_t rsmi_dev_memory_partition_pending_get(
+    uint32_t dv_ind, char* pending_partition, uint32_t len,
+    rsmi_memory_partition_pending_action_t* pending_action);
 
 /** @} */  // end of memory_partition
 

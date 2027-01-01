@@ -6,7 +6,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added a pending memory partition (NPS) mode indicator**.  
+  - `amd-smi partition --memory`, `amd-smi static --partition`, and `amd-smi set --memory-partition` show whether a pending change needs a driver reload or a system reboot, on amdgpu drivers that report it (older drivers always show `DRIVER_RELOAD`, whether or not a change is pending). `amdsmi_get_gpu_memory_partition_config()` gains `pending_mp_mode` and `pending_action` fields (Python: same dict keys).
+
 ### Changed
+
+- **`amd-smi set --memory-partition`'s `--json`/`--csv` output shape changed**.  
+  - `memory_partition` now holds the bare mode (for example `NPS2`) instead of a sentence, and a new `pending_action` key (and CSV column) was added; scripts matching the old sentence need updating.
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.

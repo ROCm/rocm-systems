@@ -1287,6 +1287,27 @@ class SetValueCommands:
             args, parsed, source_file=file_path, prefix_messages=note
         )
 
+    def _print_memory_partition_apply_prompt(self):
+        """Tell the user how to apply the memory partition changes requested in this run."""
+        actions = self.memory_partition_pending_actions
+        self.memory_partition_pending_actions = {}
+        if not self.logger.is_human_readable_format():
+            return
+
+        def scope(action):
+            # GPUs are named only when the run needs both a reload and a reboot.
+            if len(actions) < 2:
+                return ""
+            return " on GPU " + ", ".join(str(gpu_id) for gpu_id in actions[action])
+
+        if "DRIVER_RELOAD" in actions:
+            print(
+                f"Reload the driver to apply this change{scope('DRIVER_RELOAD')}:\n"
+                "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
+            )
+        if "SYSTEM_REBOOT" in actions:
+            print(f"Reboot the system to apply this change{scope('SYSTEM_REBOOT')}.")
+
     def set_gpu(
         self,
         args,
@@ -1405,6 +1426,8 @@ class SetValueCommands:
             args, self.logger, self.set_gpu
         )
         if handled_multiple_gpus:
+            if getattr(args, "memory_partition", None):
+                self._print_memory_partition_apply_prompt()
             return  # This function is recursive
 
         args.gpu = device_handle
@@ -1801,6 +1824,8 @@ class SetValueCommands:
                     self.logger.clear_multiple_devices_output()
                     return
             if args.memory_partition:
+                # Error paths store only memory_partition; drop the last GPU's pending_action.
+                self.logger.output = {}
                 ####################################################################
                 # Get current and available memory partition modes                 #
                 # Info used if AMDSMI_STATUS_INVAL is caught & to set progress bar #
@@ -1835,14 +1860,52 @@ class SetValueCommands:
                     amdsmi_interface.amdsmi_set_gpu_memory_partition_mode(
                         args.gpu, memory_partition
                     )
-                    if memory_dict["current"] == args.memory_partition:
-                        # Requesting the current mode cancels a pending change: nothing to reload.
-                        out = (
-                            f"Memory partition is already {args.memory_partition}; "
-                            "this request cancels any pending memory partition change."
+                    is_cancel_request = memory_dict["current"] == args.memory_partition
+                    # Re-query even for a same-mode cancel request: older amdgpu drivers
+                    # (pre-cda597b4) ignore it and leave an earlier, different pending
+                    # change in place.
+                    post_set_config = {}
+                    try:
+                        post_set_config = amdsmi_interface.amdsmi_get_gpu_memory_partition_config(
+                            args.gpu
                         )
+                    except amdsmi_exception.AmdSmiLibraryException as get_error:
+                        logging.debug(
+                            "Failed to get post-set pending memory partition state for GPU %s | %s",
+                            gpu_id,
+                            get_error.get_error_info(),
+                        )
+                    pending_action = post_set_config.get("pending_action", "UNKNOWN")
+                    reported_pending_mode = post_set_config.get("pending_mp_mode", "UNKNOWN")
+                    if reported_pending_mode == "UNKNOWN":
+                        # The driver doesn't say which mode is pending: go by this request.
+                        if is_cancel_request:
+                            # Nothing left pending: either nothing was pending before, or this
+                            # driver cancels a pending change on a same-mode request.
+                            pending_action = "NONE"
+                            memory_partition_values = args.memory_partition
+                        else:
+                            # Such a driver applies a change with a reload; assumed too when
+                            # the re-read failed.
+                            pending_action = "DRIVER_RELOAD"
+                            pending_suffix = (
+                                " (pending)" if self.logger.is_human_readable_format() else ""
+                            )
+                            memory_partition_values = f"{args.memory_partition}{pending_suffix}"
+                    elif pending_action == "NONE":
+                        memory_partition_values = args.memory_partition
                     else:
-                        out = f"Successfully set memory partition to {args.memory_partition}, use `sudo modprobe -r amdgpu && sudo modprobe amdgpu` to reload driver"
+                        # The driver reported real pending state. For a same-mode request on
+                        # an older driver this can be a different, earlier-requested mode
+                        # still pending -- surface the mode the driver is actually reporting.
+                        pending_suffix = (
+                            " (pending)" if self.logger.is_human_readable_format() else ""
+                        )
+                        memory_partition_values = f"{reported_pending_mode}{pending_suffix}"
+                    values = {
+                        "memory_partition": memory_partition_values,
+                        "pending_action": pending_action,
+                    }
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     out = f"[{e.get_error_info(detailed=False)}] Unable to set memory partition to {args.memory_partition}"
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
@@ -1866,8 +1929,14 @@ class SetValueCommands:
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
-                self.logger.store_output(args.gpu, "memory_partition", out)
+                self.logger.store_output(args.gpu, "values", values)
                 self.logger.print_output()
+                if pending_action in ("DRIVER_RELOAD", "SYSTEM_REBOOT"):
+                    self.memory_partition_pending_actions.setdefault(pending_action, []).append(
+                        gpu_id
+                    )
+                if not multiple_devices:
+                    self._print_memory_partition_apply_prompt()
                 self.logger.clear_multiple_devices_output()
                 return
             if isinstance(args.soc_pstate, int):

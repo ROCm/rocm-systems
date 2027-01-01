@@ -92,6 +92,7 @@ class AMDSMICommands(
         self.primary_gpu_handle = None
         self.stop = ""
         self.group_check_printed = False
+        self.memory_partition_pending_actions = {}
 
         amdsmi_init_flag = self.helpers.get_amdsmi_init_flag()
         logging.debug(f"AMDSMI Init Flag: {amdsmi_init_flag}")
