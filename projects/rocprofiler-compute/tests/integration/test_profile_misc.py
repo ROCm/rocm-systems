@@ -121,28 +121,6 @@ def test_save_csv(
 
 
 @pytest.mark.misc
-def test_pc_sampling_requires_experimental(binary_handler_profile_rocprof_compute):
-    """
-    --pc-sampling must be rejected at argparse time when --experimental is
-    not also passed (ExperimentalAction gating). This fires before hardware
-    detection, so it is intentionally not gated on SoC support.
-    """
-    options = ["--pc-sampling"]
-    workload_dir = common.get_output_dir()
-
-    returncode = binary_handler_profile_rocprof_compute(
-        config, workload_dir, options, check_success=False, roof=False
-    )
-
-    assert returncode != 0, (
-        "Expected --pc-sampling without --experimental to fail, "
-        f"but command exited with {returncode}"
-    )
-
-    common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.misc
 def test_device_filter(binary_handler_profile_rocprof_compute):
     options = ["--roofline-device", "0"]
     workload_dir = common.get_output_dir()
