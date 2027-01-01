@@ -9,10 +9,10 @@ Using memory bandwidth analysis
 
 .. warning::
 
-   Memory bandwidth analysis is an experimental feature. To enable it,
-   pass ``--experimental --membw-analysis`` at ``profile`` time. Analyze
-   mode detects the data automatically from the profiling configuration.
-   Guidance text, feature behavior, and command-line options might change in future releases.
+   Memory bandwidth analysis is a tech preview feature. Pass
+   ``--membw-analysis`` at ``profile`` time. Analyze mode detects the
+   data from the profiling configuration. Options and arguments can
+   change without a deprecation cycle.
 
 Memory bandwidth analysis identifies bottlenecks in the GPU memory
 subsystem. It evaluates stall metrics collected from the
@@ -40,7 +40,7 @@ without unrelated blocks:
 
 .. code-block:: shell
 
-   $ rocprof-compute profile --experimental --membw-analysis -b 3 -n my_workload -- ./my_app
+   $ rocprof-compute profile --membw-analysis -b 3 -n my_workload -- ./my_app
 
 In this command, ``-b 3`` selects the memory chart and ``--membw-analysis``
 adds Block 30 to the block filter.
