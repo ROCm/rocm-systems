@@ -109,6 +109,7 @@ test_categories:
       - "Fp8Verifiable.*"
       - "Teardown.*"
       - "GraphCaptureStreamOrdering.*"
+      - "P2pBufferReuse.*"
       - "DoneEventOrdering.Fp8WidenedReduceScatterStreamAlternation"
       - "LaunchCompletionEvent.*"
       - "Register.*"
