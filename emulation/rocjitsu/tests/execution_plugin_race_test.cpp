@@ -14020,16 +14020,19 @@ TEST(RaceDetectorPluginOutputTest, TraceRowsFollowExecutedBranches) {
   f.plugin_group_->onInit();
   const auto load = cdna4::build_ds(cdna4::kDsReadB32Ds, {.addr = 0, .vdst = 8});
   const auto read = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = vgpr_src(8), .vdst = 9});
-  const auto forward = cdna4::build_sopp(cdna4::kSBranchSopp, {.simm16 = 2});
+  const auto mov = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = vgpr_src(0), .vdst = 10});
+  const auto forward = cdna4::build_sopp(cdna4::kSBranchSopp, {.simm16 = 3});
   const auto backward =
-      cdna4::build_sopp(cdna4::kSBranchSopp, {.simm16 = static_cast<uint16_t>(-3)});
-  const std::array code{S_NOP, load[0], load[1], forward[0], read[0], S_ENDPGM, backward[0]};
+      cdna4::build_sopp(cdna4::kSBranchSopp, {.simm16 = static_cast<uint16_t>(-4)});
+  const std::array code{S_NOP,  load[0], load[1],  forward[0],
+                        mov[0], read[0], S_ENDPGM, backward[0]};
   f.run_kernel(code.data(), code.size());
   const std::string report = sink.str();
   EXPECT_NE(report.find("  ==>  0x1044  ds_read_b32 v8, v0"), std::string::npos) << report;
-  EXPECT_NE(report.find("       0x104c  s_branch 2\n"
-                        "       0x1058  s_branch 65533\n"
-                        "  ==>  0x1050  v_mov_b32_e32 v9, v8"),
+  EXPECT_NE(report.find("       0x104c  s_branch 3\n"
+                        "       0x105c  s_branch 65532\n"
+                        "       0x1050  v_mov_b32_e32 v10, v0\n"
+                        "  ==>  0x1054  v_mov_b32_e32 v9, v8"),
             std::string::npos)
       << report;
   EXPECT_EQ(report.find("instructions elided"), std::string::npos);

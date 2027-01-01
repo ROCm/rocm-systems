@@ -2049,6 +2049,17 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
                                inst.disassemble()));
     }
   }
+  // Failed instructions skip the after-execute callback, so discard any
+  // observations left by the previous attempt before taking the fast path.
+  if (!s->lds_operand_reads.empty()) {
+    s->lds_operand_reads.clear();
+  }
+  if (s->image_query_counter) {
+    s->image_query_counter.reset();
+  }
+  if ((inst.flags() & (VALU | MEMORY_OP | MEMORY_WAIT_PRODUCER | EMBEDDED_MEMORY_WAIT)) == VALU) {
+    return;
+  }
   if (inst.has_embedded_memory_wait() && !inst.is_waitcnt()) {
     const auto fields =
         waitcheck_detail::WaitcheckTarget::embedded_wait_fields(inst, wf.cu().arch());
@@ -2056,10 +2067,6 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       apply_wait_fields(*s->race_state, *fields.value(), wf.cu().arch());
     }
   }
-  // Failed instructions skip the after-execute callback. A retried query
-  // starts a fresh capture and can publish only its own result.
-  s->lds_operand_reads.clear();
-  s->image_query_counter.reset();
   const auto arch = wf.cu().arch();
   const auto operation = inst.amdgpu_operation();
   // Inline queries reserve their issue slot before accessing mip/coordinate
