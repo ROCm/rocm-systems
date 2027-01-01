@@ -58,12 +58,34 @@ hipError_t DynCO::loadCodeObject(const char* fname, const void* image, bool init
   return hipSuccess;
 }
 
+hipError_t DynCO::linkGlobalVars(DynCO& owner) {
+  std::scoped_lock lock(dclock_, owner.dclock_);
+  return populateDynGlobalVars(&owner);
+}
+
+hipError_t DynCO::shareManagedVar(const std::string& name, Var& owner_var) {
+  void* pointer = owner_var.GetManagedVarPtr();
+  amd::Memory* mem = nullptr;
+  IHIP_RETURN_ONFAIL(GetDeviceVar(&mem, name));
+  // Not a stream copy: this can run in a kernel launch, which must not wait for other streams
+  const amd::Device& device = *g_devices[device_id_]->devices()[0];
+  if (!device.writeDeviceGlobal(*mem, 0, mem->getSize(), &pointer)) {
+    LogPrintfError("Failed to write the device pointer of managed var %s on device %d",
+                   name.c_str(), device_id_);
+    return hipErrorRuntimeMemory;
+  }
+  vars_.at(name)->SetManagedVarInfo(pointer, owner_var.GetSize());
+  borrowed_managed_vars_.insert(name);
+  return hipSuccess;
+}
+
 // Dynamic Code Object
 DynCO::~DynCO() {
   std::scoped_lock lock(dclock_);
 
   for (auto& elem : vars_) {
-    if (elem.second->GetVarKind() == Var::DVK_Managed) {
+    if (elem.second->GetVarKind() == Var::DVK_Managed &&
+        borrowed_managed_vars_.count(elem.first) == 0) {
       [[maybe_unused]] hipError_t err = ihipFree(elem.second->GetManagedVarPtr());
       assert(err == hipSuccess && "Failed to free managed variable pointer");
     }
@@ -209,7 +231,7 @@ hipError_t DynCO::initDynManagedVars(const std::string& managedVar) {
   it->second->SetManagedVarInfo(pointer, mem->getSize());
 
   // copy initial value to the managed variable to the managed memory allocated
-  hip::Stream* stream = hip::getNullStream();
+  hip::Stream* stream = hip::getNullStream(*g_devices[device_id_]->asContext());
   if (stream != nullptr) {
     status = ihipMemcpy(pointer, reinterpret_cast<address>(memDevPtr(mem)), mem->getSize(),
                         hipMemcpyDeviceToDevice, *stream);
@@ -241,7 +263,7 @@ hipError_t DynCO::initDynManagedVars(const std::string& managedVar) {
   return status;
 }
 
-hipError_t DynCO::populateDynGlobalVars() {
+hipError_t DynCO::populateDynGlobalVars(DynCO* owner) {
   std::scoped_lock lock(dclock_);
   hipError_t err = hipSuccess;
   std::vector<std::string> var_names;
@@ -264,6 +286,13 @@ hipError_t DynCO::populateDynGlobalVars() {
     if (elem.find(managedVarExt) != std::string::npos) {
       std::string managedVar = elem;
       managedVar.erase(managedVar.length() - managedVarExt.length(), managedVarExt.length());
+      if (owner != nullptr) {
+        auto it = owner->vars_.find(managedVar);
+        if (it != owner->vars_.end() && it->second->GetVarKind() == Var::DVK_Managed) {
+          IHIP_RETURN_ONFAIL(shareManagedVar(managedVar, *it->second));
+          continue;
+        }
+      }
       err = initDynManagedVars(managedVar);
     }
   }
