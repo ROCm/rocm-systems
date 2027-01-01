@@ -2799,7 +2799,7 @@ class AMDSMIParser(argparse.ArgumentParser):
                 accelerator_set_choices_str = ", ".join(accelerator_set_choices)
                 set_compute_partition_help = f"Set one of the following accelerator TYPE or profile INDEX:\n\t{accelerator_set_choices_str}.\n\tUse `sudo amd-smi partition --accelerator` to find acceptable values."
                 set_compute_partition_hint = f"\nValid inputs are: {accelerator_set_choices_str}.\nUse `sudo amd-smi partition --accelerator` to find acceptable values."
-                set_memory_partition_help = f"Set one of the following memory partition modes:\n\t{memory_partition_choices_str}\n\tThe mode applies at the next driver reload.\n\tSetting the current mode cancels a pending change."
+                set_memory_partition_help = f"Set one of the following memory partition modes:\n\t{memory_partition_choices_str}\n\tApplied by a driver reload, or a reboot on some platforms.\n\tSetting the current mode asks to cancel a pending change."
                 soc_pstate_help_info = ", ".join(self.helpers.get_soc_pstates())
                 set_soc_pstate_help = f"Set the GPU soc pstate policy using policy id, an integer. Valid id's include:\n\t{soc_pstate_help_info}"
                 xgmi_plpd_help_info = ", ".join(self.helpers.get_xgmi_plpd_policies())
@@ -3616,7 +3616,7 @@ class AMDSMIParser(argparse.ArgumentParser):
 
         # Options help text
         current_help = "display the current partition information"
-        memory_help = "display the current memory partition mode and capabilities"
+        memory_help = "display memory partition capabilities, current mode, pending mode and action"
         accelerator_help = "display accelerator partition information"
 
         # Create partition subparser

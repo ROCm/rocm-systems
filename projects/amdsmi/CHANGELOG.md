@@ -6,7 +6,18 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added the pending memory partition (NPS) mode and action to `amdsmi_get_gpu_memory_partition_config()`**.  
+  - `amd-smi partition --memory`, `amd-smi static --partition` and `amd-smi set --memory-partition` append `PENDING_MEMORY_PARTITION` and `PENDING_ACTION` (`pending_memory_partition` and `pending_action` in JSON and CSV; `pending_mp_mode` and `pending_action` in the API). With current amdgpu drivers, readable configurations report `UNKNOWN` for both. Later columns shift in combined `amd-smi static --csv` output.
+
 ### Changed
+
+- **`amd-smi set --memory-partition` reports a request instead of telling you to reload the driver**.  
+  - Update scripts that match success messages: `Memory partition is already <mode>` when the pre-request read showed `<mode>`; otherwise `Successfully requested memory partition <mode>`.
+
+- **`amdsmi_get_gpu_memory_partition_config()` returns `AMDSMI_STATUS_UNEXPECTED_DATA` when an open memory partition file yields no recognized current mode**.  
+  - It returned `AMDSMI_STATUS_INTERNAL_EXCEPTION` before. A GPU without the driver's memory partition file still returns `AMDSMI_STATUS_NOT_SUPPORTED`.
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.

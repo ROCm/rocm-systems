@@ -13,7 +13,8 @@
 # invalid and must not be used.
 #
 #   Memory partition (NPS mode):
-#     Requires driver reload to take effect. The driver reload
+#     Requires a driver reload to take effect, or a system reboot on
+#     platforms that need one. The driver reload
 #     tears down and rebuilds all kernel device objects, which also destroys
 #     any existing handles. amdsmi_shut_down() + amdsmi_init() is therefore
 #     mandatory before querying or changing anything further.
@@ -63,8 +64,8 @@ def print_separator(title: str = "") -> None:
 # Scoped amdsmi session. Calls amdsmi_init on __enter__ and amdsmi_shut_down
 # on __exit__. Re-enumerate (new instance) after any partition change that
 # alters device topology:
-#   - Memory partition change requires a driver reload, which destroys all
-#     kernel device objects and invalidates every processor handle.
+#   - A driver reload to apply a memory partition change invalidates existing GPU handles.
+#     On platforms that require a system reboot, the process ends.
 #   - Accelerator partition change changes the number of visible logical
 #     devices (e.g. SPX: 1 per GPU -> DPX: 2 per GPU), so the handle list
 #     built at amdsmi_init is stale even without a driver reload.
@@ -145,6 +146,9 @@ def print_current_partition(idx: int, gpu: Any) -> None:
     try:
         mem_config = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)
         print(f"    Memory partition : {mem_config.get('mp_mode', 'N/A')}")
+        # Both pending values read UNKNOWN when the driver does not report pending changes.
+        print(f"    Pending partition: {mem_config.get('pending_mp_mode', 'UNKNOWN')}")
+        print(f"    Pending action   : {mem_config.get('pending_action', 'UNKNOWN')}")
     except amdsmi.AmdSmiException as e:
         print(f"    amdsmi_get_gpu_memory_partition_config: {e}")
 
@@ -228,6 +232,41 @@ def set_memory_partition(gpu0: Any, target: amdsmi.AmdSmiMemoryPartitionType) ->
         return False
 
 
+# Tells how to apply the memory partition change just requested on gpu0.
+def print_how_to_apply(gpu0: Any) -> None:
+    try:
+        mem_config = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu0)
+    except amdsmi.AmdSmiException as e:
+        print(f"  Memory partition requested; its pending state could not be read: {e}")
+        return
+    pending_action = mem_config.get("pending_action", "UNKNOWN")
+    if pending_action == "DRIVER_RELOAD":
+        print(
+            "  Memory partition staged. GPU 0 reports DRIVER_RELOAD.\n"
+            "  Check every GPU with amd-smi partition --memory and use request history "
+            "where needed.\n"
+            "  Reload only if all pending changes are intended and can be applied by a "
+            "driver reload.\n"
+            "  Stop all GPU workloads, then run:\n"
+            "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
+        )
+    elif pending_action == "SYSTEM_REBOOT":
+        print(
+            "  Memory partition staged. GPU 0 reports SYSTEM_REBOOT.\n"
+            "  Check every GPU with amd-smi partition --memory and use request history "
+            "where needed.\n"
+            "  Reboot only if all pending changes are intended and can be applied by a "
+            "system reboot."
+        )
+    elif pending_action == "NONE":
+        print("  No memory partition change is pending.")
+    else:
+        print(
+            "  Memory partition requested. AMD SMI could not determine what applies it:\n"
+            "  follow the procedure documented for your platform."
+        )
+
+
 # For each GPU: build the NPS->profiles map, print every entry, then demonstrate
 # iterating over only the profiles compatible with the currently active NPS mode.
 def print_profiles_by_nps(gpus: List) -> None:
@@ -306,16 +345,11 @@ def set_accelerator_partition_all_devices(
 
 
 def main() -> None:
-    mem_changed = False
-
     # -----------------------------------------------------------------------
-    # Phase 1: Query state, set memory partition, reload driver if changed.
+    # Phase 1: Query state, request a memory partition, tell how to apply it.
     #
-    # If memory partition is successfully changed, a driver reload follows and
-    # the session is closed (amdsmi_shut_down()) before Phase 2 re-initializes
-    # with fresh handles. If memory partition cannot be changed, the driver
-    # reload is skipped and accelerator partition changes are attempted
-    # immediately within this same session.
+    # The request is applied out of band, so the phases below work with the
+    # mode that is active when they run.
     # -----------------------------------------------------------------------
     with AmdsmiSession() as session:
         if not session.is_ok():
@@ -349,25 +383,15 @@ def main() -> None:
             print(f"  [warn] Could not query NPS capabilities: {e}; defaulting to NPS1")
         print(f"  Selected NPS target: {target_memory_partition.name}")
         if current_nps == target_memory_partition.name:
-            print(
-                f"\n[info] Current NPS mode is already {current_nps}; "
-                f"skipping set and driver reload."
-            )
-        else:
-            mem_changed = set_memory_partition(gpus[0], target_memory_partition)
-            if mem_changed:
-                print(
-                    "  Memory partition staged. Run to apply:\n"
-                    "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
-                )
-            else:
-                print("\n[info] Memory partition unchanged; skipping driver reload.")
+            print(f"\n[info] Current NPS mode is already {current_nps}; skipping the request.")
+        elif set_memory_partition(gpus[0], target_memory_partition):
+            print_how_to_apply(gpus[0])
 
     # -----------------------------------------------------------------------
-    # Phase 2: Re-enumerate to get fresh handles and accurate device count after
-    # the driver reload (triggered by the memory partition change). Display the
-    # current state and capture the accelerator profiles compatible with the
-    # active NPS mode.
+    # Phase 2: Re-enumerate to get fresh handles and an accurate device count
+    # (they change once a memory partition request has been applied). Display
+    # the current state and capture the accelerator profiles compatible with
+    # the active NPS mode.
     #
     # Accelerator-partition profile dicts are plain data with no embedded
     # handles, so they remain valid across amdsmi_shut_down / amdsmi_init
@@ -379,9 +403,9 @@ def main() -> None:
             return
         gpus = get_all_gpu_handles()
         if not gpus:
-            print("No GPUs found after driver reload.")
+            print("No GPUs found after re-initialization.")
             return
-        print(f"Found {len(gpus)} GPU(s) after driver reload.")
+        print(f"Found {len(gpus)} GPU(s) after re-initialization.")
 
         print_current_partition_info(gpus)
         print_available_partition_modes(gpus)

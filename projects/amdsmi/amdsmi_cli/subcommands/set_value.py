@@ -1287,6 +1287,24 @@ class SetValueCommands:
             args, parsed, source_file=file_path, prefix_messages=note
         )
 
+    def _store_pending_memory_partition(
+        self, gpu: object, gpu_id: object, *, unreadable_value: str
+    ) -> None:
+        """Add the pending memory partition change the library reports to the GPU's record."""
+        pending = {"pending_memory_partition": unreadable_value, "pending_action": unreadable_value}
+        try:
+            memory_partition_config = amdsmi_interface.amdsmi_get_gpu_memory_partition_config(gpu)
+            # An older amdsmi package has no pending keys.
+            pending["pending_memory_partition"] = memory_partition_config.get(
+                "pending_mp_mode", "UNKNOWN"
+            )
+            pending["pending_action"] = memory_partition_config.get("pending_action", "UNKNOWN")
+        except amdsmi_exception.AmdSmiLibraryException as e:
+            logging.debug(
+                "Failed to get pending memory partition for GPU %s | %s", gpu_id, e.get_error_info()
+            )
+        self.logger.store_output(gpu, "values", pending)
+
     def set_gpu(
         self,
         args,
@@ -1836,37 +1854,34 @@ class SetValueCommands:
                         args.gpu, memory_partition
                     )
                     if memory_dict["current"] == args.memory_partition:
-                        # Requesting the current mode cancels a pending change: nothing to reload.
-                        out = (
-                            f"Memory partition is already {args.memory_partition}; "
-                            "this request cancels any pending memory partition change."
-                        )
+                        # The request asks to cancel a pending change; only the driver knows
+                        # whether one was.
+                        out = f"Memory partition is already {args.memory_partition}"
                     else:
-                        out = f"Successfully set memory partition to {args.memory_partition}, use `sudo modprobe -r amdgpu && sudo modprobe amdgpu` to reload driver"
+                        out = f"Successfully requested memory partition {args.memory_partition}"
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     out = f"[{e.get_error_info(detailed=False)}] Unable to set memory partition to {args.memory_partition}"
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                         out = "[AMDSMI_STATUS_NO_PERM] Command requires elevation"
                         self.logger.store_output(args.gpu, "memory_partition", out)
+                        self._store_pending_memory_partition(
+                            args.gpu, gpu_id, unreadable_value="N/A"
+                        )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         raise PermissionError("Command requires elevation") from e
-                    elif e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
+                    if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
                         print(f"Valid Memory partition Modes: {memory_dict['caps']}\n")
-                        self.helpers.store_device_error(
-                            self.logger, args.gpu, "memory_partition", out, exception=e
-                        )
-                        self.logger.print_output()
-                        self.logger.clear_multiple_devices_output()
-                        return
-                    else:
-                        self.helpers.store_device_error(
-                            self.logger, args.gpu, "memory_partition", out, exception=e
-                        )
-                        self.logger.print_output()
-                        self.logger.clear_multiple_devices_output()
-                        return
+                    self.helpers.store_device_error(
+                        self.logger, args.gpu, "memory_partition", out, exception=e
+                    )
+                    self._store_pending_memory_partition(args.gpu, gpu_id, unreadable_value="N/A")
+                    self.logger.print_output()
+                    self.logger.clear_multiple_devices_output()
+                    return
                 self.logger.store_output(args.gpu, "memory_partition", out)
+                # The request went through: an unreadable state is unknown, not unavailable.
+                self._store_pending_memory_partition(args.gpu, gpu_id, unreadable_value="UNKNOWN")
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return

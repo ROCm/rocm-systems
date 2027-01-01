@@ -783,8 +783,8 @@ Set Arguments:
                                                 Use `sudo amd-smi partition --accelerator` to find acceptable values.
   -M, --memory-partition PARTITION            Set one of the following memory partition modes:
                                                 NPS1, NPS2, NPS4, NPS8
-                                                The mode applies at the next driver reload.
-                                                Setting the current mode cancels a pending change.
+                                                Applied by a driver reload, or a reboot on some platforms.
+                                                Setting the current mode asks to cancel a pending change.
   -a, --compute-partition-mem-alloc-mode MODE Set compute partition memory allocation mode (requires sudo):
                                                 CAPPING - each XCP is capped to an even share of partition memory
                                                 ALL     - each XCP may use the full partition memory
@@ -1086,7 +1086,7 @@ If no partition argument is provided, all partition information will be displaye
 Partition arguments:
   -h, --help               show this help message and exit
   -c, --current            display the current partition information
-  -m, --memory             display the current memory partition mode and capabilities
+  -m, --memory             display memory partition capabilities, current mode, pending mode and action
   -a, --accelerator        display accelerator partition information
 
 Device Arguments:

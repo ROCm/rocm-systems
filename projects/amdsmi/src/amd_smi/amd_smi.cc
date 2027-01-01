@@ -100,6 +100,29 @@ static const std::map<amdsmi_memory_partition_type_t, rsmi_memory_partition_type
                           {AMDSMI_MEMORY_PARTITION_NPS4, RSMI_MEMORY_PARTITION_NPS4},
                           {AMDSMI_MEMORY_PARTITION_NPS8, RSMI_MEMORY_PARTITION_NPS8}};
 
+static amdsmi_memory_partition_type_t amdsmi_memory_partition_from_rsmi(
+    rsmi_memory_partition_type_t mode) {
+  for (const auto& [amdsmi_mode, rsmi_mode] : nps_amdsmi_to_RSMI) {
+    if (rsmi_mode == mode) {
+      return amdsmi_mode;
+    }
+  }
+  return AMDSMI_MEMORY_PARTITION_UNKNOWN;
+}
+
+static amdsmi_memory_partition_pending_action_t amdsmi_pending_action_from_rsmi(
+    rsmi_memory_partition_pending_action_t action) {
+  switch (action) {
+    case RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD:
+      return AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+    case RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT:
+      return AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT;
+    case RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN:
+      break;
+  }
+  return AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN;
+}
+
 // Switch (not a table) so a missing case warns at compile time when a new block is added.
 #define AMDSMI_BLOCK_CASE(name) \
   case AMDSMI_GPU_BLOCK_##name: \
@@ -4287,26 +4310,18 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
   amdsmi_nps_caps_t flags = {};
   config->mp_mode = AMDSMI_MEMORY_PARTITION_UNKNOWN;
 
-  // current memory partition
-  constexpr uint32_t kCurrentPartitionSize = 5;
-  char current_mem_partition[kCurrentPartitionSize] = {};
-  std::string current_mem_partition_str = "N/A";
-  amdsmi_status_t status = amdsmi_get_gpu_memory_partition(processor_handle, current_mem_partition,
-                                                           kCurrentPartitionSize);
-  ss << __PRETTY_FUNCTION__ << " | amdsmi_get_gpu_memory_partition() current_partition = |"
-     << current_mem_partition << "|";
+  // One read gives the active mode and the pending change, so they cannot disagree.
+  rsmi_memory_partition_state_t state = {};
+  amdsmi_status_t status =
+      rsmi_wrapper(rsmi_dev_memory_partition_state_get, processor_handle, 0, &state);
+  ss << __PRETTY_FUNCTION__ << " | rsmi_dev_memory_partition_state_get Returning: "
+     << smi_amdgpu_get_status_string(status, false) << " | current: " << state.current
+     << " | pending: " << state.pending << " | pending_action: " << state.pending_action;
   LOG_DEBUG(ss);
-  current_mem_partition_str = current_mem_partition;
   if (status == AMDSMI_STATUS_SUCCESS) {
-    if (current_mem_partition_str == "NPS1") {
-      config->mp_mode = AMDSMI_MEMORY_PARTITION_NPS1;
-    } else if (current_mem_partition_str == "NPS2") {
-      config->mp_mode = AMDSMI_MEMORY_PARTITION_NPS2;
-    } else if (current_mem_partition_str == "NPS4") {
-      config->mp_mode = AMDSMI_MEMORY_PARTITION_NPS4;
-    } else if (current_mem_partition_str == "NPS8") {
-      config->mp_mode = AMDSMI_MEMORY_PARTITION_NPS8;
-    }
+    config->mp_mode = amdsmi_memory_partition_from_rsmi(state.current);
+    config->pending_mp_mode = amdsmi_memory_partition_from_rsmi(state.pending);
+    config->pending_action = amdsmi_pending_action_from_rsmi(state.pending_action);
   }
 
   // Add memory partition capabilities here
