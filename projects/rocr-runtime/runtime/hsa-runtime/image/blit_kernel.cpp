@@ -43,6 +43,7 @@
 #include "blit_kernel.h"
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <sstream>
 #include <string>
 
@@ -475,6 +476,7 @@ hsa_status_t BlitKernel::CopyImage(
   const Image* src_image_view = &src_image;
   const Image* dst_image_view = &dst_image;
   const BlitCodeInfo* blit_code = nullptr;
+  KernelOp resolved_op = copy_type;
 
   if (copy_type == KERNEL_OP_COPY_IMAGE_DEFAULT) {
     // Linear to linear image copy.
@@ -510,16 +512,17 @@ hsa_status_t BlitKernel::CopyImage(
 
     if (src_geometry != HSA_EXT_IMAGE_GEOMETRY_1DB &&
         dst_geometry != HSA_EXT_IMAGE_GEOMETRY_1DB) {
-      blit_code = &blit_code_catalog.at(KERNEL_OP_COPY_IMAGE_DEFAULT);
+      resolved_op = KERNEL_OP_COPY_IMAGE_DEFAULT;
     } else if (src_geometry == HSA_EXT_IMAGE_GEOMETRY_1DB &&
                dst_geometry != HSA_EXT_IMAGE_GEOMETRY_1DB) {
-      blit_code = &blit_code_catalog.at(KERNEL_OP_COPY_IMAGE_1DB_TO_REG);
+      resolved_op = KERNEL_OP_COPY_IMAGE_1DB_TO_REG;
     } else if (src_geometry != HSA_EXT_IMAGE_GEOMETRY_1DB &&
                dst_geometry == HSA_EXT_IMAGE_GEOMETRY_1DB) {
-      blit_code = &blit_code_catalog.at(KERNEL_OP_COPY_IMAGE_REG_TO_1DB);
+      resolved_op = KERNEL_OP_COPY_IMAGE_REG_TO_1DB;
     } else {
-      blit_code = &blit_code_catalog.at(KERNEL_OP_COPY_IMAGE_1DB);
+      resolved_op = KERNEL_OP_COPY_IMAGE_1DB;
     }
+    blit_code = &blit_code_catalog.at(resolved_op);
   } else {
     blit_code = &blit_code_catalog.at(copy_type);
   }
@@ -531,18 +534,12 @@ hsa_status_t BlitKernel::CopyImage(
   packet.private_segment_size = blit_code->private_segment_size_;
 
   // Setup kernel argument.
-  struct KernelArgs {
-    uint64_t src[5];
-    uint64_t dst[5];
-    int32_t srcOrigin[4];
-    int32_t dstOrigin[4];
-    int32_t srcFormat;
-    int32_t dstFormat;
-    OCLHiddenArgs ocl;
-  };
+  // __copy_image_default_kernel places both format scalars after both
+  // origin vectors. The other five copy kernels interleave srcFormat and
+  // dstFormat between the src and dst image blocks instead.
+  void* args_mem = NULL;
 
-  KernelArgs* args = (KernelArgs*)Allocate(dst_image_view->component, sizeof(KernelArgs));
-  if (args == nullptr) {
+  auto fail_alloc = [&]() {
     assert(false && "Failed to allocate kernel args");
     if (&src_image != src_image_view) {
       Image::Destroy(src_image_view);
@@ -551,24 +548,82 @@ hsa_status_t BlitKernel::CopyImage(
       Image::Destroy(dst_image_view);
     }
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  };
+
+  if (resolved_op == KERNEL_OP_COPY_IMAGE_DEFAULT) {
+    struct KernelArgs {
+      uint64_t src[5];
+      uint64_t dst[5];
+      int32_t srcOrigin[4];
+      int32_t dstOrigin[4];
+      int32_t srcFormat;
+      int32_t dstFormat;
+      OCLHiddenArgs ocl;
+    };
+    static_assert(offsetof(KernelArgs, srcOrigin) == 80, "__copy_image_default_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, dstOrigin) == 96, "__copy_image_default_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, srcFormat) == 112, "__copy_image_default_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, dstFormat) == 116, "__copy_image_default_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, ocl) == 120, "__copy_image_default_kernel kernarg layout mismatch");
+    static_assert(sizeof(KernelArgs) == 176, "__copy_image_default_kernel kernarg layout mismatch");
+
+    KernelArgs* args = (KernelArgs*)Allocate(dst_image_view->component, sizeof(KernelArgs));
+    if (args == nullptr) {
+      return fail_alloc();
+    }
+    memset(args, 0, sizeof(KernelArgs));
+
+    for (auto& img : args->src) img = src_image_view->Convert();
+    args->srcFormat = src_image_view->desc.geometry;
+    args->srcOrigin[0] = src_origin.x;
+    args->srcOrigin[1] = src_origin.y;
+    args->srcOrigin[2] = src_origin.z;
+
+    for (auto& img : args->dst) img = dst_image_view->Convert();
+    args->dstFormat = dst_image_view->desc.geometry;
+    args->dstOrigin[0] = dst_origin.x;
+    args->dstOrigin[1] = dst_origin.y;
+    args->dstOrigin[2] = dst_origin.z;
+
+    args_mem = args;
+    packet.kernarg_address = args;
+  } else {
+    struct KernelArgs {
+      uint64_t src[5];
+      int32_t srcFormat;
+      uint64_t dst[5];
+      int32_t dstFormat;
+      alignas(16) int32_t srcOrigin[4];
+      int32_t dstOrigin[4];
+      OCLHiddenArgs ocl;
+    };
+    static_assert(offsetof(KernelArgs, srcFormat) == 40, "copy image kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, dstFormat) == 88, "copy image kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, srcOrigin) == 96, "copy image kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, dstOrigin) == 112, "copy image kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, ocl) == 128, "copy image kernarg layout mismatch");
+
+    KernelArgs* args = (KernelArgs*)Allocate(dst_image_view->component, sizeof(KernelArgs));
+    if (args == nullptr) {
+      return fail_alloc();
+    }
+    memset(args, 0, sizeof(KernelArgs));
+
+    for (auto& img : args->src) img = src_image_view->Convert();
+    args->srcFormat = src_image_view->desc.geometry;
+    args->srcOrigin[0] = src_origin.x;
+    args->srcOrigin[1] = src_origin.y;
+    args->srcOrigin[2] = src_origin.z;
+
+    for (auto& img : args->dst) img = dst_image_view->Convert();
+    args->dstFormat = dst_image_view->desc.geometry;
+    args->dstOrigin[0] = dst_origin.x;
+    args->dstOrigin[1] = dst_origin.y;
+    args->dstOrigin[2] = dst_origin.z;
+
+    args_mem = args;
+    packet.kernarg_address = args;
   }
-  memset(args, 0, sizeof(KernelArgs));
-
-  for(auto& img : args->src)
-    img = src_image_view->Convert();
-  args->srcFormat = src_image_view->desc.geometry;
-  args->srcOrigin[0] = src_origin.x;
-  args->srcOrigin[1] = src_origin.y;
-  args->srcOrigin[2] = src_origin.z;
-
-  for(auto& img : args->dst)
-    img = dst_image_view->Convert();
-  args->dstFormat = dst_image_view->desc.geometry;
-  args->dstOrigin[0] = dst_origin.x;
-  args->dstOrigin[1] = dst_origin.y;
-  args->dstOrigin[2] = dst_origin.z;
-
-  packet.kernarg_address = args;
 
   // Setup packet dimension and working size.
   CalcWorkingSize(*src_image_view, *dst_image_view, size, packet);
@@ -583,7 +638,7 @@ hsa_status_t BlitKernel::CopyImage(
     Image::Destroy(dst_image_view);
   }
 
-  AMD::hsa_amd_memory_pool_free(args);
+  AMD::hsa_amd_memory_pool_free(args_mem);
 
   return status;
 }
@@ -603,40 +658,84 @@ hsa_status_t BlitKernel::FillImage(
   packet.private_segment_size = blit_code.private_segment_size_;
 
   // Setup kernel argument.
-  struct KernelArgs {
-    uint64_t image[5];
-    int32_t format;
-    uint32_t type;
-    uint32_t data[4];
-    int32_t origin[4];
-    OCLHiddenArgs ocl;
-  };
+  // __clear_image_kernel puts type right after format; __clear_image_1db_kernel
+  // puts type last, after origin.
+  void* args_mem = NULL;
 
-  KernelArgs* args = (KernelArgs*)Allocate(image.component, sizeof(KernelArgs));
-  if (args == nullptr) {
-    assert(false && "Failed to allocate kernel args");
-    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  if (image.desc.geometry != HSA_EXT_IMAGE_GEOMETRY_1DB) {
+    struct KernelArgs {
+      uint64_t image[5];
+      int32_t format;
+      uint32_t type;
+      uint32_t data[4];
+      int32_t origin[4];
+      OCLHiddenArgs ocl;
+    };
+    static_assert(offsetof(KernelArgs, format) == 40, "__clear_image_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, type) == 44, "__clear_image_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, data) == 48, "__clear_image_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, origin) == 64, "__clear_image_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, ocl) == 80, "__clear_image_kernel kernarg layout mismatch");
+    static_assert(sizeof(KernelArgs) == 136, "__clear_image_kernel kernarg layout mismatch");
+
+    KernelArgs* args = (KernelArgs*)Allocate(image.component, sizeof(KernelArgs));
+    if (args == nullptr) {
+      assert(false && "Failed to allocate kernel args");
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+    memset(args, 0, sizeof(KernelArgs));
+
+    for (auto& img : args->image) img = image.Convert();
+    args->format = image.desc.geometry;
+    for (int i = 0; i < 4; i++) args->data[i] = ((const uint32_t*)pattern)[i];
+    args->origin[0] = region.offset.x;
+    args->origin[1] = region.offset.y;
+    args->origin[2] = region.offset.z;
+    args->type = GetImageAccessType(image);
+
+    args_mem = args;
+    packet.kernarg_address = args;
+  } else {
+    struct KernelArgs {
+      uint64_t image[5];
+      int32_t format;
+      alignas(16) uint32_t data[4];
+      int32_t origin[4];
+      uint32_t type;
+      OCLHiddenArgs ocl;
+    };
+    static_assert(offsetof(KernelArgs, format) == 40, "__clear_image_1db_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, data) == 48, "__clear_image_1db_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, origin) == 64, "__clear_image_1db_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, type) == 80, "__clear_image_1db_kernel kernarg layout mismatch");
+    static_assert(offsetof(KernelArgs, ocl) == 88, "__clear_image_1db_kernel kernarg layout mismatch");
+    static_assert(sizeof(KernelArgs) == 144, "__clear_image_1db_kernel kernarg layout mismatch");
+
+    KernelArgs* args = (KernelArgs*)Allocate(image.component, sizeof(KernelArgs));
+    if (args == nullptr) {
+      assert(false && "Failed to allocate kernel args");
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+    memset(args, 0, sizeof(KernelArgs));
+
+    for (auto& img : args->image) img = image.Convert();
+    args->format = image.desc.geometry;
+    for (int i = 0; i < 4; i++) args->data[i] = ((const uint32_t*)pattern)[i];
+    args->origin[0] = region.offset.x;
+    args->origin[1] = region.offset.y;
+    args->origin[2] = region.offset.z;
+    args->type = GetImageAccessType(image);
+
+    args_mem = args;
+    packet.kernarg_address = args;
   }
-  memset(args, 0, sizeof(KernelArgs));
-
-  for(auto &img : args->image)
-    img = image.Convert();
-  args->format = image.desc.geometry;
-  for(int i=0; i<4; i++)
-    args->data[i] = ((const uint32_t*)pattern)[i];
-  args->origin[0] = region.offset.x;
-  args->origin[1] = region.offset.y;
-  args->origin[2] = region.offset.z;
-  args->type = GetImageAccessType(image);
-
-  packet.kernarg_address = args;
 
   // Setup packet dimension and working size.
   CalcWorkingSize(image, region.range, packet);
 
   hsa_status_t status = LaunchKernel(blit_queue, packet);
 
-  AMD::hsa_amd_memory_pool_free(args);
+  AMD::hsa_amd_memory_pool_free(args_mem);
 
   return status;
 }
