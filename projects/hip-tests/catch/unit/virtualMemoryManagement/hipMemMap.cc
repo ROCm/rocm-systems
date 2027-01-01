@@ -24,6 +24,10 @@
 
 #include "hip_vmm_common.hh"
 
+#if HT_WIN && HT_AMD
+#include <windows.h>
+#endif
+
 constexpr int N = (1 << 13);
 constexpr int num_buf = 3;
 constexpr int initializer = 0;
@@ -702,6 +706,14 @@ HIP_TEST_CASE(Unit_hipMemMap_MapPartialVMMMem) {
   accessDesc.flags = hipMemAccessFlagsProtReadWrite;
   std::fill(B_h.begin(), B_h.end(), initializer);
   HIP_CHECK(hipMemMap(ptrA, size_mem, 0, handle, 0));
+#if HT_WIN && HT_AMD
+  // With multiple GPUs, PAL used to commit the entire reservation in host memory.
+  // Mapping the first half must leave the second half uncommitted.
+  MEMORY_BASIC_INFORMATION info{};
+  const auto* unmapped = static_cast<const char*>(ptrA) + size_mem;
+  CHECK(VirtualQuery(unmapped, &info, sizeof(info)) == sizeof(info));
+  CHECK(info.State != MEM_COMMIT);
+#endif
   HIP_CHECK(hipMemSetAccess(ptrA, size_mem, &accessDesc, 1));
   HIP_CHECK(hipMemcpyHtoD(reinterpret_cast<hipDeviceptr_t>(ptrA), A_h.data(), buffer_size));
   HIP_CHECK(hipMemcpyDtoH(B_h.data(), reinterpret_cast<hipDeviceptr_t>(ptrA), buffer_size));
