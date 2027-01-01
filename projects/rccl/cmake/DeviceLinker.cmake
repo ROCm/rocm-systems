@@ -215,6 +215,8 @@ if(DL_DEVICE_PROFILE_RT)
       "Device Linker: failed to build profile section anchor bitcode.\n${_dl_anchor_err}")
   endif()
   set(DL_DEVICE_PROFILE_ANCHOR "${_dl_anchor_bc}")
+  # test/CMakeLists.txt links the same anchor into the instrumented test kernels.
+  set_property(GLOBAL PROPERTY RCCL_DEVICE_PROFILE_ANCHOR "${DL_DEVICE_PROFILE_ANCHOR}")
   message(STATUS "Device Linker: profile section anchor = ${DL_DEVICE_PROFILE_ANCHOR}")
 endif()
 
