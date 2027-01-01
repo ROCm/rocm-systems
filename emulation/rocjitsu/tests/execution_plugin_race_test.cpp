@@ -2623,6 +2623,21 @@ protected:
     return arrived(wave, source, cell, completes) || issue_raced;
   }
 
+  /// ds_atomic_barrier_arrive_rtn_b64 with an update of zero. It returns the
+  /// cell and leaves it unchanged, which the simulator still reports. Returns
+  /// whether it raced.
+  bool zero_update_arrive(int wave, uint32_t cell = kCell) {
+    const bool raced = issue_arrive(wave, Source::DsAtomic, cell);
+    const uint64_t state = lds_barrier_cell_init_state(1);
+    fixture.plugin_group_->onAmdgpuLdsBarrierArrived({.source = Source::DsAtomic,
+                                                      .cell_address = cell,
+                                                      .old_state = state,
+                                                      .new_state = state,
+                                                      .phase_completed = false},
+                                                     *waves[wave]);
+    return raced;
+  }
+
   /// How many times `needle` occurs in `text`.
   static int occurrences(std::string_view text, std::string_view needle) {
     int count = 0;
@@ -2675,6 +2690,61 @@ TEST_F(LdsBarrierCellRaceTest, RtnArriveHandsOffAPendingDsWrite) {
   EXPECT_FALSE(ds_read(1, kTile));
 }
 
+// The arrival returns a value on DSCNT. Issuing it cannot by itself make
+// an earlier DS read safe from an overwrite by a tensor load.
+TEST_F(LdsBarrierCellRaceTest, RtnArriveDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+// A second returning arrive reads the cell when it issues and sees the phase
+// the first one completed. That does not wait for the DS read either.
+TEST_F(LdsBarrierCellRaceTest, SecondRtnArriveDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+TEST_F(LdsBarrierCellRaceTest, RtnArriveAfterAPeerCompletesThePhaseDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic, kCell, /*completes=*/false));
+  EXPECT_FALSE(arrive(1, Source::DsAtomic, kCell, /*completes=*/true));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+// A tensor store can copy the tile out of LDS before the DS write lands.
+TEST_F(LdsBarrierCellRaceTest, SecondRtnArriveDoesNotDrainTheIssuersDsWrite) {
+  EXPECT_FALSE(ds_write(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_TRUE(tensor_store(0, {{.address = kTile, .bytes = 4}}));
+}
+
+TEST_F(LdsBarrierCellRaceTest, LoadOfTheCellDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(ds_read(0, kCell));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+TEST_F(LdsBarrierCellRaceTest, ZeroUpdateArriveDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(zero_update_arrive(0));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+TEST_F(LdsBarrierCellRaceTest, DscntWaitAfterTheArrivesDrainsTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  wait_dscnt(0, 0);
+  EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
 // The returning arrive reads the cell, so the wave whose arrival completes the
 // phase acquires it without a separate load.
 TEST_F(LdsBarrierCellRaceTest, RtnArriveThatCompletesThePhaseAcquiresIt) {
@@ -2707,6 +2777,39 @@ TEST_F(LdsBarrierCellRaceTest, TensorLoadWithoutAnArrivalRaces) {
   EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 16}}));
   EXPECT_FALSE(poll(1));
   EXPECT_TRUE(ds_read(1, kTile + 4));
+}
+
+// The issuing wave polls its own transfer's arrival, as a Gluon kernel that
+// waits on the mbarrier of its own tensor load does, and reads the tile with
+// no TENSORcnt wait.
+TEST_F(LdsBarrierCellRaceTest, TensorArrivalOrdersTheTransferForItsOwnWaveAfterAPoll) {
+  EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 16}}));
+  EXPECT_FALSE(arrived(0, Source::TensorDma, kCell, /*completes=*/true));
+  EXPECT_FALSE(poll(0));
+  EXPECT_FALSE(ds_read(0, kTile + 4));
+}
+
+TEST_F(LdsBarrierCellRaceTest, OwnTransferReadBeforePollingItsArrivalRaces) {
+  EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 16}}));
+  EXPECT_FALSE(arrived(0, Source::TensorDma, kCell, /*completes=*/true));
+  EXPECT_TRUE(ds_read(0, kTile + 4));
+}
+
+TEST_F(LdsBarrierCellRaceTest, AsyncArriveOrdersTheLoadForItsOwnWaveAfterAPoll) {
+  EXPECT_FALSE(async_load(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::AsyncDsAtomic));
+  EXPECT_FALSE(poll(0));
+  EXPECT_FALSE(ds_read(0, kTile));
+}
+
+// The plugin ignores the arrival report of an update of zero, so the wave
+// acquires the phase only through the read when the instruction issues.
+TEST_F(LdsBarrierCellRaceTest, ZeroUpdateArrivePollsTheWavesOwnTensorArrival) {
+  EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 16}}));
+  EXPECT_FALSE(arrived(0, Source::TensorDma, kCell, /*completes=*/true));
+  EXPECT_FALSE(zero_update_arrive(0));
+  wait_dscnt(0, 0);
+  EXPECT_FALSE(ds_read(0, kTile + 4));
 }
 
 // A tensor load, a TENSORcnt wait, then an async arrive: the arrive releases
@@ -15471,6 +15574,22 @@ protected:
     wait_dscnt(0);
   }
 
+  /// Wave 0 stores to LDS tile `kTile`, waits, issues a flush and arrives at
+  /// barrier cell `kCell` without waiting again. If `peer_polls`, wave 1
+  /// polls the cell. Both waves pass a workgroup barrier and wave 0 copies
+  /// the tile.
+  void flush_handed_back_then_copy(bool peer_polls) {
+    ds_write(0, kTile);
+    wait_dscnt(0);
+    flush_or(0);
+    arrive(0, Source::DsAtomic);
+    if (peer_polls) {
+      poll(1);
+    }
+    barrier();
+    tensor_store(0, {{.address = kTile, .bytes = 16}});
+  }
+
   static constexpr uint32_t kFlushAddress = 0x3fc;
   static constexpr std::array<uint32_t, 6> kFlushAddresses{
       kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress};
@@ -15692,6 +15811,19 @@ TEST_F(LdsFlushTest, WaitedFlushHandedOffThroughABarrierCellCovers) {
 
 TEST_F(LdsFlushTest, StoreHandedOffThroughABarrierCellNeedsAFlush) {
   handoff_then_copy(/*flush=*/false, /*wait_before_the_copy=*/true);
+  EXPECT_EQ(reports(0), 1u);
+}
+
+// Wave 1 polls the phase that wave 0's arrival completed and passes it back
+// through a workgroup barrier, so wave 0's own flush covers its copy without
+// a DS wait.
+TEST_F(LdsFlushTest, FlushHandedBackThroughAWaveThatPolledCovers) {
+  flush_handed_back_then_copy(/*peer_polls=*/true);
+  EXPECT_EQ(reports(0), 0u);
+}
+
+TEST_F(LdsFlushTest, FlushNotPolledByAnotherWaveDoesNotCoverItsWavesCopy) {
+  flush_handed_back_then_copy(/*peer_polls=*/false);
   EXPECT_EQ(reports(0), 1u);
 }
 
