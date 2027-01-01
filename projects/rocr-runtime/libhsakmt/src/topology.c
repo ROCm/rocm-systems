@@ -54,6 +54,7 @@
 #define NUM_OF_DGPU_HEAPS 3
 
 
+/* Processor vendor from /proc/cpuinfo, -1 while (or if) it is not known */
 static int processor_vendor = -1;
 /* Supported System Vendors */
 enum SUPPORTED_PROCESSOR_VENDORS {
@@ -61,11 +62,13 @@ enum SUPPORTED_PROCESSOR_VENDORS {
 	AUTHENTIC_AMD,
 	IBM_POWER
 };
-/* Adding newline to make the search easier */
+/* x86 vendor_id strings. POWER has no vendor_id line; it is identified
+ * from the "cpu" line instead, so its entry is only a name.
+ */
 static const char *supported_processor_vendor_name[] = {
-	"GenuineIntel\n",
-	"AuthenticAMD\n",
-	"\n"			// POWER requires a different search method
+	"GenuineIntel",
+	"AuthenticAMD",
+	"IBM POWER"
 };
 
 
@@ -300,7 +303,10 @@ static const struct hsa_gfxip_table gfxip_lookup_table[] = {
 /* information from /proc/cpuinfo */
 struct proc_cpuinfo {
 	uint32_t proc_num; /* processor */
-	uint32_t apicid; /* apicid */
+	/* The CPU id KFD uses for cpu_core_id_base: the APIC ID on x86 and the
+	 * Linux CPU number on other architectures.
+	 */
+	uint32_t apicid;
 	char model_name[HSA_PUBLIC_NAME_SIZE]; /* model name */
 };
 
@@ -502,13 +508,6 @@ static int get_cpu_cache_info(const char *prefix, struct proc_cpuinfo *cpuinfo,
 	int idx, num_idx, n;
 	HsaCacheProperties *this_cache;
 	char path[256], str[256];
-	bool is_power9 = false;
-
-	if (processor_vendor == IBM_POWER) {
-		if (strcmp(cpuinfo[0].model_name, "POWER9") == 0) {
-			is_power9 = true;
-		}
-	}
 
 	this_cache = cpu_ci->cache_prop;
 	num_idx = cpu_ci->num_caches;
@@ -516,26 +515,17 @@ static int get_cpu_cache_info(const char *prefix, struct proc_cpuinfo *cpuinfo,
 		/* If this cache is shared by multiple CPUs, we only need
 		 * to list it in the first CPU.
 		 */
-		if (is_power9) {
-			// POWER9 has SMT4
-			if (cpu_ci->proc_num & 0x3) {
-				/* proc is not 0,4,8,etc.  Skip and reduce the cache count. */
-				--cpu_ci->num_caches;
-				continue;
-			}
-		} else {
-			snprintf(path, 256, "%s/index%d/shared_cpu_list", prefix, idx);
-			/* shared_cpu_list is shown as n1,n2... or n1-n2,n3-n4...
-			 * For both cases, this cache is listed to proc n1 only.
-			 */
-			fscanf_dec(path, (uint32_t *)&n);
-			if (cpu_ci->proc_num != n) {
-				/* proc is not n1. Skip and reduce the cache count. */
-				--cpu_ci->num_caches;
-				continue;
-			}
-			this_cache->ProcessorIdLow = cpuinfo[cpu_ci->proc_num].apicid;
+		snprintf(path, 256, "%s/index%d/shared_cpu_list", prefix, idx);
+		/* shared_cpu_list is shown as n1,n2... or n1-n2,n3-n4...
+		 * For both cases, this cache is listed to proc n1 only.
+		 */
+		fscanf_dec(path, (uint32_t *)&n);
+		if (cpu_ci->proc_num != n) {
+			/* proc is not n1. Skip and reduce the cache count. */
+			--cpu_ci->num_caches;
+			continue;
 		}
+		this_cache->ProcessorIdLow = cpuinfo[cpu_ci->proc_num].apicid;
 
 		/* CacheLevel */
 		snprintf(path, 256, "%s/index%d/level", prefix, idx);
@@ -563,9 +553,13 @@ static int get_cpu_cache_info(const char *prefix, struct proc_cpuinfo *cpuinfo,
 		/* CacheAssociativity */
 		snprintf(path, 256, "%s/index%d/ways_of_associativity", prefix, idx);
 		fscanf_dec(path, &this_cache->CacheAssociativity);
-		/* CacheLinesPerTag */
+		/* CacheLinesPerTag. The kernel creates this file only when
+		 * the architecture fills it in (x86 does, POWER does not), so a
+		 * missing file is not an error.
+		 */
 		snprintf(path, 256, "%s/index%d/physical_line_partition", prefix, idx);
-		fscanf_dec(path, &this_cache->CacheLinesPerTag);
+		if (!access(path, R_OK))
+			fscanf_dec(path, &this_cache->CacheLinesPerTag);
 		/* CacheSiblings */
 		snprintf(path, 256, "%s/index%d/shared_cpu_map", prefix, idx);
 		fscanf_str(path, str, sizeof(str));
@@ -636,23 +630,62 @@ static HSAKMT_STATUS topology_get_cpu_model_name(HsaNodeProperties *props,
 	return HSAKMT_STATUS_ERROR;
 }
 
-static int topology_search_processor_vendor(const char *processor_name)
+static int topology_search_processor_vendor(const char *vendor_id)
 {
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_LEN(supported_processor_vendor_name); i++) {
-		if (!strcmp(processor_name, supported_processor_vendor_name[i]))
+		if (!strcmp(vendor_id, supported_processor_vendor_name[i]))
 			return i;
-		if (!strcmp(processor_name, "POWER9, altivec supported\n"))
-			return IBM_POWER;
 	}
 	return -1;
+}
+
+/* cpuinfo_split_line - split a "key<whitespace>: value\n" line of
+ *			/proc/cpuinfo in place
+ * Return: false if the line has no ':' (e.g. the blank line between CPUs)
+ */
+static bool cpuinfo_split_line(char *line, char **key, char **value)
+{
+	char *colon = strchr(line, ':');
+	char *end;
+
+	if (!colon)
+		return false;
+
+	*colon = '\0';
+	for (end = colon; end > line && isspace((unsigned char)end[-1]); end--)
+		end[-1] = '\0';
+
+	*value = colon + 1;
+	while (isspace((unsigned char)**value))
+		(*value)++;
+	(*value)[strcspn(*value, "\r\n")] = '\0';
+
+	*key = line;
+	return true;
+}
+
+static void cpuinfo_set_model_name(struct proc_cpuinfo *cpuinfo,
+				   const char *name, size_t len)
+{
+	if (len > HSA_PUBLIC_NAME_SIZE - 1)
+		len = HSA_PUBLIC_NAME_SIZE - 1;
+	memcpy(cpuinfo->model_name, name, len);
+	cpuinfo->model_name[len] = '\0';
 }
 
 /* topology_parse_cpuinfo - Parse /proc/cpuinfo and fill up required
  *			topology information
  * cpuinfo [OUT]: output buffer to hold cpu information
  * num_procs: number of processors the output buffer can hold
+ *
+ * The fields used differ by architecture:
+ *   x86:     "vendor_id", "model name", "apicid"
+ *   powerpc: "cpu", e.g. "POWER9 (raw), altivec supported"
+ *   arm:     "model name" on 32-bit kernels only; arm64 has no name field
+ * Keys are matched exactly, so x86 keys such as "cpu family" or "cpu MHz"
+ * never match the powerpc "cpu" key.
  */
 static HSAKMT_STATUS topology_parse_cpuinfo(struct proc_cpuinfo *cpuinfo,
 					    uint32_t num_procs)
@@ -660,9 +693,8 @@ static HSAKMT_STATUS topology_parse_cpuinfo(struct proc_cpuinfo *cpuinfo,
 	HSAKMT_STATUS ret = HSAKMT_STATUS_SUCCESS;
 	FILE *fd;
 	char read_buf[256];
-	char *p;
+	char *key, *value;
 	uint32_t proc = 0;
-	size_t p_len;
 	const char *proc_cpuinfo_path = "/proc/cpuinfo";
 
 	if (!cpuinfo) {
@@ -677,107 +709,69 @@ static HSAKMT_STATUS topology_parse_cpuinfo(struct proc_cpuinfo *cpuinfo,
 		return HSAKMT_STATUS_ERROR;
 	}
 
-#ifdef __PPC64__
-	char *p2;
-
-	/* Each line in /proc/cpuinfo that read_buf is constructed, the format
-	 * is like this:
-	 * "token       : value\n"
-	 * where token is our target like vendor_id, model name, apicid ...
-	 * and value is the answer
-	 */
 	while (fgets(read_buf, sizeof(read_buf), fd)) {
+		if (!cpuinfo_split_line(read_buf, &key, &value))
+			continue;
+
 		/* processor number */
-		if (!strncmp("processor	", read_buf, sizeof("processor	") - 1)) {
-			p = strchr(read_buf, ':');
-			p += 2; /* remove ": " */
-			proc = atoi(p);
+		if (!strcmp(key, "processor")) {
+			proc = atoi(value);
 			if (proc >= num_procs) {
 				pr_warn("cpuinfo contains processor %d larger than %u\n",
 					proc, num_procs);
 				ret = HSAKMT_STATUS_NO_MEMORY;
 				goto exit;
 			}
+			/* KFD's cpu_core_id_base is the Linux CPU number on
+			 * non-x86; x86 overrides this with the "apicid" line.
+			 */
+			cpuinfo[proc].apicid = proc;
 			continue;
 		}
 
-		/* vendor name / model name */
-		if (!strncmp("cpu	", read_buf, sizeof("cpu	") - 1) &&
-			(processor_vendor == -1)) {
-			p = strchr(read_buf, ':');
-			p += 2; /* remove ": " */
-			processor_vendor = topology_search_processor_vendor(p);
+		/* vendor name (x86) */
+		if (!strcmp(key, "vendor_id")) {
+			if (processor_vendor == -1)
+				processor_vendor = topology_search_processor_vendor(value);
+			continue;
+		}
 
-			p2 = strchr(p, ',');
-			if (p2 != NULL) {
-				p2++;
-				*p2 = 0;
-			}
-			if (strlen(p) < HSA_PUBLIC_NAME_SIZE) {
-				/* -1 to remove \n from p */
-				strncpy(cpuinfo[proc].model_name, p, strlen(p) - 1);
-				cpuinfo[proc].model_name[strlen(p) - 1] = '\0';
-			} else
-				strncpy(cpuinfo[proc].model_name, p, HSA_PUBLIC_NAME_SIZE);
+		/* model name (x86, 32-bit arm) */
+		if (!strcmp(key, "model name")) {
+			cpuinfo_set_model_name(&cpuinfo[proc], value, strlen(value));
+			continue;
+		}
+
+		/* apicid (x86) */
+		if (!strcmp(key, "apicid")) {
+			cpuinfo[proc].apicid = atoi(value);
+			continue;
+		}
+
+		/* powerpc: "POWER9 (raw), altivec supported". Keep the chip
+		 * name only, i.e. up to the first space or comma.
+		 */
+		if (!strcmp(key, "cpu")) {
+			cpuinfo_set_model_name(&cpuinfo[proc], value,
+					       strcspn(value, " ,"));
+			if (processor_vendor == -1 && !strncmp(value, "POWER", 5))
+				processor_vendor = IBM_POWER;
 			continue;
 		}
 	}
-#else
-	/* Each line in /proc/cpuinfo that read_buf is constructed, the format
-	 * is like this:
-	 * "token       : value\n"
-	 * where token is our target like vendor_id, model name, apicid ...
-	 * and value is the answer
-	 */
-	while (fgets(read_buf, sizeof(read_buf), fd)) {
-		/* processor number */
-		if (!strncmp("processor", read_buf, sizeof("processor") - 1)) {
-			p = strchr(read_buf, ':');
-			p += 2; /* remove ": " */
-			proc = atoi(p);
-			if (proc >= num_procs) {
-				pr_warn("cpuinfo contains processor %d larger than %u\n",
-					proc, num_procs);
-				ret = HSAKMT_STATUS_NO_MEMORY;
-				goto exit;
-			}
-			continue;
-		}
-
-		/* vendor name */
-		if (!strncmp("vendor_id", read_buf, sizeof("vendor_id") - 1) &&
-			(processor_vendor == -1)) {
-			p = strchr(read_buf, ':');
-			p += 2; /* remove ": " */
-			processor_vendor = topology_search_processor_vendor(p);
-			continue;
-		}
-
-		/* model name */
-		if (!strncmp("model name", read_buf, sizeof("model name") - 1)) {
-			p = strchr(read_buf, ':');
-			p += 2; /* remove ": " */
-			p_len = strlen(p);
-			if (p_len > HSA_PUBLIC_NAME_SIZE)
-				p_len = HSA_PUBLIC_NAME_SIZE;
-			memcpy(cpuinfo[proc].model_name, p, p_len);
-			cpuinfo[proc].model_name[p_len - 1] = '\0';
-			continue;
-		}
-
-		/* apicid */
-		if (!strncmp("apicid", read_buf, sizeof("apicid") - 1)) {
-			p = strchr(read_buf, ':');
-			p += 2; /* remove ": " */
-			cpuinfo[proc].apicid = atoi(p);
-		}
-	}
-#endif
 
 	if (processor_vendor < 0) {
-		pr_err("Failed to get Processor Vendor. Setting to %s",
+#if defined(__x86_64__) || defined(__i386__)
+		pr_err("Failed to get Processor Vendor. Setting to %s\n",
 			supported_processor_vendor_name[GENUINE_INTEL]);
 		processor_vendor = GENUINE_INTEL;
+#else
+		/* Not an error: only x86 and POWER report a vendor here.
+		 * Leave it unknown rather than claim an x86 vendor.
+		 */
+		pr_debug("Processor vendor not reported in %s\n",
+			 proc_cpuinfo_path);
+#endif
 	}
 
 exit:
@@ -1115,12 +1109,13 @@ static void topology_destroy_temp_cpu_cache_list(
  *		inside this function: cpu_ci list and cache_prop under each
  *		cpu_ci. Must call topology_destroy_temp_cpu_cache_list to free
  *		the memory after the information is copied.
- *	@node [IN] CPU node number
+ *	@node [IN] KFD CPU node number
+ *	@numa_node [IN] Linux NUMA node id of that KFD node
  *	@cpuinfo [IN] /proc/cpuinfo data
  *	@temp_cpu_ci_list [OUT] cpu-cache-info list with data filled
  * Return: total number of caches under this CPU node
  */
-static int topology_create_temp_cpu_cache_list(int node,
+static int topology_create_temp_cpu_cache_list(int node, int numa_node,
 	struct proc_cpuinfo *cpuinfo, cpu_cacheinfo_t **temp_cpu_ci_list)
 {
 	/* Get max path size from /sys/devices/system/node/node%d/%s/cache
@@ -1149,13 +1144,7 @@ static int topology_create_temp_cpu_cache_list(int node,
 	*temp_cpu_ci_list = NULL;
 
 	/* Get info from /sys/devices/system/node/nodeX/cpuY/cache */
-	int node_real = node;
-	if (processor_vendor == IBM_POWER) {
-		if (!strcmp(cpuinfo[0].model_name, "POWER9")) {
-			node_real = node * 8;
-		}
-	}
-	snprintf(node_dir, MAXPATHSIZE, "/sys/devices/system/node/node%d", node_real);
+	snprintf(node_dir, MAXPATHSIZE, "/sys/devices/system/node/node%d", numa_node);
 	/* Other than cpuY folders, this dir also has cpulist and cpumap */
 	max_cpus = num_subdirs(node_dir, "cpu");
 	if (max_cpus <= 0) {
@@ -1211,29 +1200,91 @@ exit:
 	return cache_cnt;
 }
 
+/* topology_get_cpu_numa_node - Find the Linux NUMA node of a KFD CPU node
+ *	KFD creates one CPU node for each online NUMA node that has CPUs and
+ *	numbers them 0, 1, 2... in NUMA node order. The KFD node index is the
+ *	Linux NUMA node id only if the NUMA ids are contiguous, and they are not
+ *	always: a two-socket POWER9 has NUMA nodes 0 and 8, and CPU-less nodes
+ *	leave gaps on other systems. Use the NUMA node of the KFD node's first
+ *	CPU (cpu_core_id_base) instead.
+ *	@cpu_core_id_base [IN] CComputeIdLo of the KFD CPU node
+ *	@cpuinfo [IN] /proc/cpuinfo data, maps the id to a Linux CPU number
+ *	@num_procs [IN] number of entries in cpuinfo
+ * Return: Linux NUMA node id, or -1 if it cannot be determined
+ */
+static int topology_get_cpu_numa_node(uint32_t cpu_core_id_base,
+				      struct proc_cpuinfo *cpuinfo,
+				      uint32_t num_procs)
+{
+	char path[64];
+	DIR *dirp;
+	struct dirent *dir;
+	uint32_t cpu;
+	int numa_node = -1;
+
+	for (cpu = 0; cpu < num_procs; cpu++)
+		if (cpuinfo[cpu].apicid == cpu_core_id_base)
+			break;
+	if (cpu == num_procs)
+		return -1;
+
+	/* With CONFIG_NUMA, /sys/devices/system/cpu/cpuN has a nodeM link */
+	snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%u", cpu);
+	dirp = opendir(path);
+	if (!dirp)
+		return -1;
+	while ((dir = readdir(dirp)) != NULL) {
+		if (!strncmp(dir->d_name, "node", 4) && isdigit(dir->d_name[4])) {
+			numa_node = atoi(&dir->d_name[4]);
+			break;
+		}
+	}
+	closedir(dirp);
+
+	return numa_node;
+}
+
 /* topology_get_cpu_cache_props - Read CPU cache information from sysfs
- *	@node [IN] CPU node number
+ *	@node [IN] KFD CPU node number
  *	@cpuinfo [IN] /proc/cpuinfo data
- *	@tbl [OUT] the node table to fill up
+ *	@num_procs [IN] number of entries in cpuinfo
+ *	@tbl [IN/OUT] the node table to fill up
  * Return: HSAKMT_STATUS_SUCCESS in success or error number in failure
  */
 static HSAKMT_STATUS topology_get_cpu_cache_props(int node,
-			struct proc_cpuinfo *cpuinfo, node_props_t *tbl)
+			struct proc_cpuinfo *cpuinfo, uint32_t num_procs,
+			node_props_t *tbl)
 {
 	HSAKMT_STATUS ret = HSAKMT_STATUS_SUCCESS;
 	cpu_cacheinfo_t *cpu_ci_list = NULL;
 	uint32_t n, cache_cnt, i;
 	cpu_cacheinfo_t *cpu_ci;
 	HsaCacheProperties *this_cache;
+	int numa_node;
+
+	numa_node = topology_get_cpu_numa_node(tbl->node.CComputeIdLo,
+					       cpuinfo, num_procs);
+	if (numa_node < 0) {
+		/* No NUMA in sysfs, or the CPU was not found in cpuinfo.
+		 * Assume the ids match, as before.
+		 */
+		pr_debug("No NUMA node found for CPU node %d, using node%d\n",
+			 node, node);
+		numa_node = node;
+	} else {
+		pr_debug("CPU node %d (cpu_core_id_base %u) is NUMA node %d\n",
+			 node, tbl->node.CComputeIdLo, numa_node);
+	}
 
 	tbl->node.NumCaches = topology_create_temp_cpu_cache_list(
-					node, cpuinfo, &cpu_ci_list);
+					node, numa_node, cpuinfo, &cpu_ci_list);
 	if (!tbl->node.NumCaches) {
 		/* For "Intel Meteor lake Mobile", the cache info is not in sysfs,
 		 * That means /sys/devices/system/node/node%d/%s/cache is not exist.
 		 * here AMD will not black this issue.
 		 */
-		pr_debug("CPU cache info is not available for node %d \n", node);
+		pr_debug("CPU cache info is not available for node %d (NUMA node %d)\n",
+			 node, numa_node);
 		goto exit;
 	}
 
@@ -1596,7 +1647,7 @@ retry:
 				}
 			} else if (!temp_props[i].node.KFDGpuID) { /* a CPU node */
 				ret = topology_get_cpu_cache_props(
-						i, cpuinfo, &temp_props[i]);
+						i, cpuinfo, num_procs, &temp_props[i]);
 				if (ret != HSAKMT_STATUS_SUCCESS) {
 					free_properties(temp_props, i + 1);
 					goto err;
