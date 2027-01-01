@@ -54,17 +54,12 @@ struct IndirectCallFixup {
   uint64_t source_call_offset = 0;           ///< Source offset of the setpc/swappc consumer.
   uint64_t source_target_offset = 0;         ///< Recovered source branch target offset.
   uint16_t source_call_sreg = 0;             ///< Low SGPR the consumer reads the PC pair from.
-  /// @brief Low SGPR of the pair the builder range itself writes.
+  /// @brief Low SGPR of the pair written by the original GETPC.
   ///
-  /// @details Usually the same pair the consumer reads, and for a plain getpc/add/swappc chain
-  /// it always is. A lane-banked dispatcher breaks the two apart: it builds the address in a
-  /// scratch pair, stashes it with `v_writelane_b32`, and restores it into the consumer's pair
-  /// with `v_readlane_b32` much later. patch_recovered_builder_fixups regenerates only the add
-  /// half of the builder and leaves the original `s_getpc_b64` where it is, so the replacement
-  /// has to name the pair that getpc writes. Naming the consumer's pair instead emits an add
-  /// against a getpc that wrote a different register: it corrupts the consumer's pair, breaks
-  /// the stash the dispatcher still reads back, and leaves a getpc/add pairing that the next
-  /// translation's relocation lattice reads as a code address naming no body at all.
+  /// @details Relocation leaves GETPC in place and regenerates the arithmetic
+  /// on this pair. A dispatcher can stash the result in a VGPR lane and read
+  /// it back into a different consumer pair. When the arithmetic itself writes
+  /// a different pair, the in-place replacement is unsafe.
   uint16_t source_builder_sreg = 0;
   bool source_is_call = false; ///< Whether the consumer is a call-like swappc.
   /// @brief True when recovery cannot represent every target of this consumer,
@@ -73,8 +68,9 @@ struct IndirectCallFixup {
   /// be replaced with a direct transfer window — an unconstrained path would be
   /// redirected to a concrete target it never dynamically reaches.
   bool source_incomplete = false;
-  /// The CFG can use a known PC even when its arithmetic spans other instructions.
-  /// In that case the complete interval cannot be replaced during relocation.
+  /// True when the builder is a contiguous update of the GETPC pair. The CFG
+  /// can use the target even if replacing the range would erase an intervening
+  /// instruction or write the result to the wrong pair.
   bool source_recovery_contiguous = true;
   /// @brief True when the recovery range contains an `s_wait_xcnt` the replacement
   /// must reproduce. The canonical builder overwrites the whole range and writes
@@ -123,12 +119,9 @@ struct PcAddressBuilder {
   /// producer cannot be made relocation-correct and must clear any whole-scope
   /// relocation invariant that depends on it.
   bool resolved = false;
-  /// @brief True when [source_recovery_begin_offset, source_recovery_end_offset)
-  /// holds only the builder's own arithmetic, with no unrelated instruction
-  /// between steps. The relocation patcher rewrites that interval as one
-  /// contiguous run and NOPs the remainder, so a non-contiguous range would
-  /// erase an intervening instruction. A non-contiguous producer cannot back a
-  /// whole-scope relocation invariant even though its final value is known.
+  /// @brief True when the range is a contiguous update of the GETPC pair.
+  /// A whole-scope relocation must be able to replace the range in place,
+  /// even when the final value is known.
   bool contiguous = true;
   /// @brief True when two observations of this producer disagreed on its value.
   ///

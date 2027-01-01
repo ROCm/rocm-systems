@@ -1274,7 +1274,8 @@ TextRelocationResult patch_recovered_builder_fixups(std::vector<uint8_t> &text,
   for (const IndirectCallFixup &fixup : layout.recovered_builder_fixups) {
     if (!fixup.source_recovery_contiguous) {
       return relocation_error(fixup.source_call_offset,
-                              "cannot replace a PC builder containing unrelated instructions");
+                              "cannot replace a PC builder containing unrelated instructions "
+                              "or writing a separate SGPR pair");
     }
     auto target_target = target_for_source_offset(layout, fixup.source_target_offset);
     if (!target_target) {

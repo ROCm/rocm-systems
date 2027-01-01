@@ -1092,9 +1092,7 @@ scope_relocatable_pc_builders(std::span<BasicBlock *const> blocks) {
       if (!builder.resolved) {
         return std::nullopt;
       }
-      // A non-contiguous range holds an unrelated instruction between builder
-      // steps. patch_recovered_builder_fixups NOPs the whole range, so rewriting
-      // it would erase that instruction. Fail the proof closed instead.
+      // Relocation replaces the whole range with an update to the GETPC pair.
       if (!builder.contiguous) {
         return std::nullopt;
       }
@@ -3928,7 +3926,8 @@ TranslatedCodeObject BinaryTranslator::translate_impl(const AmdGpuCodeObject &ob
       if (single_effective_target) {
         consumer.window_fixup = first;
         const bool contiguous_builder =
-            consumer.fixups.size() == 1 && first.source_getpc_offset >= sizeof(uint32_t) &&
+            consumer.fixups.size() == 1 && first.source_recovery_contiguous &&
+            first.source_getpc_offset >= sizeof(uint32_t) &&
             first.source_recovery_begin_offset == first.source_getpc_offset + sizeof(uint32_t) &&
             builder_runs_into_consumer(text, first.source_recovery_end_offset,
                                        first.source_call_offset, guest_arch_) &&

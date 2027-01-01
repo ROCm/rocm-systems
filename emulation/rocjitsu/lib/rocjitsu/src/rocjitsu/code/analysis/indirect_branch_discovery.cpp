@@ -24,6 +24,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -198,11 +199,9 @@ struct PcValue {
   uint16_t source_sreg = 0;
   uint64_t source_recovery_begin_offset = 0;
   uint64_t source_recovery_end_offset = 0;
-  /// @brief False once a non-chain instruction was observed inside the recovery
-  /// range. patch_recovered_builder_fixups NOPs the whole
-  /// [begin, end) interval as one contiguous run, so a gap instruction between
-  /// two builder steps would be erased. A value that stops being contiguous can
-  /// never regain the property, so any later delta step keeps it false.
+  /// @brief False once a builder step skips an instruction or changes pairs.
+  /// Relocation replaces the whole range with one update to the GETPC pair,
+  /// so later steps cannot make such a range safe to rewrite.
   bool contiguous = true;
   /// @brief True between a split low `s_add_u32` and the `s_addc_u32` that closes it.
   ///
@@ -226,6 +225,7 @@ struct TempDeltaPattern {
   int64_t delta = 0;
   uint64_t end_offset = 0;
   size_t instruction_count = 0;
+  uint16_t result_pair = 0;
 };
 
 /// @brief Compact SGPR-only write mask for the indirect-PC recovery pass.
@@ -1102,147 +1102,6 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
 }
 
 [[nodiscard]] bool sop1_same_sreg(const Instruction &inst, uint32_t word,
-                                  amdgpu::Operation operation, uint16_t sreg);
-
-[[nodiscard]] std::optional<TempDeltaPattern> match_temp_add_pattern(const AnalysisContext &ctx,
-                                                                     size_t index,
-                                                                     size_t last_index,
-                                                                     uint16_t pair_lo) {
-  // Match:
-  //   s_add_i32 tmp, literal, 4
-  //   [s_delay_alu]
-  //   s_add_u32 pair_lo, pair_lo, tmp
-  //   s_addc_u32 pair_hi, pair_hi, 0
-  //
-  // A one-instruction transfer cannot model this because the low-half add reads
-  // a temporary whose value is not part of the lattice. Recognizing the compact
-  // idiom as a single transfer lets the block scan keep tracking the pair
-  // without adding arbitrary scalar-value analysis.
-  if (index + 2 > last_index) {
-    return std::nullopt;
-  }
-
-  size_t low_index = index + 1;
-  if (ctx.insts[low_index]->amdgpu_operation() == amdgpu::Operation::S_DELAY_ALU) {
-    ++low_index;
-  }
-  const size_t high_index = low_index + 1;
-  if (high_index > last_index) {
-    return std::nullopt;
-  }
-
-  const auto add_i32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::AddI32);
-  const auto add_u32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::AddU32);
-  const auto addc_u32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::AddcU32);
-  if (!add_i32_opcode || !add_u32_opcode || !addc_u32_opcode) {
-    return std::nullopt;
-  }
-
-  const Instruction &temp_inst = *ctx.insts[index];
-  const Instruction &low_inst = *ctx.insts[low_index];
-  const Instruction &high_inst = *ctx.insts[high_index];
-  const uint32_t temp_word = ctx.facts[index].word;
-  const uint32_t low_word = ctx.facts[low_index].word;
-  const uint32_t high_word = ctx.facts[high_index].word;
-  const auto temp_sdst = static_cast<uint16_t>((temp_word >> 16) & 0x7fu);
-  if (!ctx.has_sgprs(temp_sdst, 1) || temp_sdst == pair_lo ||
-      temp_sdst == static_cast<uint16_t>(pair_lo + 1)) {
-    return std::nullopt;
-  }
-
-  uint32_t literal = 0;
-  if (!sop2_literal_inline_to_sreg(temp_inst, temp_word,
-                                   text_word_at(ctx.text, temp_inst.src_loc() + sizeof(uint32_t)),
-                                   *add_i32_opcode, temp_sdst, kInlineInt4, literal)) {
-    return std::nullopt;
-  }
-  const int64_t delta = static_cast<int32_t>(literal + 4u);
-  if (delta < 0) {
-    return std::nullopt;
-  }
-  if (!sop2_sreg_inline_to_sreg(low_inst, low_word, *add_u32_opcode, pair_lo, pair_lo, temp_sdst)) {
-    return std::nullopt;
-  }
-  if (!sop2_sreg_inline_zero_to_sreg(high_inst, high_word, *addc_u32_opcode,
-                                     static_cast<uint16_t>(pair_lo + 1),
-                                     static_cast<uint16_t>(pair_lo + 1))) {
-    return std::nullopt;
-  }
-
-  return TempDeltaPattern{
-      .delta = delta,
-      .end_offset = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
-      .instruction_count = high_index - index + 1,
-  };
-}
-
-[[nodiscard]] std::optional<TempDeltaPattern> match_temp_sub_pattern(const AnalysisContext &ctx,
-                                                                     size_t index,
-                                                                     size_t last_index,
-                                                                     uint16_t pair_lo) {
-  // Match:
-  //   s_add_i32  tmp, literal, 4
-  //   s_abs_i32  tmp, tmp
-  //   s_sub_u32  pair_lo, pair_lo, tmp
-  //   s_subb_u32 pair_hi, pair_hi, 0
-  //
-  // This is the straight-line negative half of the signed PC-delta template.
-  // The actual delta is still the signed `literal + 4`; the abs/sub pair is
-  // just the encoding sequence used when that delta is negative.
-  if (index + 3 > last_index) {
-    return std::nullopt;
-  }
-
-  const auto add_i32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::AddI32);
-  const auto sub_u32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::SubU32);
-  const auto subb_u32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::SubbU32);
-  if (!add_i32_opcode || !sub_u32_opcode || !subb_u32_opcode) {
-    return std::nullopt;
-  }
-
-  const Instruction &temp_inst = *ctx.insts[index];
-  const Instruction &abs_inst = *ctx.insts[index + 1];
-  const Instruction &low_inst = *ctx.insts[index + 2];
-  const Instruction &high_inst = *ctx.insts[index + 3];
-  const uint32_t temp_word = ctx.facts[index].word;
-  const auto temp_sdst = static_cast<uint16_t>((temp_word >> 16) & 0x7fu);
-  if (!ctx.has_sgprs(temp_sdst, 1) || temp_sdst == pair_lo ||
-      temp_sdst == static_cast<uint16_t>(pair_lo + 1)) {
-    return std::nullopt;
-  }
-
-  uint32_t literal = 0;
-  if (!sop2_literal_inline_to_sreg(temp_inst, temp_word,
-                                   text_word_at(ctx.text, temp_inst.src_loc() + sizeof(uint32_t)),
-                                   *add_i32_opcode, temp_sdst, kInlineInt4, literal)) {
-    return std::nullopt;
-  }
-  const int64_t delta = static_cast<int32_t>(literal + 4u);
-  if (delta > 0) {
-    return std::nullopt;
-  }
-  if (!sop1_same_sreg(abs_inst, ctx.facts[index + 1].word, amdgpu::Operation::S_ABS_I32,
-                      temp_sdst)) {
-    return std::nullopt;
-  }
-  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[index + 2].word, *sub_u32_opcode, pair_lo,
-                                pair_lo, temp_sdst)) {
-    return std::nullopt;
-  }
-  if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[index + 3].word, *subb_u32_opcode,
-                                     static_cast<uint16_t>(pair_lo + 1),
-                                     static_cast<uint16_t>(pair_lo + 1))) {
-    return std::nullopt;
-  }
-
-  return TempDeltaPattern{
-      .delta = delta,
-      .end_offset = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
-      .instruction_count = 4,
-  };
-}
-
-[[nodiscard]] bool sop1_same_sreg(const Instruction &inst, uint32_t word,
                                   amdgpu::Operation operation, uint16_t sreg) {
   if (inst.size() != sizeof(uint32_t)) {
     return false;
@@ -1254,6 +1113,90 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
     return false;
   }
   return ((word >> 16) & 0x7fu) == sreg && (word & 0xffu) == sreg;
+}
+
+enum class DeltaOp { Add, Subtract };
+
+[[nodiscard]] std::optional<uint16_t> match_temp_delta_pair(const AnalysisContext &ctx,
+                                                            size_t low_index, size_t high_index,
+                                                            uint16_t pair_lo, uint16_t temp,
+                                                            DeltaOp op) {
+  const bool add = op == DeltaOp::Add;
+  const auto low_opcode =
+      scalar_sop2_opcode(ctx.arch, add ? ScalarSop2Op::AddU32 : ScalarSop2Op::SubU32);
+  const auto high_opcode =
+      scalar_sop2_opcode(ctx.arch, add ? ScalarSop2Op::AddcU32 : ScalarSop2Op::SubbU32);
+  const uint32_t low_word = ctx.facts[low_index].word;
+  const auto result = static_cast<uint16_t>((low_word >> 16) & 0x7fu);
+  if (result != pair_lo) {
+    // TensileLite can reuse the offset temporary as the low half of the target.
+    // CDNA5 PC transfers require even-aligned pairs, so distinct pairs cannot overlap.
+    if (ctx.arch != rocjitsu::IsaFamily::Cdna5 || result != temp || pair_lo % 2 != 0 ||
+        result % 2 != 0 || !ctx.has_sgprs(result, 2)) {
+      return std::nullopt;
+    }
+  }
+
+  if (!low_opcode || !high_opcode ||
+      !sop2_sreg_inline_to_sreg(*ctx.insts[low_index], low_word, *low_opcode, result, pair_lo,
+                                temp) ||
+      !sop2_sreg_inline_zero_to_sreg(*ctx.insts[high_index], ctx.facts[high_index].word,
+                                     *high_opcode, result + 1, pair_lo + 1)) {
+    return std::nullopt;
+  }
+  return result;
+}
+
+[[nodiscard]] std::optional<TempDeltaPattern> match_temp_delta_pattern(const AnalysisContext &ctx,
+                                                                       size_t index,
+                                                                       size_t last_index,
+                                                                       uint16_t pair_lo) {
+  // The compact form materializes a signed displacement just before the
+  // low/high arithmetic. A backward jump takes its absolute value and subtracts.
+  if (index + 2 > last_index) {
+    return std::nullopt;
+  }
+  const auto add_i32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::AddI32);
+  const Instruction &temp_inst = *ctx.insts[index];
+  const uint32_t temp_word = ctx.facts[index].word;
+  const auto temp = static_cast<uint16_t>((temp_word >> 16) & 0x7fu);
+  if (!add_i32_opcode || !ctx.has_sgprs(temp, 1) || temp == pair_lo || temp == pair_lo + 1) {
+    return std::nullopt;
+  }
+  uint32_t literal = 0;
+  if (!sop2_literal_inline_to_sreg(temp_inst, temp_word,
+                                   text_word_at(ctx.text, temp_inst.src_loc() + sizeof(uint32_t)),
+                                   *add_i32_opcode, temp, kInlineInt4, literal)) {
+    return std::nullopt;
+  }
+
+  const int64_t delta = static_cast<int32_t>(literal + 4u);
+  size_t low_index = index + 1;
+  const Instruction &next = *ctx.insts[low_index];
+  const bool subtract =
+      sop1_same_sreg(next, ctx.facts[low_index].word, amdgpu::Operation::S_ABS_I32, temp);
+  if ((subtract && delta > 0) || (!subtract && delta < 0)) {
+    return std::nullopt;
+  }
+  if (subtract || next.amdgpu_operation() == amdgpu::Operation::S_DELAY_ALU) {
+    ++low_index;
+  }
+  const size_t high_index = low_index + 1;
+  if (high_index > last_index) {
+    return std::nullopt;
+  }
+  const auto result = match_temp_delta_pair(ctx, low_index, high_index, pair_lo, temp,
+                                            subtract ? DeltaOp::Subtract : DeltaOp::Add);
+  if (!result) {
+    return std::nullopt;
+  }
+  const Instruction &high_inst = *ctx.insts[high_index];
+  return TempDeltaPattern{
+      .delta = delta,
+      .end_offset = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
+      .instruction_count = high_index - index + 1,
+      .result_pair = *result,
+  };
 }
 
 [[nodiscard]] bool apply_low_literal_update(const Instruction &inst, uint32_t word,
@@ -1749,12 +1692,7 @@ void finalize_block_transfers(AnalysisBlock &block, const BlockState &state,
 
 std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const AnalysisBlock &block,
                                                    size_t index, BlockState &state) {
-  // The common PC builder sometimes materializes the low-half delta in a
-  // temporary SGPR immediately before adding/subtracting it into the tracked
-  // pair. Looking at each instruction independently would see the low-half edit
-  // as a write from an unknown SGPR and would kill the pair. Matching the whole
-  // idiom as one transfer preserves precision while keeping the lattice small:
-  // the temporary itself is never added to the dataflow state.
+  // Match the whole sequence so the temporary need not be tracked in the lattice.
   for (uint16_t pair_lo : state.active_pairs()) {
     const PcValue *value = state.builder(pair_lo);
     // These idioms overwrite SCC before their own low/high adjustment, so
@@ -1762,226 +1700,96 @@ std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const A
     if (value == nullptr || value->pending_high_carry) {
       continue;
     }
-    // The matched idiom's first instruction must start where the recorded range
-    // ends, or an unmodeled instruction sits inside the range that the patcher
-    // would NOP-erase along with the builder. Mark the value non-contiguous so
-    // the whole-scope proof declines to rewrite that range.
+    const auto pattern = match_temp_delta_pattern(ctx, index, block.last_index, pair_lo);
+    if (!pattern) {
+      continue;
+    }
+
+    PcValue updated = *value;
+    updated.offset += pattern->delta;
+    updated.source_recovery_end_offset = pattern->end_offset;
     const bool adjacent = ctx.insts[index]->src_loc() == value->source_recovery_end_offset;
-    if (auto pattern = match_temp_add_pattern(ctx, index, block.last_index, pair_lo)) {
-      PcValue updated = *value;
-      updated.offset += pattern->delta;
-      updated.source_recovery_end_offset = pattern->end_offset;
-      updated.contiguous = updated.contiguous && adjacent;
+    updated.contiguous = updated.contiguous && adjacent && pattern->result_pair == pair_lo;
 
-      for (size_t i = 0; i < pattern->instruction_count; ++i) {
-        invalidate_written_sgprs(ctx, index + i, state, pair_lo);
-      }
-      state.set_builder(pair_lo, updated);
-      return pattern->instruction_count;
+    for (size_t i = 0; i < pattern->instruction_count; ++i) {
+      invalidate_written_sgprs(ctx, index + i, state, pair_lo);
     }
-    if (auto pattern = match_temp_sub_pattern(ctx, index, block.last_index, pair_lo)) {
-      PcValue updated = *value;
-      updated.offset += pattern->delta;
-      updated.source_recovery_end_offset = pattern->end_offset;
-      updated.contiguous = updated.contiguous && adjacent;
-
-      for (size_t i = 0; i < pattern->instruction_count; ++i) {
-        invalidate_written_sgprs(ctx, index + i, state, pair_lo);
-      }
-      state.set_builder(pair_lo, updated);
-      return pattern->instruction_count;
-    }
+    state.set_builder(pattern->result_pair, updated);
+    return pattern->instruction_count;
   }
   return std::nullopt;
 }
 
-[[nodiscard]] std::optional<size_t>
-match_signed_delta_add_consumer(const AnalysisContext &ctx, size_t first_index, size_t last_index,
-                                uint16_t pair_lo, uint16_t tmp_sreg) {
-  // Match the positive half of the compiler-emitted signed PC-delta template:
-  //
-  //   s_add_u32  pair_lo, pair_lo, tmp
-  //   s_addc_u32 pair_hi, pair_hi, 0
-  //   s_setpc_b64 pair
-  //
-  // The temporary was materialized before the conditional branch that selected
-  // this block. We deliberately do not add that temporary to the general
-  // lattice; this helper is only for the complete signed-delta template where
-  // the sibling subtract block proves both paths are the same static target.
-  const auto add_u32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::AddU32);
-  const auto addc_u32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::AddcU32);
-  if (!add_u32_opcode || !addc_u32_opcode) {
-    return std::nullopt;
-  }
+struct SignedDeltaArm {
+  size_t setpc_index = 0;
+  size_t high_index = 0;
+  uint16_t result_pair = 0;
+  bool skipped_xcnt = false;
+};
 
-  const auto is_gfx1250_padding = [&](size_t index) {
+[[nodiscard]] std::optional<SignedDeltaArm>
+match_signed_delta_arm(const AnalysisContext &ctx, size_t first_index, size_t last_index,
+                       uint16_t pair_lo, uint16_t temp, DeltaOp op) {
+  const auto is_padding = [&](size_t index) {
     if (ctx.arch != rocjitsu::IsaFamily::Cdna5) {
       return false;
     }
     const Instruction &inst = *ctx.insts[index];
-    // The gfx1250 sequence drains XCNT before an instruction prefetch. The
-    // shader manual defines S_WAIT_XCNT as a counter wait, so neither it nor
-    // the prefetch changes the PC pair or the signed-delta temporary. This
-    // block is the conditional branch target, so it lies past the recovery
-    // range and keeps both instructions verbatim; the predicate only skips them
-    // while locating the arithmetic and set-PC consumer. The subtract half sits
-    // inside the range and has to reproduce its drain -- see
-    // match_signed_delta_sub_consumer.
     if (inst.amdgpu_operation() == amdgpu::Operation::S_WAIT_XCNT ||
         inst.amdgpu_operation() == amdgpu::Operation::S_PREFETCH_INST_PC_REL) {
       return true;
     }
-    // The compiler also emits a scalar immediate move to configure the
-    // prefetch. It is safe to skip only when its destination is outside the
-    // getpc pair being proven AND is not tmp_sreg — a move into tmp_sreg would
-    // change the value the following s_add/s_abs consumes while recovery keeps
-    // computing the target from the original literal.
+    // A move configuring the prefetch must preserve both the PC and the displacement.
     if (inst.amdgpu_operation() != amdgpu::Operation::S_MOV_B32 ||
         inst.size() != sizeof(uint32_t)) {
       return false;
     }
     const uint16_t dst = static_cast<uint16_t>((ctx.facts[index].word >> 16) & 0x7fu);
-    return dst != pair_lo && dst != static_cast<uint16_t>(pair_lo + 1u) && dst != tmp_sreg;
+    return dst != pair_lo && dst != pair_lo + 1 && dst != temp;
   };
 
+  // Only the padding before the subtract arm lies inside the replacement range.
+  // Relocation must reproduce any XCNT drain there before reusing the PC pair.
+  bool skipped_xcnt = false;
   size_t low_index = first_index;
-  while (low_index <= last_index && is_gfx1250_padding(low_index)) {
+  while (low_index <= last_index && is_padding(low_index)) {
+    skipped_xcnt =
+        skipped_xcnt || ctx.insts[low_index]->amdgpu_operation() == amdgpu::Operation::S_WAIT_XCNT;
     ++low_index;
   }
-  if (low_index > last_index) {
-    return std::nullopt;
+  if (op == DeltaOp::Subtract) {
+    if (low_index > last_index || !sop1_same_sreg(*ctx.insts[low_index], ctx.facts[low_index].word,
+                                                  amdgpu::Operation::S_ABS_I32, temp)) {
+      return std::nullopt;
+    }
+    ++low_index;
   }
-  const Instruction &low_inst = *ctx.insts[low_index];
 
   size_t high_index = low_index + 1;
-  while (high_index <= last_index && is_gfx1250_padding(high_index)) {
+  while (op == DeltaOp::Add && high_index <= last_index && is_padding(high_index)) {
     ++high_index;
   }
   if (high_index > last_index) {
     return std::nullopt;
   }
-  const Instruction &high_inst = *ctx.insts[high_index];
+  const auto result = match_temp_delta_pair(ctx, low_index, high_index, pair_lo, temp, op);
+  if (!result) {
+    return std::nullopt;
+  }
 
+  // The padding check protects the original PC and temporary, but a move
+  // after the carry could overwrite the high half of a separate result.
   size_t setpc_index = high_index + 1;
-  while (setpc_index <= last_index && is_gfx1250_padding(setpc_index)) {
+  while (*result == pair_lo && setpc_index <= last_index && is_padding(setpc_index)) {
     ++setpc_index;
   }
-  if (setpc_index > last_index) {
+  if (setpc_index > last_index || ctx.facts[setpc_index].setpc_ssrc != result) {
     return std::nullopt;
   }
-  const Instruction &setpc_inst = *ctx.insts[setpc_index];
-  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[low_index].word, *add_u32_opcode, pair_lo,
-                                pair_lo, tmp_sreg)) {
-    return std::nullopt;
-  }
-  if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[high_index].word, *addc_u32_opcode,
-                                     static_cast<uint16_t>(pair_lo + 1),
-                                     static_cast<uint16_t>(pair_lo + 1))) {
-    return std::nullopt;
-  }
-  auto setpc_sreg =
-      scalar_pc_sreg(ctx.arch, setpc_inst, ctx.facts[setpc_index].word, ScalarPcOp::SetPc64);
-  if (!setpc_sreg || *setpc_sreg != pair_lo) {
-    return std::nullopt;
-  }
-  return setpc_index;
-}
-
-/// @brief Negative half of the signed PC-delta template, as matched in one block.
-struct SignedDeltaSubMatch {
-  size_t setpc_index = 0;    ///< Index of the subtract half's set-PC consumer.
-  uint64_t recovery_end = 0; ///< One-past-end source byte of the recovery range.
-  bool skipped_xcnt = false; ///< The range holds an `s_wait_xcnt` the rewrite must reproduce.
-};
-
-[[nodiscard]] std::optional<SignedDeltaSubMatch>
-match_signed_delta_sub_consumer(const AnalysisContext &ctx, size_t first_index, size_t last_index,
-                                uint16_t pair_lo, uint16_t tmp_sreg) {
-  // Match the negative half of the same signed PC-delta template:
-  //
-  //   s_abs_i32  tmp, tmp
-  //   s_sub_u32  pair_lo, pair_lo, tmp
-  //   s_subb_u32 pair_hi, pair_hi, 0
-  //   s_setpc_b64 pair
-  //
-  // The recovery range returned here is contiguous from the original getpc
-  // through this subtract half. Relocation rewrites that first range once; the
-  // add-half fixup shares the range only so translation knows its setpc was
-  // statically accounted for.
-  const auto sub_u32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::SubU32);
-  const auto subb_u32_opcode = scalar_sop2_opcode(ctx.arch, ScalarSop2Op::SubbU32);
-  if (!sub_u32_opcode || !subb_u32_opcode) {
-    return std::nullopt;
-  }
-
-  const auto is_gfx1250_padding = [&](size_t index) {
-    if (ctx.arch != rocjitsu::IsaFamily::Cdna5) {
-      return false;
-    }
-    const Instruction &inst = *ctx.insts[index];
-    if (inst.amdgpu_operation() == amdgpu::Operation::S_WAIT_XCNT ||
-        inst.amdgpu_operation() == amdgpu::Operation::S_PREFETCH_INST_PC_REL) {
-      return true;
-    }
-    // Skip a prefetch-config move only when it clobbers neither the getpc pair
-    // nor tmp_sreg (whose value s_abs_i32/s_sub_u32 below consume).
-    if (inst.amdgpu_operation() != amdgpu::Operation::S_MOV_B32 ||
-        inst.size() != sizeof(uint32_t)) {
-      return false;
-    }
-    const uint16_t dst = static_cast<uint16_t>((ctx.facts[index].word >> 16) & 0x7fu);
-    return dst != pair_lo && dst != static_cast<uint16_t>(pair_lo + 1u) && dst != tmp_sreg;
-  };
-
-  // Padding skipped ahead of the subtract half lies inside the recovery range,
-  // which patch_recovered_builder_fixups overwrites with the canonical builder
-  // and NOP-fills. Losing the prefetch and its configuration move only costs a
-  // hint, but the canonical builder writes the same pair the XCNT drain orders,
-  // so the rewrite has to reproduce the drain.
-  size_t abs_index = first_index;
-  bool skipped_xcnt = false;
-  while (abs_index <= last_index && is_gfx1250_padding(abs_index)) {
-    skipped_xcnt =
-        skipped_xcnt || ctx.insts[abs_index]->amdgpu_operation() == amdgpu::Operation::S_WAIT_XCNT;
-    ++abs_index;
-  }
-  if (abs_index + 3 > last_index) {
-    return std::nullopt;
-  }
-  const Instruction &abs_inst = *ctx.insts[abs_index];
-  const Instruction &low_inst = *ctx.insts[abs_index + 1];
-  const Instruction &high_inst = *ctx.insts[abs_index + 2];
-  size_t setpc_index = abs_index + 3;
-  while (setpc_index <= last_index && is_gfx1250_padding(setpc_index)) {
-    ++setpc_index;
-  }
-  if (setpc_index > last_index) {
-    return std::nullopt;
-  }
-  const Instruction &setpc_inst = *ctx.insts[setpc_index];
-  if (!sop1_same_sreg(abs_inst, ctx.facts[abs_index].word, amdgpu::Operation::S_ABS_I32,
-                      tmp_sreg)) {
-    return std::nullopt;
-  }
-  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[abs_index + 1].word, *sub_u32_opcode, pair_lo,
-                                pair_lo, tmp_sreg)) {
-    return std::nullopt;
-  }
-  if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[abs_index + 2].word, *subb_u32_opcode,
-                                     static_cast<uint16_t>(pair_lo + 1),
-                                     static_cast<uint16_t>(pair_lo + 1))) {
-    return std::nullopt;
-  }
-  auto setpc_sreg =
-      scalar_pc_sreg(ctx.arch, setpc_inst, ctx.facts[setpc_index].word, ScalarPcOp::SetPc64);
-  if (!setpc_sreg || *setpc_sreg != pair_lo) {
-    return std::nullopt;
-  }
-  return SignedDeltaSubMatch{
-      .setpc_index = setpc_index,
-      .recovery_end = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
-      .skipped_xcnt = skipped_xcnt,
-  };
+  return SignedDeltaArm{.setpc_index = setpc_index,
+                        .high_index = high_index,
+                        .result_pair = *result,
+                        .skipped_xcnt = skipped_xcnt};
 }
 
 bool try_apply_pair_update(AnalysisContext &ctx, size_t index, BlockState &state) {
@@ -4044,21 +3852,20 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
   //   s_cbranch_scc1 add_half
   // sub_half:
   //   s_abs_i32 tmp, tmp
-  //   s_sub_u32 pair_lo, pair_lo, tmp
-  //   s_subb_u32 pair_hi, pair_hi, 0
-  //   s_setpc_b64 pair
+  //   s_sub_u32  dst_lo, pair_lo, tmp
+  //   s_subb_u32 dst_hi, pair_hi, 0
+  //   s_setpc_b64 dst
   // add_half:
-  //   s_add_u32 pair_lo, pair_lo, tmp
-  //   s_addc_u32 pair_hi, pair_hi, 0
-  //   s_setpc_b64 pair
+  //   s_add_u32 dst_lo, pair_lo, tmp
+  //   s_addc_u32 dst_hi, pair_hi, 0
+  //   s_setpc_b64 dst
   //
   // The temporary crosses a conditional branch, but only inside this closed
   // template. Tracking arbitrary temporary SGPR values would enlarge the
   // lattice and make every scalar write relevant. Instead, match the whole
-  // template structurally and recover both consumers to the same target. The
-  // add-half fixup intentionally reuses the subtract-half recovery range; final
-  // relocation rewrites that contiguous range once and then ignores the
-  // duplicate builder range.
+  // template structurally and recover both consumers to the same target.
+  // Both arms must use the same destination. For an in-place update, relocation
+  // replaces the range through the subtract arm once for both consumers.
   std::unordered_map<uint64_t, size_t> block_by_offset;
   block_by_offset.reserve(blocks.size());
   for (size_t block_index = 0; block_index < blocks.size(); ++block_index) {
@@ -4136,8 +3943,7 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
         if (index == block.last_index + 1 && last.src_loc() + last.size() == blocks[next].offset &&
             predecessors[next].size() == 1 && predecessors[next].front() == arm &&
             !is_external_root(next, external_entries, predecessors, entry_policy) &&
-            scalar_pc_sreg(ctx.arch, *ctx.insts[index], ctx.facts[index].word,
-                           ScalarPcOp::SetPc64)) {
+            ctx.facts[index].setpc_ssrc) {
           return index;
         }
       }
@@ -4145,13 +3951,14 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
     };
     const size_t sub = sub_block_it->second;
     const size_t add = add_block_it->second;
-    auto sub_consumer = match_signed_delta_sub_consumer(ctx, blocks[sub].first_index, arm_end(sub),
-                                                        *pair_lo, tmp_sreg);
-    auto add_consumer = match_signed_delta_add_consumer(ctx, blocks[add].first_index, arm_end(add),
-                                                        *pair_lo, tmp_sreg);
-    if (!sub_consumer || !add_consumer) {
+    const auto sub_arm = match_signed_delta_arm(ctx, blocks[sub].first_index, arm_end(sub),
+                                                *pair_lo, tmp_sreg, DeltaOp::Subtract);
+    const auto add_arm = match_signed_delta_arm(ctx, blocks[add].first_index, arm_end(add),
+                                                *pair_lo, tmp_sreg, DeltaOp::Add);
+    if (!sub_arm || !add_arm || sub_arm->result_pair != add_arm->result_pair) {
       continue;
     }
+    const uint16_t result_pair = sub_arm->result_pair;
 
     const size_t entry_index = block_by_offset.at(entry.offset);
     const auto closed_arm = [&](size_t arm) {
@@ -4169,30 +3976,27 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
                                 ((compare_word >> 8) & 0xffu) == kInlineInt0;
     const bool temporary_preserves_pair =
         tmp_sreg != *pair_lo && tmp_sreg != static_cast<uint16_t>(*pair_lo + 1);
-    const bool incomplete = !sign_predicate || !temporary_preserves_pair ||
-                            !closed_arm(sub_block_it->second) || !closed_arm(add_block_it->second);
+    const bool incomplete =
+        !sign_predicate || !temporary_preserves_pair || !closed_arm(sub) || !closed_arm(add);
 
     const uint64_t getpc_next = getpc_inst.src_loc() + static_cast<uint64_t>(getpc_inst.size());
+    const Instruction &sub_high = *ctx.insts[sub_arm->high_index];
     PcValue value{
         .offset = static_cast<int64_t>(getpc_next) + static_cast<int32_t>(literal + 4u),
         .source_getpc_offset = getpc_inst.src_loc(),
         .source_sreg = *pair_lo,
         .source_recovery_begin_offset = getpc_next,
-        .source_recovery_end_offset = sub_consumer->recovery_end,
+        .source_recovery_end_offset = sub_high.src_loc() + static_cast<uint64_t>(sub_high.size()),
+        .contiguous = result_pair == *pair_lo,
     };
 
-    // Both consumers name the same range, so both must ask for the same
-    // replacement: patch_recovered_builder_fixups rewrites it once and requires
-    // the duplicate to agree.
-    if (auto fixup = fixup_for_value(ctx, sub_consumer->setpc_index, *pair_lo, value)) {
-      fixup->source_incomplete = incomplete;
-      fixup->source_requires_xcnt_drain = sub_consumer->skipped_xcnt;
-      append_unique_indexed(recovered, recovered_index, *fixup);
-    }
-    if (auto fixup = fixup_for_value(ctx, *add_consumer, *pair_lo, value)) {
-      fixup->source_incomplete = incomplete;
-      fixup->source_requires_xcnt_drain = sub_consumer->skipped_xcnt;
-      append_unique_indexed(recovered, recovered_index, *fixup);
+    // Both consumers must describe the same replacement for the shared range.
+    for (size_t index : {sub_arm->setpc_index, add_arm->setpc_index}) {
+      if (auto fixup = fixup_for_value(ctx, index, result_pair, value)) {
+        fixup->source_incomplete = incomplete;
+        fixup->source_requires_xcnt_drain = sub_arm->skipped_xcnt;
+        append_unique_indexed(recovered, recovered_index, *fixup);
+      }
     }
   }
 }
