@@ -1846,6 +1846,14 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     uint32_t coord_engine,
     uint32_t max_engines,
     const size_t* dst_size_list) {
+  // A zero-size entry would make one engine's submitter refuse it after other
+  // engines' bodies are already live, stranding the caller's completion signal.
+  // Refuse it before anything is submitted. Swaps chunk by the larger side.
+  for (uint32_t d = 0; d < num_entries; ++d) {
+    const size_t b = dst_size_list ? dst_size_list[d] : size_list[d];
+    if (size_list[d] == 0 && b == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
   if (profiling_enabled())
     out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
 
