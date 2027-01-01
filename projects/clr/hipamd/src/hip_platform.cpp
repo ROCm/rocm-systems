@@ -362,6 +362,9 @@ void __hipUnregisterFatBinary(void** modules) {
           device->WaitForHsaAsyncHandlersIdle();
         }
       }
+      for (const auto& hipDevice : g_devices) {
+        hipDevice->DrainDeferredReleases();
+      }
     });
   }
   hipError_t err = PlatformState::Instance().StatCO().RemoveFatBinary(fat_binary_modules);
