@@ -2848,9 +2848,14 @@ int rj_internal_arith_v_mad_mixhi_f16_w64_gfx950(uint64_t flags, uint64_t exec_m
                                                  const uint32_t *c, uint32_t *trapsts);
 
 // Packed FP32 FMA uses two VGPRs per operand and independent whole-word selectors.
-// RJ_INTERNAL_ARITH_PK_* flags select/negate each FP32 result's inputs and optionally clamp. Loose
-// permits native arithmetic. bit_exact_strict and bit_exact_strict_with_fp_status are unsupported;
-// FP status is unused.
+// RJ_INTERNAL_ARITH_PK_* flags select/negate each FP32 result's inputs and optionally clamp.
+// On gfx942 (MI300X) and gfx950 (MI350X), all semantics modes (loose, bit_exact_best_effort,
+// bit_exact_strict, and bit_exact_strict_with_fp_status) succeed: guest rounding, FP32_DENORM,
+// MODE.IEEE sNaN handling, DX10_CLAMP NaN clamping, and unbounded-exponent tininess apply, and
+// bit_exact_strict_with_fp_status sticky-ORs per-half TRAPSTS causes (0x3b) across active lanes
+// when RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF is set and RJ_INTERNAL_ARITH_PK_CLAMP is clear (null
+// trapsts with non-zero exec_mask returns RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS). gfx1250 remains
+// loose-only (strict modes return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS).
 int rj_internal_arith_v_pk_fma_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
@@ -2864,8 +2869,9 @@ int rj_internal_arith_v_pk_fma_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mas
                                                const uint32_t *const *a, const uint32_t *const *b,
                                                const uint32_t *const *c, uint32_t *excp_flag_user);
 
-// Packed FP32 ADD/MUL have the same paired layout and selectors as packed FMA, excluding C
-// modifiers.
+// Packed FP32 ADD/MUL share packed FMA's paired layout, selectors, and gfx942/gfx950 strict and
+// TRAPSTS (0x3b, DX10_CLAMP/CLAMP-gated) contracts, excluding C modifiers (MUL judges tininess
+// after rounding to 24 bits with an unbounded exponent; gfx1250 remains loose-only).
 int rj_internal_arith_v_pk_add_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,

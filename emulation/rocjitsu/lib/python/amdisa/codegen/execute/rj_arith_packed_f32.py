@@ -35,8 +35,22 @@ def gen_packed_f32(ctx: ExecuteContext) -> str | None:
         'execute_packed_fma32' if len(ctx.src_ops) == 3 else 'execute_packed_binary32'
     )
     operands = ', '.join([ctx.dst_ops[0], *ctx.src_ops])
+    prefix = ''
+    if ctx.arch_name == 'cdna2':
+        prefix = (
+            '  if (!wf.exec()) {\n'
+            '    return;\n'
+            '  }\n'
+            '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;\n'
+            '  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||\n'
+            '      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+            '    wf.report_instruction_execution_error(\n'
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+            '    return;\n'
+            '  }\n'
+        )
     return (
-        '  const uint64_t modifiers = ' + ' |\n      '.join(terms) + ';\n'
+        prefix + '  const uint64_t modifiers = ' + ' |\n      '.join(terms) + ';\n'
         f'  amdgpu::arith::{helper}(wf, ' + wave32 + ', ' + wave64 + ',\n'
         '      wf.cu().arithmetic_flags(), modifiers, '
         + operands

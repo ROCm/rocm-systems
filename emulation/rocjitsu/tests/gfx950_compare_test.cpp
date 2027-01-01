@@ -307,12 +307,37 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
   EXPECT_EQ(wave->trapsts(), 0x40U | expected_causes);
   EXPECT_EQ(wave->pending_alu_causes(), expected_causes);
 
-  // Decoded V_PK_ADD_F32 in BitExactStrictWithFpStatus rejects cleanly without altering TRAPSTS.
+  // An error-returning callback rejects cleanly without altering TRAPSTS or pending causes.
   wave->set_trapsts(0x40U);
   wave->clear_pending_alu_causes();
-  EXPECT_TRUE(cu->execute_instruction(&inst, *wave).failed());
+  auto rejecting_binary64 =
+      +[](uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+          const uint32_t *const *,
+          uint32_t *) -> int { return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS; };
+  amdgpu::arith::execute_packed_binary32(*wave, nullptr, rejecting_binary64,
+                                         wave->cu().arithmetic_flags(), 0, *inst.dst_operand(0),
+                                         *inst.src_operand(0), *inst.src_operand(1), true);
+  EXPECT_TRUE(wave->instruction_execution_failed());
   EXPECT_EQ(wave->trapsts(), 0x40U);
   EXPECT_EQ(wave->pending_alu_causes(), 0U);
+
+  // Decoded gfx950 V_PK_ADD_F32 now succeeds in BitExactStrictWithFpStatus and commits TRAPSTS.
+  auto pk_decoded = decoder->decode_window(cdna4::build_vop3p(
+      cdna4::kVPkAddF32Vop3p, {.vdst = 4, .src0 = 256, .src1 = 258, .op_sel_hi = 3}));
+  ASSERT_TRUE(pk_decoded.succeeded());
+  wave->clear_instruction_execution_error();
+  wave->set_mode_raw(0x2f0U);
+  wave->set_trapsts(0x40U);
+  wave->clear_pending_alu_causes();
+  cu->write_vgpr(wave->vgpr_alloc().base + 0, 0, 0x3f7fffffU);
+  cu->write_vgpr(wave->vgpr_alloc().base + 1, 0, 0x7f800001U);
+  cu->write_vgpr(wave->vgpr_alloc().base + 2, 0, 0x00800000U);
+  cu->write_vgpr(wave->vgpr_alloc().base + 3, 0, 0x3f800000U);
+  ASSERT_TRUE(cu->execute_instruction(pk_decoded.value().get(), *wave).succeeded());
+  EXPECT_EQ(cu->read_vgpr(wave->vgpr_alloc().base + 4, 0), 0x3f7fffffU);
+  EXPECT_EQ(cu->read_vgpr(wave->vgpr_alloc().base + 5, 0), 0x7fc00001U);
+  EXPECT_EQ(wave->trapsts(), 0x40U | expected_causes);
+  EXPECT_EQ(wave->pending_alu_causes(), expected_causes);
   wave->halt();
 }
 } // namespace rocjitsu

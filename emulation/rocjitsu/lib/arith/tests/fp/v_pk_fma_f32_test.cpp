@@ -69,14 +69,60 @@ template <int Lanes, typename Function> void check(Function function, bool legac
       const uint32_t *b[] = {b_words[0], b_words[1]};
       const uint32_t *c[] = {c_words[0], c_words[1]};
       uint32_t *d[] = {result[0], result[1]};
-      ASSERT_EQ(function(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ieee, 1, 0, d, a,
-                         b, c, nullptr),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      uint32_t status = 0x55U;
+      const uint64_t flags =
+          cpu |
+          (legacy_ieee_mode ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                  RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
+                            : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
+          ieee;
+      ASSERT_EQ(function(flags, 1, 0, d, a, b, c, &status), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_GT(result[0][0] & 0x7fffffffU, 0x7f800000U);
-      if (!legacy_ieee_mode || ieee != 0) {
+      if (legacy_ieee_mode && ieee == 0) {
+        EXPECT_EQ(result[0][0], 0x7f800123U);
+      } else {
         EXPECT_NE(result[0][0] & 0x00400000U, 0u);
       }
       EXPECT_GT(result[1][0] & 0x7fffffffU, 0x7f800000U);
+      EXPECT_EQ(status, legacy_ieee_mode ? (0x55U | RJ_INTERNAL_ARITH_EXCEPTION_INVALID) : 0x55U);
+    }
+    if (legacy_ieee_mode) {
+      // Split INEXACT in lane 0 (low word) and sNaN INVALID in the last lane (high word) with
+      // IEEE=0, and verify isolated 0 * +Inf + min_subnormal raises INVALID (0x01) without
+      // INPUT_DENORM (measured on MI300X gfx942).
+      uint32_t a_words[2][Lanes] = {}, b_words[2][Lanes] = {}, c_words[2][Lanes] = {};
+      uint32_t result[2][Lanes] = {};
+      a_words[0][0] = 0x3f7fffffU;
+      b_words[0][0] = 0x00800000U;
+      c_words[0][0] = 0xbf800000U;
+      a_words[1][Lanes - 1] = 0x7f800123U;
+      b_words[1][Lanes - 1] = 0x3f800000U;
+      const uint32_t *a[] = {a_words[0], a_words[1]};
+      const uint32_t *b[] = {b_words[0], b_words[1]};
+      const uint32_t *c[] = {c_words[0], c_words[1]};
+      uint32_t *d[] = {result[0], result[1]};
+      uint32_t status = 0x40U;
+      const uint64_t split_exec = 1ULL | (1ULL << (Lanes - 1));
+      const uint64_t m0f0 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                            RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+      ASSERT_EQ(function(m0f0, split_exec, 0, d, a, b, c, &status), RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(result[0][0], 0xbf800000U);
+      EXPECT_EQ(result[1][Lanes - 1], 0x7f800123U);
+      EXPECT_EQ(status, 0x61U);
+
+      uint32_t iso_a[2][Lanes] = {}, iso_b[2][Lanes] = {}, iso_c[2][Lanes] = {};
+      uint32_t iso_d[2][Lanes] = {};
+      iso_b[0][0] = 0x7f800000U;
+      iso_c[0][0] = 0x00000001U;
+      const uint32_t *ia[] = {iso_a[0], iso_a[1]};
+      const uint32_t *ib[] = {iso_b[0], iso_b[1]};
+      const uint32_t *ic[] = {iso_c[0], iso_c[1]};
+      uint32_t *id[] = {iso_d[0], iso_d[1]};
+      status = 0U;
+      ASSERT_EQ(function(m0f0 | RJ_INTERNAL_ARITH_FP_IEEE_MODE, 1, 0, id, ia, ib, ic, &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(iso_d[0][0], 0xffc00000U);
+      EXPECT_EQ(status, RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
     }
   }
   EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, 0, nullptr, nullptr,
@@ -88,11 +134,19 @@ template <int Lanes, typename Function> void check(Function function, bool legac
   for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     EXPECT_EQ(function(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+              legacy_ieee_mode ? RJ_INTERNAL_ARITH_SUCCESS
+                               : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+  }
+  if (legacy_ieee_mode) {
+    EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1, 0, nullptr,
+                       nullptr, nullptr, nullptr, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   }
 }
 } // namespace
 
 TEST(PackedFmaF32, Gfx942Wave32) { check<32>(rj_internal_arith_v_pk_fma_f32_w32_gfx942, true); }
 TEST(PackedFmaF32, Gfx942Wave64) { check<64>(rj_internal_arith_v_pk_fma_f32_w64_gfx942, true); }
+TEST(PackedFmaF32, Gfx950Wave32) { check<32>(rj_internal_arith_v_pk_fma_f32_w32_gfx950, true); }
+TEST(PackedFmaF32, Gfx950Wave64) { check<64>(rj_internal_arith_v_pk_fma_f32_w64_gfx950, true); }
 TEST(PackedFmaF32, Gfx1250Wave32) { check<32>(rj_internal_arith_v_pk_fma_f32_w32_gfx1250, false); }

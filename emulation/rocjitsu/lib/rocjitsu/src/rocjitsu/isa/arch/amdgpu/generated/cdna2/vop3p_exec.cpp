@@ -512,6 +512,16 @@ void VDot8U32U4Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VPkFmaF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
+  if (!wf.exec()) {
+    return;
+  }
+  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
+  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+    wf.report_instruction_execution_error(
+        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+    return;
+  }
   const uint64_t modifiers = (inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0u) |
                              ((inst_.op_sel & 1) ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0u) |
                              ((inst_.op_sel_hi & 1) ? 0u : RJ_INTERNAL_ARITH_PK_HI_A_LOW) |
@@ -531,6 +541,16 @@ void VPkFmaF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VPkMulF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
+  if (!wf.exec()) {
+    return;
+  }
+  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
+  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+    wf.report_instruction_execution_error(
+        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+    return;
+  }
   const uint64_t modifiers = (inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0u) |
                              ((inst_.op_sel & 1) ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0u) |
                              ((inst_.op_sel_hi & 1) ? 0u : RJ_INTERNAL_ARITH_PK_HI_A_LOW) |
@@ -546,6 +566,16 @@ void VPkMulF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VPkAddF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
+  if (!wf.exec()) {
+    return;
+  }
+  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
+  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+    wf.report_instruction_execution_error(
+        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+    return;
+  }
   const uint64_t modifiers = (inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0u) |
                              ((inst_.op_sel & 1) ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0u) |
                              ((inst_.op_sel_hi & 1) ? 0u : RJ_INTERNAL_ARITH_PK_HI_A_LOW) |
