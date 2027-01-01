@@ -1043,12 +1043,22 @@ class GpuAgent : public GpuAgentInt {
   // created. @p index is the op's position in its agent's batch.
   void PrepareBatchOpEngines(const hsa_amd_memory_copy_op_t& op, uint32_t index);
 
+  // Blit index of peer device that is connected via xGMI links
+  uint32_t GetXgmiBlitIndex(const core::Agent& peer_agent);
+
   // Bind index of peer device that is connected via xGMI links
   lazy_ptr<core::Blit>& GetXgmiBlit(const core::Agent& peer_agent);
+
+  // Blit index for a copy across PCIe links (H2D or D2H) or within same device D2D
+  uint32_t GetPcieBlitIndex(const core::Agent& dst_agent, const core::Agent& src_agent);
 
   // Bind the Blit object that will drive the copy operation
   // across PCIe links (H2D or D2H) or is within same device D2D
   lazy_ptr<core::Blit>& GetPcieBlit(const core::Agent& dst_agent, const core::Agent& src_agent);
+
+  // Blit index for a copy DmaPreferredEngine() recommends no engine for. A copy inside an
+  // xGMI hive must still get a P2P engine: ResolveDmaEngine() rejects a host-facing one.
+  uint32_t DefaultSdmaBlitIndex(const core::Agent& dst_agent, const core::Agent& src_agent);
 
   // Bind the Blit object that will drive the copy operation
   lazy_ptr<core::Blit>& GetBlitObject(const core::Agent& dst_agent, const core::Agent& src_agent,
