@@ -30,6 +30,12 @@ AMDSMI_TEST_HOOK const std::string& KfdNodesPathRoot();
 // leaving files that a later real run on the same host would read.
 AMDSMI_TEST_HOOK const std::string& AppTmpDir();
 
+// ESMI status that amdsmi_get_cpu_hsmp_proto_ver() reports instead of calling ESMI, so a test can
+// inject an ESMI failure without CPU hardware. kNoEsmiStatusOverride (the default) means "call
+// ESMI as usual". Only compiled in when BUILD_TESTS is set.
+inline constexpr int kNoEsmiStatusOverride = -1;
+AMDSMI_TEST_HOOK int EsmiStatusOverride();
+
 // Root of /proc, under which product code reads a process's fdinfo, exe link and cgroup, with no
 // trailing "/". Defaults to "/proc"; a test sets it to a FakeSysfsTree root. rocm_smi reads a PID
 // namespace's /proc through a hook of its own, amd::smi::SetProcPathRootForTesting().
