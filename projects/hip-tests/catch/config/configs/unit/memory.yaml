@@ -2043,6 +2043,27 @@ memory:
   Unit_hipMemcpyFromSymbolLarge_AllDestinations:
     <<: *level_2
     tags: [transfer]
+  Unit_hipArrayLarge_Allocate:
+    <<: *level_2
+    tags: [alloc, image]
+  Unit_hipArrayLarge_CopyToArray:
+    <<: *level_2
+    tags: [transfer, image]
+  Unit_hipArrayLarge_CopyFromArray:
+    <<: *level_2
+    tags: [transfer, image]
+  Unit_hipArrayLarge_ArrayToArray:
+    <<: *level_2
+    tags: [transfer, image]
+  Unit_hipArrayLarge_RowCopies:
+    <<: *level_2
+    tags: [transfer, image]
+  Unit_hipArrayLarge_NearCapacity3D:
+    <<: *level_stress
+    tags: [alloc, image]
+  Unit_hipArrayLarge_NearCapacityManyArrays:
+    <<: *level_stress
+    tags: [alloc, image]
   Unit_hipMemcpy_H2H_H2D_D2H_H2PinMem:
     <<: *level_default
     tags: [P1]
