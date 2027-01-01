@@ -385,6 +385,94 @@ template <typename T, bool is_fnuz> __FP8_HOST_DEVICE_STATIC__ T cast_from_f8(__
 #endif  // defined(__clang__) && defined(__HIP__)
   static_assert(is_half || is_float || is_double, "only half, float and double are supported");
 
+#if defined(__HIP_DEVICE_COMPILE__)
+  // Branchless, FTZ-safe (zero FP32 denormals) device fast path for architectures
+  // without native hardware FP8 conversion instructions (e.g. gfx90a, gfx1100).
+  if (is_float || is_half) {
+    const unsigned int b = static_cast<unsigned int>(x);
+    if (we == 4) {
+      // OCP E4M3 (bias=7, 0x7F/0xFF=NaN) and E4M3_FNUZ (bias=8, 0x80=NaN):
+      //   normals (m >= 8):   (m << 20) + bias_exp  (exact FP32 normal)
+      //   subnormals (m < 8): float(m) * 2^-(bias+2) (exact FP32 normal / +0.0)
+      // Every finite value lies inside exact normal FP16 range [2^-10, 448].
+      const unsigned int m = b & 0x7Fu;
+      const unsigned int s = (b & 0x80u) << 24;
+      const unsigned int bias_exp = is_fnuz ? 0x3B800000u : 0x3C000000u;
+      const float sub_scale = is_fnuz ? (1.0f / 1024.0f) : (1.0f / 512.0f);
+      const unsigned int u_norm = (m << 20) + bias_exp;
+      union {
+        unsigned int ui32;
+        float f32;
+      } sub, out;
+      sub.f32 = static_cast<float>(m) * sub_scale;
+      const unsigned int u_val = (m < 8u) ? sub.ui32 : u_norm;
+      const bool is_nan = is_fnuz ? (b == 0x80u) : (m == 0x7Fu);
+      out.ui32 = is_nan ? 0x7FC00000u : (u_val | s);
+      return static_cast<T>(out.f32);
+    } else if (!is_fnuz) {
+      // OCP E5M2 (bias=15, 0x7C/0xFC=Inf, 0x7D-0x7F/0xFD-0xFF=NaN):
+      //   For half output, E5M2 shares the exact 5-bit exponent & bias of IEEE FP16 (b << 8).
+      //   For float output, construct FP32 bits directly so E5M2 subnormals (2^-16..3*2^-16)
+      //   never pass through FP16 subnormals and remain exact even under
+      //   -fdenormal-fp-math=preserve-sign.
+      const unsigned int m = b & 0x7Fu;
+      if (is_half) {
+        union {
+          unsigned short ui16;
+          _Float16 f16;
+        } h;
+        h.ui16 = static_cast<unsigned short>(b << 8);
+        if (clip && (m == 0x7Cu)) {
+          h.ui16 = (b & 0x80u) ? 0xFB00u : 0x7B00u;
+        }
+        return static_cast<T>(h.f16);
+      } else {
+        const unsigned int s = (b & 0x80u) << 24;
+        const unsigned int u_norm = (m << 21) + 0x38000000u;
+        union {
+          unsigned int ui32;
+          float f32;
+        } sub, out;
+        sub.f32 = static_cast<float>(m) * (1.0f / 65536.0f);
+        const unsigned int u_fin = (m < 4u) ? sub.ui32 : u_norm;
+        const unsigned int u_val = (m == 0x7Cu) ? (clip ? 0x47600000u : 0x7F800000u) : u_fin;
+        out.ui32 = (m > 0x7Cu) ? 0x7FC00000u : (u_val | s);
+        return static_cast<T>(out.f32);
+      }
+    } else {
+      // E5M2_FNUZ (bias=16, 0x80=NaN):
+      const unsigned int m = b & 0x7Fu;
+      if (is_half) {
+        // Pure integer FP16 bit construction (immune even to -fdenormal-fp-math=preserve-sign
+        // on FP16 subnormals m < 8):
+        //   m < 8 (0..7 * 2^-17):  FP16 subnormal (m << 7)
+        //   m >= 8 (exp_fnuz>=2):  FP16 normal    ((m - 4) << 8)
+        union {
+          unsigned short ui16;
+          _Float16 f16;
+        } h;
+        const unsigned int s16 = (b & 0x80u) << 8;
+        const unsigned int u16 = (m < 8u) ? (m << 7) : ((m - 4u) << 8);
+        h.ui16 = static_cast<unsigned short>((b == 0x80u) ? 0x7E00u : (u16 | s16));
+        return static_cast<T>(h.f16);
+      } else {
+        //   normals (m >= 4):   (m << 21) + 0x37800000
+        //   subnormals (m < 4): float(m) * 2^-17
+        const unsigned int s = (b & 0x80u) << 24;
+        const unsigned int u_norm = (m << 21) + 0x37800000u;
+        union {
+          unsigned int ui32;
+          float f32;
+        } sub, out;
+        sub.f32 = static_cast<float>(m) * (1.0f / 131072.0f);
+        const unsigned int u_val = (m < 4u) ? sub.ui32 : u_norm;
+        out.ui32 = (b == 0x80u) ? 0x7FC00000u : (u_val | s);
+        return static_cast<T>(out.f32);
+      }
+    }
+  }
+#endif
+
   constexpr int weo = is_half ? 5 : (is_float ? 8 : 11);
   constexpr int wmo = is_half ? 10 : (is_float ? 23 : 52);
 

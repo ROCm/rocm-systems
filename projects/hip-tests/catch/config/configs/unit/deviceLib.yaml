@@ -621,6 +621,9 @@ deviceLib:
   Unit_fp8_fnuz_correctness_device:
     <<: *level_default
     tags: [types]
+  Unit_fp8_fnuz_decode_all_encodings_device:
+    <<: *level_default
+    tags: [types]
   Dynamic_Alloca:
     <<: *level_default
     tags: [memory]
@@ -649,6 +652,9 @@ deviceLib:
     <<: *level_default
     tags: [types]
   Unit_fp8_ocp_correctness_device:
+    <<: *level_default
+    tags: [types]
+  Unit_fp8_ocp_decode_all_encodings_device:
     <<: *level_default
     tags: [types]
   Unit_hipTestHalfConstexpr_HostConstexpr:
