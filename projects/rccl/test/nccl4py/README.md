@@ -23,7 +23,8 @@ What it does, per session:
 2. `cmake --build <RCCL_BUILD> --target nccl4py` -- build the wheel via
    `uv build` into `<RCCL_BUILD>/dist`.
 3. `uv venv` + `uv pip install <wheel> pytest` -- stand up an isolated
-   Python 3.13 environment matching the wheel ABI.
+   Python 3.13 environment matching the wheel ABI; then `pip install`
+   `$NCCL4PY_EXTRA_PACKAGES` into it, if set.
 4. Run the CPU/GPU smoke modules in `bindings/nccl4py/tests/` with that
    environment's interpreter.
 
@@ -46,6 +47,11 @@ It exercises:
 | `test_group_window.py` | `register_window()` inside `nccl.core.group()` returns a handle (2 GPUs; self-skips on fewer) |
 | `test_comm_config.py` | `NCCLConfig` RMA fields (`num_rma_ctx`, `num_rma_sig`) reach RCCL: a one-rank `Communicator.init` accepts a valid value and rejects -1 (1 GPU; self-skips without one) |
 | `test_bindings_version.py` | Every versioned struct's `version` stamp is within the loaded RCCL's NCCL release (no GPU; also run by `-m nccl4py_cpu`), and `ncclCommQueryProperties` fills the 2.31 fields (query cases: 1 GPU; self-skip without one) |
+| `test_flydsl_coop.py` | Cooperative groups of the device bitcode from a FlyDSL kernel: size, rank, thread count and sync (1 GPU, torch, flydsl and the bitcode; see below) |
+| `test_flydsl_ir_fixes.py` | `ncclDevComm` accessors and the `_P`/`_X` shims of the device bitcode from a FlyDSL kernel, on a stand-in `ncclDevComm` (same needs) |
+| `test_flydsl_peer_pointer.py` | `ncclGetPeerPointerTeam` of the device bitcode from a FlyDSL kernel (same needs) |
+
+A GPU module that runs no test is reported as skipped, with its reasons.
 
 The harness also runs an out-of-process `import nccl.bindings` check against
 the uv env after the wheel is installed. The `test_loader_stubs.py` module
@@ -88,6 +94,8 @@ uv-driven): <https://docs.astral.sh/uv/getting-started/installation/>.
 | `ROCM_PATH` | `/opt/rocm` | ROCm install root |
 | `NCCL4PY_DIR` | `$RCCL_DIR/bindings/nccl4py` | nccl4py source tree |
 | `NCCL4PY_VENV` | `<workdir>/nccl4py_uvenv` | uv venv the wheel is installed into |
+| `NCCL4PY_EXTRA_PACKAGES` | (none) | More packages for that venv, space-separated |
+| `RCCL_DEVICE_BC` | `$RCCL_BUILD/lib/librccl_device.bc` if built | Device bitcode for the FlyDSL GPU modules |
 | `UV_PYTHON` | `3.13` | Python the uv venv/wheel target uses |
 | `CMAKE` | `cmake` | cmake executable |
 | `UV` | `uv` | uv executable |
@@ -105,6 +113,17 @@ pytest -v --cache-clear
 
 # CPU-only smoke (no GPU required)
 pytest -v -m nccl4py_cpu
+```
+
+The three `test_flydsl_*` GPU modules skip unless the venv has torch and
+flydsl and the device bitcode is built. No CI configuration sets this up yet.
+To run them, configure RCCL with `-DNCCL_EMIT_LLVM_IR=ON -DBITCODE_LIB_ARCH=<arch>`,
+build the `llvm_ir` target, and name the packages, which pip installs:
+
+```bash
+export NCCL4PY_EXTRA_PACKAGES="torch flydsl numpy"
+export PIP_EXTRA_INDEX_URL=<index with ROCm builds of torch>
+pytest -v -m nccl4py_gpu -k flydsl
 ```
 
 Build, env, and per-module logs are written to `logs/`.
