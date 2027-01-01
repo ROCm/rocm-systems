@@ -176,6 +176,14 @@ HIP_TEST_CASE(Unit_RTC_LinkAddFile_Negative) {
     HIPRTC_CHECK(hiprtcLinkDestroy(linkstate));
   }
 
+  SECTION("link add file - nullptr file path") {
+    hiprtcLinkState linkstate{};
+    HIPRTC_CHECK(hiprtcLinkCreate(0, nullptr, nullptr, &linkstate));
+    REQUIRE(hiprtcLinkAddFile(linkstate, input_type, nullptr, 0, nullptr, nullptr) ==
+            HIPRTC_ERROR_INVALID_INPUT);
+    HIPRTC_CHECK(hiprtcLinkDestroy(linkstate));
+  }
+
   SECTION("link add file - file does not exists") {
     hiprtcLinkState linkstate{};
     HIPRTC_CHECK(hiprtcLinkCreate(0, nullptr, nullptr, &linkstate));

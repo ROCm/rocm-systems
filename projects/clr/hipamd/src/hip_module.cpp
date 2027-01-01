@@ -1413,6 +1413,10 @@ hipError_t hipLinkAddFile(hipLinkState_t hip_link_state, hipJitInputType input_t
     HIP_RETURN(hipErrorInvalidHandle);
   }
 
+  if (file_path == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
   if (input_type == hipJitInputCubin || input_type == hipJitInputPtx ||
       input_type == hipJitInputFatBinary || input_type == hipJitInputObject ||
       input_type == hipJitInputLibrary || input_type == hipJitInputNvvm ||
