@@ -10,6 +10,7 @@
 #include "impl/wddm/gpu_memory.h"
 #include "impl/wddm/device.h"
 #include "util/utils.h"
+#include "wsltrace.h"
 
 using namespace std;
 
@@ -508,6 +509,11 @@ ErrorCode GpuMemory::MakeResident() {
   args.Flags.CantTrimFurther = 1;
 
   auto code = d3dthunk::MakeResident(&args);
+  if (wsl::trace::Enabled()) {
+    wsl::trace::Record("MAKERESIDENT size=%llu chunks=%u code=%d paging_fence=%llu",
+                       (unsigned long long)desc_.size, (unsigned)NumChunks(),
+                       (int)code, (unsigned long long)args.PagingFenceValue);
+  }
   if (code == ErrorCode::NotReady) {
     const auto fence_value = args.PagingFenceValue;
     device_->UpdatePageFence(fence_value);
@@ -522,6 +528,13 @@ ErrorCode GpuMemory::LockSystemMemory() {
   if (is_sysmem_locked_)
     return ErrorCode::Success;
 
+  if (wsl::trace::Enabled()) {
+    // This is the hsa_amd_memory_lock pin path — the ROCM-29877 out-of-resources
+    // signature the ticket cites comes from Lock2 failing under UMA pressure.
+    wsl::trace::Record("SYSMEM_LOCK size=%llu chunks=%u", (unsigned long long)desc_.size,
+                       (unsigned)NumChunks());
+  }
+
   const auto num_chunks = NumChunks();
   for (size_t i = 0; i < num_chunks; i++) {
     D3DKMT_LOCK2 args = {};
@@ -530,6 +543,8 @@ ErrorCode GpuMemory::LockSystemMemory() {
 
     auto code = d3dthunk::Lock2(&args);
     if (code != ErrorCode::Success) {
+      wsl::trace::Record("SYSMEM_LOCK_FAIL chunk=%zu/%zu code=%d size=%llu", i, num_chunks,
+                         (int)code, (unsigned long long)desc_.size);
       pr_err("[sysmem-lock] D3DKMTLock2 failed on chunk %zu/%zu (code=%d) "
              "size=%llu mem_flags=0x%x\n",
              i, num_chunks, static_cast<int>(code),

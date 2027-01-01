@@ -105,7 +105,8 @@ else ()
 endif ()
 
 ## Source files
-set ( ROCDXG_SRC "src/dxg/debug.cpp"
+set ( ROCDXG_SRC "src/dxg/wsltrace.cpp"
+                 "src/dxg/debug.cpp"
                  "src/dxg/events.cpp"
                  "src/dxg/memory.cpp"
                  "src/dxg/libdrm.cpp"
