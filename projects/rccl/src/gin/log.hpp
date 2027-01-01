@@ -28,7 +28,7 @@
 
 // Device-side logging for rocshmem device code compiled into librccl.so. Like
 // the installed shim: constmem-free device printf gated on BUILD_DEBUG_DEVICE
-// (no __constant__ logd_constants, no PE/rank prefix), else no-ops.
+// (no constmem.logd, no PE/rank prefix), else no-ops.
 #define LOGD_ERROR_ABORT(fmt, ...) do { LOGD_ERROR(fmt, ##__VA_ARGS__); __builtin_trap(); } while (0)
 #if defined(BUILD_DEBUG_DEVICE)
 #define LOGD_ERROR(fmt, ...)       printf("GIN-GDA ERROR: " fmt " (" __FILE__ ":%d)\n", ##__VA_ARGS__, __LINE__)

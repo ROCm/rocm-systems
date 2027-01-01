@@ -42,7 +42,6 @@ during RCCL configuration and installation, from CMakeLists.txt.
 * `gda/gda_enums.hpp`
 * `gda_config.h` (rccl-generated; the copied headers' `rocshmem/rocshmem_config.h` include is rewritten to this)
 * `bit.hpp`
-* `constmem.hpp`
 * `constants.hpp`
 
 ## Replacements provided in RCCL
