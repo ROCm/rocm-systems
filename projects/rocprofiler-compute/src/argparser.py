@@ -940,6 +940,44 @@ class ExperimentalAction(CustomAction):
         super().__call__(parser, namespace, values, option_string)
 
 
+class TechPreviewAction(CustomAction):
+    """
+    Custom action for tech preview features.
+    - Prefixes help with TECH PREVIEW
+    - Warns when the feature is used
+    - Delegates to inner action for proper value storage
+    """
+
+    def __init__(
+        self,
+        option_strings: List[str],
+        dest: str,
+        base_action: str,
+        feature_label: str,
+        help: str,
+        **kwargs: Any,
+    ) -> None:
+        self.feature_label = feature_label
+        leading_whitespace = help[: len(help) - len(help.lstrip())]
+        help_content = help.lstrip()
+        help = f"{leading_whitespace}TECH PREVIEW: {help_content}"
+        super().__init__(option_strings, dest, base_action, help=help, **kwargs)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: Optional[str] = None,
+    ) -> None:
+        console_warning(
+            f"{self.feature_label} is a tech preview feature and is subject "
+            "to change. Options and arguments can change without a "
+            "deprecation cycle."
+        )
+        super().__call__(parser, namespace, values, option_string)
+
+
 class DebugAction(CustomAction):
     """
     Custom action for debug options.

@@ -141,8 +141,8 @@ Every rename also needs these updates:
 - Add the new name to `CHANGELOG.md` under "Changed"
 - Add the old name to `CHANGELOG.md` under "Upcoming changes", since it will be removed later
 
-An experimental option may be renamed or removed without keeping the old name
-working, but the change still needs a `CHANGELOG.md` entry.
+An experimental or tech preview option may be renamed or removed without keeping
+the old name working, but the change still needs a `CHANGELOG.md` entry.
 
 ### Adding Experimental Features
 
@@ -251,6 +251,21 @@ When a feature is ready for general availability:
 2. Replace `action=ExperimentalAction` with a standard argparse action (e.g. `action="store"`).
 3. Remove the `experimental_enabled`, `feature_label`, and `base_action` parameters.
 4. Update documentation and tests accordingly.
+
+### Tech Preview Features
+
+Use tech preview when the feature is relatively stable and useful. There is no
+extra opt-in flag. Default `--help` prefixes the
+option with `TECH PREVIEW:`. Using it prints a warning.
+
+Add it the same way as an experimental option, but use `TechPreviewAction` and
+omit `experimental_enabled`. Keep `feature_label` and `base_action`.
+
+To move a feature off experimental, drop it from the `--experimental` help
+text and make that switch.
+
+To make it stable, replace `TechPreviewAction` with a normal argparse action
+and drop `feature_label` and `base_action`. Update docs and tests in both cases.
 
 ### Adding Debug Options
 
