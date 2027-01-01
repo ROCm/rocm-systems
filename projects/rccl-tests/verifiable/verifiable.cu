@@ -1008,7 +1008,7 @@ cudaError_t prepareInput1(
   #if HAVE_ncclBfloat16
   case ncclBfloat16: fn = (void const*)&prepareInput2<hip_bfloat16, ReduceOp>; break;
   #endif
-  #if HAVE_ncclfp8_DEVICE || HIP_VERSION < 60300000
+  #if RCCL_FLOAT8 == 1 && (HAVE_ncclfp8_DEVICE || HIP_VERSION < 60300000)
   case ncclFloat8e4m3: fn = (void const*)&prepareInput2<rccl_float8, ReduceOp>; break;
   case ncclFloat8e5m2: fn = (void const*)&prepareInput2<rccl_bfloat8, ReduceOp>; break;
   #elif HAVE_ncclfp8_HOST
@@ -1095,7 +1095,7 @@ void applyBias1(
   #if HAVE_ncclBfloat16
   case ncclBfloat16: CASE_TY(hip_bfloat16)
   #endif
-  #if HAVE_ncclfp8_DEVICE || HIP_VERSION < 60300000
+  #if RCCL_FLOAT8 == 1 && (HAVE_ncclfp8_DEVICE || HIP_VERSION < 60300000)
   case ncclFloat8e4m3: CASE_TY(rccl_float8)
   case ncclFloat8e5m2: CASE_TY(rccl_bfloat8)
   #elif HAVE_ncclfp8_HOST
@@ -1171,7 +1171,7 @@ cudaError_t prepareExpected1(
   #if HAVE_ncclBfloat16
   case ncclBfloat16: fn = (void const*)&prepareExpected2<hip_bfloat16, ReduceOp>; break;
   #endif
-  #if HAVE_ncclfp8_DEVICE || HIP_VERSION < 60300000 //for backward compatibility
+  #if RCCL_FLOAT8 == 1 && (HAVE_ncclfp8_DEVICE || HIP_VERSION < 60300000) //for backward compatibility
   case ncclFloat8e4m3: fn = (void const*)&prepareExpected2<rccl_float8, ReduceOp>; break;
   case ncclFloat8e5m2: fn = (void const*)&prepareExpected2<rccl_bfloat8, ReduceOp>; break;
   #elif HAVE_ncclfp8_HOST
@@ -1416,7 +1416,7 @@ hipError_t ncclVerifiableVerify(
   #if HAVE_ncclBfloat16
   case ncclBfloat16: CASE_TY(hip_bfloat16, uint16_t)
   #endif
-  #if HAVE_ncclfp8_DEVICE || HIP_VERSION < 60300000
+  #if RCCL_FLOAT8 == 1 && (HAVE_ncclfp8_DEVICE || HIP_VERSION < 60300000)
   case ncclFloat8e4m3: CASE_TY(rccl_float8, uint8_t)
   case ncclFloat8e5m2: CASE_TY(rccl_bfloat8, uint8_t)
   #elif HAVE_ncclfp8_HOST
