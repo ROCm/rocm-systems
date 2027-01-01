@@ -131,10 +131,10 @@ class ParseCompilerFlagsTest(unittest.TestCase):
 
 class BuildLinkCmdTest(unittest.TestCase):
     def test_without_profile_rt_omits_mcpu(self):
-        cmd = driver.build_link_cmd("ld.lld", "device.elf", "objs.rsp",
+        cmd = driver.build_link_cmd("ld.lld", "device.o", "objs.rsp",
                                     "gfx942", None)
 
-        self.assertEqual(cmd, ["ld.lld", "-shared", "-o", "device.elf",
+        self.assertEqual(cmd, ["ld.lld", "-r", "-o", "device.o",
                                "@objs.rsp"])
 
     def test_with_profile_rt_appends_mcpu_and_archive(self):
@@ -142,7 +142,7 @@ class BuildLinkCmdTest(unittest.TestCase):
             archive = Path(temp_dir) / "libclang_rt.profile.a"
             archive.touch()
 
-            cmd = driver.build_link_cmd("ld.lld", "device.elf", "objs.rsp",
+            cmd = driver.build_link_cmd("ld.lld", "device.o", "objs.rsp",
                                         "gfx942", str(archive))
 
         self.assertEqual(cmd[-2:], ["--plugin-opt=mcpu=gfx942", str(archive)])
@@ -152,7 +152,7 @@ class BuildLinkCmdTest(unittest.TestCase):
 
     def test_missing_profile_rt_raises(self):
         with self.assertRaises(SystemExit):
-            driver.build_link_cmd("ld.lld", "device.elf", "objs.rsp",
+            driver.build_link_cmd("ld.lld", "device.o", "objs.rsp",
                                   "gfx942", "/nonexistent/lib.a")
 
 
@@ -220,7 +220,7 @@ class TargetIdTest(unittest.TestCase):
                              "-o", "out.o", "in.cpp"])
 
     def test_link_hands_the_target_id_to_every_codegen_step(self):
-        """Pins do_link to reaching all three codegen builders with
+        """Pins do_link to reaching both codegen builders with
         --target-id, while ld.lld still gets the bare name. Runs the whole of do_link
         with only run() stubbed, so each command is the genuine one."""
         calls = []
@@ -235,8 +235,6 @@ class TargetIdTest(unittest.TestCase):
             obj.touch()
             (Path(temp_dir) / "kernel.resources.json").write_text(
                 '{"vgpr_count": 8, "agpr_count": 0, "sgpr_count": 16}')
-            bitcode = Path(temp_dir) / "librocshmem_device_gfx942.bc"
-            bitcode.touch()
             # build_link_cmd only emits --plugin-opt=mcpu when it is given an
             # archive, so without one the link step carries no arch at all and
             # there is nothing here to pin.
@@ -245,9 +243,9 @@ class TargetIdTest(unittest.TestCase):
 
             args = argparse.Namespace(
                 clang="clang", arch="gfx942", target_id="gfx942:xnack+",
-                objects=[str(obj)], output=str(Path(temp_dir) / "device.elf"),
+                objects=[str(obj)], output=str(Path(temp_dir) / "device.o"),
                 dispatcher="common.cu.cpp", keep_temps=False,
-                rocshmem_bitcode=str(bitcode), profile_rt=str(profile_rt))
+                profile_rt=str(profile_rt))
 
             saved = (driver.discover_tools, driver.run)
             driver.discover_tools = lambda _: ("clang", "ld.lld")
@@ -257,10 +255,9 @@ class TargetIdTest(unittest.TestCase):
             finally:
                 driver.discover_tools, driver.run = saved
 
-        disp_compile, disp_assemble, rocshmem_compile, link = calls
+        disp_compile, disp_assemble, link = calls
         self.assertIn("--offload-arch=gfx942:xnack+", disp_compile)
         self.assertIn("-mcpu=gfx942:xnack+", disp_assemble)
-        self.assertIn("-mcpu=gfx942:xnack+", rocshmem_compile)
         # lld's LTO plugin does not parse target IDs, so this one site takes
         # the bare processor name.
         self.assertIn("--plugin-opt=mcpu=gfx942", link)
@@ -298,12 +295,47 @@ class TargetIdTest(unittest.TestCase):
         self.assertIn("--offload-arch=gfx942:xnack+", compile_cmd)
         self.assertIn("-mcpu=gfx942:xnack+", assemble_cmd)
 
+    def test_main_hands_the_target_id_to_ir_codegen(self):
+        args = self._main_with(["--ir-codegen", "--arch=gfx942",
+                                "--target-id=gfx942:xnack+",
+                                "-o", "k.o", "k.ll"],
+                               mode="ir_codegen")
+
+        self.assertEqual(args.target_id, "gfx942:xnack+")
+        self.assertEqual(args.ir, "k.ll")
+
+    def test_ir_codegen_hands_the_target_id_to_codegen(self):
+        calls = []
+
+        def run(cmd, description=""):
+            calls.append((cmd, Path(cmd[-1]).read_text()))
+
+        with tempfile.TemporaryDirectory() as d:
+            ir = Path(d, "k.ll")
+            ir.write_text("@lds = linkonce_odr hidden addrspace(3) global"
+                          " i32 undef, comdat, align 4\n")
+            args = argparse.Namespace(clang="clang", arch="gfx942",
+                                      target_id="gfx942:xnack+",
+                                      output=f"{d}/k.o", ir=str(ir),
+                                      keep_temps=False)
+            with unittest.mock.patch.object(
+                    driver, "discover_tools", lambda _: ("clang", "ld.lld")), \
+                 unittest.mock.patch.object(driver, "run", run):
+                driver.do_ir_codegen(args, ["-O3"])
+
+        (cmd, codegen_input), = calls
+        self.assertIn("-mcpu=gfx942:xnack+", cmd)
+        self.assertNotEqual(cmd[-1], str(ir))
+        self.assertEqual(codegen_input,
+                         "@lds = internal addrspace(3) global i32 undef,"
+                         " align 4\n")
+
     def test_a_suffixed_arch_is_stripped(self):
         """A target ID on args.arch reaches lld and the register model, both
         of which misread it silently."""
         args = self._main_with(["--link", "--arch=gfx942:xnack+",
                                 "--dispatcher=common.cu.cpp",
-                                "-o", "device.elf", "kernel.o"],
+                                "-o", "device.o", "kernel.o"],
                                mode="link")
 
         self.assertEqual(args.arch, "gfx942")
@@ -327,6 +359,69 @@ class DeviceCompileCmdTest(unittest.TestCase):
 
         self.assertIn("-gline-tables-only", cmd)
         self.assertNotIn("-g0", cmd)
+
+
+class IrCodegenTest(unittest.TestCase):
+    FORWARDED = ["-DFOO", "-Iinc", "-std=c++17", "-O3",
+                 "-mllvm", "--amdgpu-kernarg-preload-count=16",
+                 "--include=poison.h", "-fvisibility=hidden"]
+
+    def test_codegen_keeps_only_opt_level_and_mllvm(self):
+        cmd = driver.ir_codegen_cmd("clang", "gfx942:xnack+", self.FORWARDED,
+                                    "k.o", "k.ll")
+
+        self.assertEqual(cmd[:3], ["clang", "--target=amdgcn-amd-amdhsa",
+                                   "-mcpu=gfx942:xnack+"])
+        self.assertIn("-O3", cmd)
+        i = cmd.index("-mllvm")
+        self.assertEqual(cmd[i - 1:i + 3], ["-Xlinker", "-mllvm", "-Xlinker",
+                                            "--amdgpu-kernarg-preload-count=16"])
+        for dropped in ("-DFOO", "-Iinc", "-std=c++17",
+                        "--include=poison.h", "-fvisibility=hidden"):
+            self.assertNotIn(dropped, cmd)
+
+    def test_codegen_is_a_relocatable_lto_link(self):
+        """The LTO passes run once, at the link: the IR is optimized."""
+        cmd = driver.ir_codegen_cmd("clang", "gfx942", ["-O3"], "k.o", "k.ll")
+
+        for flag in ("-flto=full", "-r", "-nostdlib"):
+            self.assertIn(flag, cmd)
+        i = cmd.index("-disable-llvm-passes")
+        self.assertEqual(cmd[i - 1], "-Xclang")
+        self.assertEqual(cmd[-3:], ["-o", "k.o", "k.ll"])
+
+    def test_odr_lds_is_internalized(self):
+        lines = [
+            "@_ZZ1kE3lds = linkonce_odr hidden local_unnamed_addr addrspace(3)"
+            " global [8 x i32] undef, comdat, align 16\n",
+            "@_ZZ1kE1w = weak_odr hidden addrspace(3) global i32 undef,"
+            " comdat($_ZZ1kE1w), align 4\n",
+        ]
+        self.assertEqual(list(driver.internalize_odr_lds(lines)), [
+            "@_ZZ1kE3lds = internal local_unnamed_addr addrspace(3)"
+            " global [8 x i32] undef, align 16\n",
+            "@_ZZ1kE1w = internal addrspace(3) global i32 undef, align 4\n",
+        ])
+
+    def test_other_globals_keep_their_linkage(self):
+        lines = [
+            # Global memory: one copy per process, shared across objects.
+            "@g = linkonce_odr hidden addrspace(1) global i32 0, comdat, align 4\n",
+            # Default visibility: a final link exports it too.
+            "@d = linkonce_odr local_unnamed_addr addrspace(3) global i32 undef,"
+            " comdat, align 4\n",
+            "@e = external addrspace(3) global [0 x i8], align 16\n",
+            "define weak_odr hidden void @f() comdat {\n",
+        ]
+        self.assertEqual(list(driver.internalize_odr_lds(lines)), lines)
+
+    def test_ir_codegen_is_our_arg(self):
+        our, forwarded, sources = driver.parse_compiler_flags(
+            ["--ir-codegen", "-O3", "k.ll"])
+
+        self.assertEqual(our, ["--ir-codegen"])
+        self.assertEqual(forwarded, ["-O3"])
+        self.assertEqual(sources, ["k.ll"])
 
 
 class PatchDispatcherNoDeadStripTest(unittest.TestCase):

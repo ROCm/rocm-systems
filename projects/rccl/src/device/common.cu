@@ -20,29 +20,23 @@ struct RunWorkNop {
 };
 
 __launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
-  void ncclDevKernel_Generic_1(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
-  ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 1>(&argsStorage.args);
-}
+  void ncclDevKernel_Generic_1(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage)
+  RCCL_DEVICE_BODY(ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 1>(&argsStorage.args))
 __launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
-  void ncclDevKernel_Generic_2(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
-  ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 2>(&argsStorage.args);
-}
+  void ncclDevKernel_Generic_2(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage)
+  RCCL_DEVICE_BODY(ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 2>(&argsStorage.args))
 __launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
-  void ncclDevKernel_Generic_4(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
-  ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 4>(&argsStorage.args);
-}
+  void ncclDevKernel_Generic_4(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage)
+  RCCL_DEVICE_BODY(ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 4>(&argsStorage.args))
 __launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
-  void ncclDevKernel_Generic_8(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
-  ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 8>(&argsStorage.args);
-}
+  void ncclDevKernel_Generic_8(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage)
+  RCCL_DEVICE_BODY(ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 8>(&argsStorage.args))
 __launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
-  void ncclDevKernel_Generic_16(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
-  ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 16>(&argsStorage.args);
-}
+  void ncclDevKernel_Generic_16(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage)
+  RCCL_DEVICE_BODY(ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 16>(&argsStorage.args))
 __launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
-  void ncclDevKernel_Generic_32(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
-  ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 32>(&argsStorage.args);
-}
+  void ncclDevKernel_Generic_32(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage)
+  RCCL_DEVICE_BODY(ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 32>(&argsStorage.args))
 
 #if defined(USE_INDIRECT_FUNCTION_CALL) || defined(RCCL_DEVICE_LINKER)
 __device__ void ncclDevFunc_Nop();
@@ -58,6 +52,5 @@ __device__ void ncclDevFunc_Nop() {}
 
 // Capture the raw globaltimer() for optional CPU/GPU clock calibration in init.cc, which scales it to
 // nanoseconds with the same ncclGpuTimerScale as the progress-counter timestamps.
-__global__ void ncclProgressCounterCaptureGpuTime(uint64_t* out) {
-  if (threadIdx.x == 0) *out = globaltimer();
-}
+__global__ void ncclProgressCounterCaptureGpuTime(uint64_t* out)
+  RCCL_DEVICE_BODY(if (threadIdx.x == 0) *out = globaltimer())
