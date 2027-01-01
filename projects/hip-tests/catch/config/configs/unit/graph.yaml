@@ -1116,6 +1116,9 @@ graph:
   Unit_hipDrvGraphAddMemFreeNode_Positive:
     <<: *level_default
     tags: [node]
+  Unit_hipDrvGraphAddMemFreeNode_Positive_GenericAllocNode:
+    <<: *level_default
+    tags: [node]
   Unit_hipStreamCapture_ExtModuleLaunchKernel:
     <<: *level_default
     tags: [capture]

@@ -49,6 +49,7 @@ __global__ void validateGPU(int* const vec, const int value, size_t N, unsigned 
  *    -# Invalid poolProps location id
  *    -# Bytesize is max size_t
  *    -# Invalid accessDescCount
+ *    -# Dependency from a different graph
  * Test source
  * ------------------------
  *  - /unit/graph/hipGraphAddMemAllocNode.cc
@@ -138,6 +139,21 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_Params) {
     alloc_param.accessDescCount = 0;
   }
 #endif
+
+  // A node that was not added must not leave an allocation behind. If the reservation still
+  // happened, the pointer would stay registered as a live graph allocation and some later
+  // free node could match it.
+  SECTION("Passing a dependency from a different graph") {
+    hipGraph_t other_graph = nullptr;
+    hipGraphNode_t other_node = nullptr;
+    HIP_CHECK(hipGraphCreate(&other_graph, 0));
+    HIP_CHECK(hipGraphAddEmptyNode(&other_node, other_graph, nullptr, 0));
+    alloc_param.dptr = nullptr;
+    HIP_CHECK_ERROR(hipGraphAddMemAllocNode(&alloc_node, graph, &other_node, 1, &alloc_param),
+                    hipErrorInvalidValue);
+    REQUIRE(alloc_param.dptr == nullptr);
+    HIP_CHECK(hipGraphDestroy(other_graph));
+  }
 
   HIP_CHECK(hipGraphDestroy(graph));
 }
