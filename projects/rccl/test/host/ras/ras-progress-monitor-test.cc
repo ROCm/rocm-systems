@@ -224,6 +224,79 @@ TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamAndStopsTheLastWor
   EXPECT_TRUE(waitUntil([&] { return HostMarker(2) == 30; }));
 }
 
+TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamWhenTheDeviceCannotBeSelected) {
+  ncclComm* a = AddComm(1, 10);
+  ncclComm* b = AddComm(1, 20);
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(a));
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(b));
+
+  setDeviceResult_ = hipErrorInvalidDevice;
+  EXPECT_EQ(ncclSuccess, ncclProgressCounterMonitorDestroy(a));
+  EXPECT_EQ(1, streamSyncs_);
+  EXPECT_EQ(0, streamsDestroyed_);  // b still uses the worker
+
+  EXPECT_EQ(ncclSuccess, ncclProgressCounterMonitorDestroy(b));
+  EXPECT_EQ(2, streamSyncs_);
+  EXPECT_EQ(1, streamsDestroyed_);
+}
+
+TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamInRelaxedCaptureMode) {
+  ncclComm* comm = AddComm(1, 10);
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(comm));
+
+  hipStreamCaptureMode currentMode = hipStreamCaptureModeGlobal;
+  hipStreamCaptureMode modeAtSync = hipStreamCaptureModeGlobal;
+  const std::thread::id callerThread = std::this_thread::get_id();
+  g_hipThreadExchangeStreamCaptureMode = [&](hipStreamCaptureMode* mode) {
+    if (std::this_thread::get_id() == callerThread) std::swap(currentMode, *mode);
+    return hipSuccess;
+  };
+  g_hipStreamSynchronize = [&](hipStream_t stream) {
+    if (stream == kSideStream) {
+      modeAtSync = currentMode;
+      streamSyncs_++;
+    }
+    return hipSuccess;
+  };
+
+  setDeviceResult_ = hipErrorInvalidDevice;
+  EXPECT_EQ(ncclSuccess, ncclProgressCounterMonitorDestroy(comm));
+  EXPECT_EQ(1, streamSyncs_);
+  EXPECT_EQ(hipStreamCaptureModeRelaxed, modeAtSync);
+  EXPECT_EQ(hipStreamCaptureModeGlobal, currentMode);
+}
+
+TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamWhenCaptureModeExchangeFails) {
+  ncclComm* comm = AddComm(1, 10);
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(comm));
+
+  int exchangeCalls = 0;
+  const std::thread::id callerThread = std::this_thread::get_id();
+  g_hipThreadExchangeStreamCaptureMode = [&](hipStreamCaptureMode*) {
+    if (std::this_thread::get_id() == callerThread) exchangeCalls++;
+    return hipErrorUnknown;
+  };
+
+  EXPECT_EQ(ncclSuccess, ncclProgressCounterMonitorDestroy(comm));
+  EXPECT_EQ(1, streamSyncs_);
+  EXPECT_EQ(1, exchangeCalls);
+}
+
+TEST_F(RasProgressMonitorMicrotest, DestroyLogsAFailedDrainAfterAnotherTeardownError) {
+  RcclUnitTesting::ScopedDebugLogging debugLogging(NCCL_LOG_INFO, NCCL_RAS);
+  RecordLog();
+  ncclComm* comm = AddComm(1, 10);
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(comm));
+
+  setDeviceResult_ = hipErrorInvalidDevice;
+  captureModeResult_ = hipErrorUnknown;
+  g_hipStreamSynchronize = [](hipStream_t) { return hipErrorUnknown; };
+  EXPECT_EQ(ncclSuccess, ncclProgressCounterMonitorDestroy(comm));
+  EXPECT_EQ(1, LogCount("during unregister failed ("));
+  EXPECT_EQ(0, LogCount("failed to set relaxed CUDA stream capture mode during unregister"));  // rate limited
+  EXPECT_EQ(1, LogCount("side-stream sync during unregister failed"));
+}
+
 TEST_F(RasProgressMonitorMicrotest, InitFailsWhenTheDeviceCannotBeSelected) {
   setDeviceResult_ = hipErrorInvalidDevice;
   EXPECT_EQ(ncclUnhandledCudaError, ncclProgressCounterMonitorInit(AddComm(1, 10)));

@@ -1,0 +1,1 @@
+* Fixed communicator teardown with `NCCL_PROGRESS_COUNTERS=1` skipping the wait for pending progress-counter copies when selecting the GPU failed in the RAS progress monitor, so the host counter buffer could be freed while a copy was still writing to it.

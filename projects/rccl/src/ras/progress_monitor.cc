@@ -384,16 +384,32 @@ ncclResult_t ncclProgressCounterMonitorDestroy(struct ncclComm* comm) {
     int savedDev = -1;
     bool restore = (cudaGetDevice(&savedDev) == cudaSuccess);
     cudaError_t setErr = cudaSetDevice(g->cudaDev);
-    if (setErr != cudaSuccess) {
-      if (progressCounterMonitorErrorLogAllowed(g)) {
-        INFO(NCCL_RAS, "NCCL progress counter monitor: cudaSetDevice(%d) during unregister failed (%s)", g->cudaDev,
-             cudaGetErrorString(setErr));
+    if (setErr != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
+      INFO(NCCL_RAS, "NCCL progress counter monitor: cudaSetDevice(%d) during unregister failed (%s)", g->cudaDev,
+           cudaGetErrorString(setErr));
+    }
+    // Drain even if cudaSetDevice failed: the sync does not depend on the current device.
+    if (g->sideStream != nullptr) {
+      cudaStreamCaptureMode captureMode = cudaStreamCaptureModeRelaxed;
+      cudaError_t captureErr = cudaThreadExchangeStreamCaptureMode(&captureMode);
+      if (captureErr != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
+        INFO(NCCL_RAS,
+             "NCCL progress counter monitor: failed to set relaxed CUDA stream capture mode during unregister (%s)",
+             cudaGetErrorString(captureErr));
       }
-    } else if (g->sideStream != nullptr) {
       cudaError_t e = cudaStreamSynchronize(g->sideStream);
-      if (e != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
+      // Not rate limited: an earlier teardown error must not hide that the copies may not have drained.
+      if (e != cudaSuccess) {
         INFO(NCCL_RAS, "NCCL progress counter monitor: side-stream sync during unregister failed on cudaDev %d (%s)",
              g->cudaDev, cudaGetErrorString(e));
+      }
+      if (captureErr == cudaSuccess) {
+        cudaError_t restoreErr = cudaThreadExchangeStreamCaptureMode(&captureMode);
+        if (restoreErr != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
+          INFO(NCCL_RAS,
+               "NCCL progress counter monitor: failed to restore CUDA stream capture mode during unregister (%s)",
+               cudaGetErrorString(restoreErr));
+        }
       }
     }
     restoreCudaDevice(g, savedDev, restore);
