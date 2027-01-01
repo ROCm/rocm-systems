@@ -122,6 +122,9 @@ void Stream::JoinCapture(hip::Stream* member) {
   assert(owner != nullptr && "a stream mid-capture always has a capture owner");
 
   std::scoped_lock lock(owner->lock_, lock_);
+  // The capture keeps its participants alive, so one can be destroyed on another thread while
+  // the origin ends the capture.
+  retain();
   owner->captureStreams_.insert(this);
   captureOwner_ = owner;
   captureMode_ = owner->captureMode_;
@@ -134,34 +137,31 @@ void Stream::JoinCapture(hip::Stream* member) {
 
 // ================================================================================================
 hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
-  if (!originStream_ && captureOwner_ != nullptr) {
-    // A participant leaving the capture on its own, via hipStreamDestroy or Detach.
-    std::scoped_lock ownerLock(captureOwner_->lock_);
-    captureOwner_->captureStreams_.erase(this);
-  }
+  assert(originStream_ && "only the origin ends a capture");
 
-  // Only the origin holds the graph, so only the origin disposes of it. An invalidated capture
-  // can no longer produce a graph, so it is destroyed instead of handed back.
+  // An invalidated capture can no longer produce a graph, so it is destroyed instead of handed
+  // back.
   hip::Graph* graph = nullptr;
-  if (originStream_) {
-    if (GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
-      captureGraph_.reset();
-    } else {
-      graph = captureGraph_.release();
-    }
+  if (GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
+    captureGraph_.reset();
+  } else {
+    graph = captureGraph_.release();
   }
 
+  std::unordered_set<hip::Stream*> participants;
   {
-    // This lock keeps captureStreams_ stable, because both JoinCapture and a participant's own
-    // departure take the origin's lock to touch that set.
+    // This lock keeps captureStreams_ stable, because JoinCapture takes the origin's lock too.
     std::scoped_lock lock(lock_);
-    if (originStream_) {
-      for (auto* participant : captureStreams_) {
-        std::scoped_lock participantLock(participant->lock_);
-        participant->ResetCaptureStateLocked(preserveInvalidated);
-      }
+    participants.swap(captureStreams_);
+    for (auto* participant : participants) {
+      std::scoped_lock participantLock(participant->lock_);
+      participant->ResetCaptureStateLocked(preserveInvalidated);
     }
     ResetCaptureStateLocked(preserveInvalidated);
+  }
+  // Frees the participants destroyed during the capture. Not under the lock, as that can wait.
+  for (auto* participant : participants) {
+    participant->release();
   }
   return graph;
 }
@@ -171,6 +171,19 @@ bool Stream::Create() { return create(); }
 
 // ================================================================================================
 void Stream::Destroy(hip::Stream* stream, bool forceDestroy) {
+  if (stream->GetCaptureStatus() != hipStreamCaptureStatusNone) {
+    // Not only for an origin: Detach clears the origin flag, but cannot remove the stream from
+    // the list of another thread.
+    EraseCaptureTracking(stream);
+    if (stream->IsOriginStream()) {
+      stream->SetCaptureStatus(hipStreamCaptureStatusInvalidated);
+      (void)stream->EndCapture();
+    } else {
+      // The capture still references this stream, so the release below does not wait for the
+      // work submitted before the capture.
+      stream->finish(true);
+    }
+  }
   stream->device().removeFromActiveQueues(stream);
   stream->GetDevice()->RemoveStream(stream);
   stream->SetForceDestroy(forceDestroy);
@@ -189,11 +202,10 @@ void Stream::Detach() {
 
     if (originStream_) {
       EraseCaptureTracking(this);
+      // Keep the invalidated status visible on the detached origin and every participant while
+      // clearing all graph, event and membership bookkeeping.
+      (void)EndCapture(/*preserveInvalidated=*/true);
     }
-
-    // Keep the invalidated status visible on the detached origin and every participant while
-    // clearing all graph, event and membership bookkeeping.
-    (void)EndCapture(/*preserveInvalidated=*/true);
   }
   detached_.store(true, std::memory_order_release);
 }
@@ -511,7 +523,7 @@ hipError_t hipStreamSynchronize_common(hipStream_t stream) {
 
   constexpr bool wait = false;
   auto hip_stream = hip::getStream(stream, wait);
-  hip_stream->finish();
+  hip_stream->finish(true);
   hip_stream->GetDevice()->ReleaseFreedMemory();
   return hip_stream->GetAndClearAsyncError();
 }
@@ -543,30 +555,7 @@ hipError_t hipStreamDestroy(hipStream_t stream) {
     HIP_RETURN(hipErrorInvalidHandle);
   }
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
-  if (s->GetCaptureStatus() != hipStreamCaptureStatusNone) {
-    if (s->IsOriginStream()) {
-      s->SetCaptureStatus(hipStreamCaptureStatusInvalidated);
-    }
-    // EndCapture removes a participant from its owner's set itself.
-    (void)s->EndCapture();
-  }
   s->GetDevice()->RemoveStreamFromPools(s);
-
-  // Remove the stream from all capture-tracking lists.
-  auto erase_from = [s](auto& container) {
-    auto it = std::find(container.begin(), container.end(), s);
-    if (it != container.end()) container.erase(it);
-  };
-  {
-    amd::ScopedLock lock(g_captureStreamsLock);
-    erase_from(g_captureStreams);
-  }
-  {
-    amd::ScopedLock lock(g_streamSetLock);
-    erase_from(g_allCapturingStreams);
-  }
-  erase_from(hip::tls.capture_streams_);
-
   hip::Stream::Destroy(s);
 
   HIP_RETURN(hipSuccess);

@@ -468,7 +468,11 @@ hipError_t hipEventRecord_common(hipEvent_t event, hipStream_t stream, uint32_t 
       hip_stream->GetCaptureStatus() == hipStreamCaptureStatusActive) {
     ClPrint(amd::LOG_INFO, amd::LOG_CODE,
             "[hipGraph] Current capture node EventRecord on stream : %p, Event %p", stream, event);
-    hip_stream->SetCaptureEvent(event);
+    // Track the event on the origin, so it keeps its place in the capture when this stream is
+    // destroyed.
+    auto* const origin = hip_stream->GetCaptureOwner();
+    e->SetCaptureStream(reinterpret_cast<hipStream_t>(origin));
+    origin->SetCaptureEvent(event);
     const auto& lastCapturedNodes = hip_stream->GetLastCapturedNodes();
     e->SetNodesPrevToRecorded(lastCapturedNodes);
 

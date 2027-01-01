@@ -457,6 +457,8 @@ namespace hip {
     hipStreamCaptureMode GetCaptureMode() const { return captureMode_; }
     /// Returns if stream is origin stream
     bool IsOriginStream() const { return originStream_; }
+    /// Returns the origin of the capture this stream takes part in, or null
+    hip::Stream* GetCaptureOwner() const { return captureOwner_; }
     /// Returns the graph being recorded by the capture this stream takes part in, or null when
     /// it is not capturing. The graph lives on the origin.
     hip::Graph* GetCaptureGraph() const {
@@ -490,12 +492,11 @@ namespace hip {
       return false;
     }
     /// Reset capture parameters, optionally keeping an invalidated status observable.
-    /// The single entry point for capture teardown, on the origin and on participants alike,
-    /// and the only place the captured graph is disposed of.
+    /// The single entry point for capture teardown and the only place the captured graph is
+    /// disposed of. A participant stays enrolled, and allocated, until this runs.
     ///
-    /// Returns the graph, which the caller then owns, when the origin ends a capture that is
-    /// still valid. Returns null for a participant, whose departure leaves the capture running,
-    /// and for an invalidated capture, whose graph is destroyed here instead.
+    /// Only called on the origin. Returns the graph, which the caller then owns, or null for an
+    /// invalidated capture, whose graph is destroyed here instead.
     [[nodiscard]] hip::Graph* EndCapture(bool preserveInvalidated = false);
     /// Set capture status
     void SetCaptureStatus(hipStreamCaptureStatus captureStatus) {
@@ -581,13 +582,14 @@ namespace hip {
     /// invalidated.
     std::unique_ptr<hip::Graph> captureGraph_;
     hipStreamCaptureMode captureMode_{hipStreamCaptureModeGlobal}; //!< API restriction mode
-    bool originStream_ = false;                           //!< True if this stream started capture
+    std::atomic<bool> originStream_{false};               //!< True if this stream started capture
     hip::Stream* captureOwner_ = nullptr;                 //!< Origin owning this capture; the
                                                           //!< origin points at itself
     std::vector<hip::GraphNode*> lastCapturedNodes_;      //!< Last graph node(s) captured
     std::vector<hip::GraphNode*> removedDependencies_;    //!< Deps removed via UpdateCaptureDeps
     std::unordered_set<hip::Stream*> captureStreams_;     //!< Streams enrolled in this capture,
-                                                          //!< excluding the origin. Origin only.
+                                                          //!< excluding the origin. Origin only;
+                                                          //!< holds a reference on each.
     std::unordered_set<hipEvent_t> captureEvents_;        //!< Events tied to this capture
     uint64_t captureID_ = 0;                              //!< Unique ID for this capture sequence
     uint64_t captureSeq_ = 0;                             //!< Nodes captured on this stream so far

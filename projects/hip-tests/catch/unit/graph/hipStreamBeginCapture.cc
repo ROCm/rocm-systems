@@ -5,6 +5,7 @@
  */
 
 #include <atomic>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -1697,6 +1698,226 @@ HIP_TEST_CASE(Unit_hipStreamBeginCapture_Positive_DestroyForkedStreamDuringCaptu
     HIP_CHECK_ERROR(hipStreamEndCapture(captureStream, &graph), hipErrorStreamCaptureUnjoined);
     REQUIRE(graph == nullptr);
     (void)hipGetLastError();
+  }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Test to verify that an event recorded on a forked stream keeps its place in the capture
+ *      after that stream is destroyed. A wait on it must still add the dependency, both when the
+ *      origin joins the fork and when the event pulls a new stream into the capture. The forked
+ *      stream is destroyed by hipStreamDestroy, or by the exit of the thread it belongs to.
+ *    - Regression test: previously the wait succeeded without adding the dependency, and
+ *      hipStreamEndCapture failed with hipErrorStreamCaptureUnjoined.
+ * Test source
+ * ------------------------
+ *    - catch\unit\graph\hipStreamBeginCapture.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 5.6
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Positive_WaitOnEventOfDestroyedFork) {
+  const bool forkOnPerThreadStream = GENERATE(false, true);
+  const bool joinThroughNewStream = GENERATE(false, true);
+  const auto captureMode = GENERATE(hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal);
+  const int expectedNodes = joinThroughNewStream ? 4 : 3;
+
+  LinearAllocGuard<int> devMem_g(LinearAllocs::hipMalloc, sizeof(int));
+  StreamsGuard streams(2);
+  EventsGuard events(3);
+
+  int* devMem = devMem_g.ptr();
+  hipStream_t captureStream = streams[0];
+  hipStream_t newStream = streams[1];
+  hipEvent_t forkEvent = events[0];
+  hipEvent_t forkedEvent = events[1];
+  hipEvent_t newStreamEvent = events[2];
+
+  auto captureFork = [&](hipStream_t forkedStream) {
+    HIP_CHECK_THREAD(hipStreamWaitEvent(forkedStream, forkEvent, 0));
+    incrementKernel<<<1, 1, 0, forkedStream>>>(devMem);
+    HIP_CHECK_THREAD(hipGetLastError());
+    HIP_CHECK_THREAD(hipEventRecord(forkedEvent, forkedStream));
+  };
+
+  HIP_CHECK(hipMemset(devMem, 0, sizeof(int)));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  HIP_CHECK(hipStreamBeginCapture(captureStream, captureMode));
+  incrementKernel<<<1, 1, 0, captureStream>>>(devMem);
+  HIP_CHECK(hipGetLastError());
+
+  HIP_CHECK(hipEventRecord(forkEvent, captureStream));
+  if (forkOnPerThreadStream) {
+    std::thread([&] { captureFork(hipStreamPerThread); }).join();
+  } else {
+    hipStream_t forkedStream = nullptr;
+    HIP_CHECK(hipStreamCreate(&forkedStream));
+    captureFork(forkedStream);
+    HIP_CHECK(hipStreamDestroy(forkedStream));
+  }
+  HIP_CHECK_THREAD_FINALIZE();
+
+  if (joinThroughNewStream) {
+    HIP_CHECK(hipStreamWaitEvent(newStream, forkedEvent, 0));
+    hipStreamCaptureStatus captureStatus = hipStreamCaptureStatusNone;
+    HIP_CHECK(hipStreamIsCapturing(newStream, &captureStatus));
+    REQUIRE(captureStatus == hipStreamCaptureStatusActive);
+    incrementKernel<<<1, 1, 0, newStream>>>(devMem);
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipEventRecord(newStreamEvent, newStream));
+    HIP_CHECK(hipStreamWaitEvent(captureStream, newStreamEvent, 0));
+  } else {
+    HIP_CHECK(hipStreamWaitEvent(captureStream, forkedEvent, 0));
+  }
+  incrementKernel<<<1, 1, 0, captureStream>>>(devMem);
+  HIP_CHECK(hipGetLastError());
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(captureStream, &graph));
+  REQUIRE(graph != nullptr);
+
+  size_t numNodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &numNodes));
+  REQUIRE(numNodes == static_cast<size_t>(expectedNodes));
+
+  hipGraphExec_t graphExec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graphExec, captureStream));
+  HIP_CHECK(hipStreamSynchronize(captureStream));
+
+  int increments = 0;
+  HIP_CHECK(hipMemcpy(&increments, devMem, sizeof(int), hipMemcpyDeviceToHost));
+  REQUIRE(increments == expectedNodes);
+
+  // The capture is over, so the event can be recorded and waited on as usual.
+  HIP_CHECK(hipEventRecord(forkedEvent, captureStream));
+  HIP_CHECK(hipEventSynchronize(forkedEvent));
+
+  HIP_CHECK(hipGraphExecDestroy(graphExec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Test to verify that an event recorded on a forked stream still counts as a captured event
+ *      after that stream is destroyed: querying it is rejected and invalidates the capture.
+ * Test source
+ * ------------------------
+ *    - catch\unit\graph\hipStreamBeginCapture.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 5.6
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Negative_QueryEventOfDestroyedFork) {
+  StreamsGuard streams(1);
+  EventsGuard events(2);
+  hipStream_t captureStream = streams[0];
+  hipStream_t forkedStream = nullptr;
+  HIP_CHECK(hipStreamCreate(&forkedStream));
+
+  HIP_CHECK(hipStreamBeginCapture(captureStream, hipStreamCaptureModeThreadLocal));
+  HIP_CHECK(hipEventRecord(events[0], captureStream));
+  HIP_CHECK(hipStreamWaitEvent(forkedStream, events[0], 0));
+  HIP_CHECK(hipEventRecord(events[1], forkedStream));
+  HIP_CHECK(hipStreamDestroy(forkedStream));
+
+  HIP_CHECK_ERROR(hipEventQuery(events[1]), hipErrorCapturedEvent);
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK_ERROR(hipStreamEndCapture(captureStream, &graph), hipErrorStreamCaptureInvalidated);
+  REQUIRE(graph == nullptr);
+  (void)hipGetLastError();
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Stress test for forked streams leaving a capture on their own threads while the origin
+ *      waits on their events or ends it. Each worker forks from the capture and records a join
+ *      event. The workers then leave, by hipStreamDestroy or by thread exit, concurrently with
+ *      hipStreamWaitEvent in odd iterations and with hipStreamEndCapture in even ones.
+ * Test source
+ * ------------------------
+ *    - catch\unit\graph\hipStreamBeginCapture.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 5.6
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Positive_ForksLeaveDuringEndCapture) {
+  const bool forkOnPerThreadStream = GENERATE(false, true);
+  constexpr int kWorkers = 8;
+  constexpr int kIterations = 50;
+
+  LinearAllocGuard<int> devMem_g(LinearAllocs::hipMalloc, sizeof(int));
+  StreamsGuard streams(1);
+  EventsGuard events(kWorkers + 1);
+  int* devMem = devMem_g.ptr();
+  hipStream_t captureStream = streams[0];
+  hipEvent_t forkEvent = events[kWorkers];
+
+  for (int iteration = 0; iteration < kIterations; ++iteration) {
+    HIP_CHECK(hipStreamBeginCapture(captureStream, hipStreamCaptureModeGlobal));
+    incrementKernel<<<1, 1, 0, captureStream>>>(devMem);
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipEventRecord(forkEvent, captureStream));
+
+    std::mutex captureMutex;
+    std::atomic<int> recorded{0};
+    std::atomic<bool> leave{false};
+    std::vector<std::thread> workers;
+    for (int i = 0; i < kWorkers; ++i) {
+      workers.emplace_back([&, i] {
+        hipStream_t forkedStream = hipStreamPerThread;
+        auto captureFork = [&] {
+          // The leaving is what runs concurrently. Capture the work itself one fork at a time.
+          std::scoped_lock lock(captureMutex);
+          if (!forkOnPerThreadStream) {
+            HIP_CHECK_THREAD(hipStreamCreate(&forkedStream));
+          }
+          HIP_CHECK_THREAD(hipStreamWaitEvent(forkedStream, forkEvent, 0));
+          incrementKernel<<<1, 1, 0, forkedStream>>>(devMem);
+          HIP_CHECK_THREAD(hipGetLastError());
+          HIP_CHECK_THREAD(hipEventRecord(events[i], forkedStream));
+        };
+        captureFork();
+        ++recorded;
+        while (!leave) {
+          std::this_thread::yield();
+        }
+        if (!forkOnPerThreadStream) {
+          HIP_CHECK_THREAD(hipStreamDestroy(forkedStream));
+        }
+      });
+    }
+
+    while (recorded != kWorkers) {
+      std::this_thread::yield();
+    }
+    leave = iteration % 2 != 0;
+    // No REQUIRE until the workers are joined.
+    hipError_t waitStatus = hipSuccess;
+    for (int i = 0; i < kWorkers && waitStatus == hipSuccess; ++i) {
+      waitStatus = hipStreamWaitEvent(captureStream, events[i], 0);
+    }
+    incrementKernel<<<1, 1, 0, captureStream>>>(devMem);
+
+    hipGraph_t graph = nullptr;
+    leave = true;
+    const hipError_t endStatus = hipStreamEndCapture(captureStream, &graph);
+    for (auto& worker : workers) {
+      worker.join();
+    }
+    HIP_CHECK_THREAD_FINALIZE();
+    HIP_CHECK(waitStatus);
+    HIP_CHECK(endStatus);
+
+    size_t numNodes = 0;
+    HIP_CHECK(hipGraphGetNodes(graph, nullptr, &numNodes));
+    REQUIRE(numNodes == static_cast<size_t>(kWorkers + 2));
+    HIP_CHECK(hipGraphDestroy(graph));
   }
 }
 
