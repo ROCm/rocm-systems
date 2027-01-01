@@ -383,24 +383,16 @@ NCCL_HOST_DEVICE_INLINE constexpr cuda::memory_order releaseOrderOf(cuda::memory
 #endif
 #endif
 
-#if NCCL_CHECK_CUDACC
+// RCCL: no RCCL caller, so not built on HIP; a future NCCL caller needs an AMD implementation.
+#if NCCL_CHECK_CUDACC && !defined(__HIP_PLATFORM_AMD__)
 NCCL_DEVICE_INLINE void fenceAcquireGpu() {
   static __device__ int dummy;
   int tmp;
-#if defined(__HIP_PLATFORM_AMD__)
-  tmp = __atomic_load_n(&dummy, __ATOMIC_ACQUIRE);
-  __threadfence();
-#else
   asm volatile("ld.acquire.gpu.s32 %0,[%1];" : "=r"(tmp) : "l"(&dummy) : "memory");
-#endif
   dummy = tmp;
 }
 NCCL_DEVICE_INLINE void fenceReleaseGpu() {
-#if defined(__HIP_PLATFORM_AMD__)
-  __threadfence();
-#else
   cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_device);
-#endif
 }
 #endif
 
