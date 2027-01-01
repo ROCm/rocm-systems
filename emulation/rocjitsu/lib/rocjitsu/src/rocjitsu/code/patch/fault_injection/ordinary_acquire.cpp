@@ -47,6 +47,7 @@ using fault_mutation_detail::bounded_bookkeeping;
 using fault_mutation_detail::exact_fallthrough;
 using fault_mutation_detail::fence_like_form;
 using fault_mutation_detail::has_later_invalidate;
+using fault_mutation_detail::modern_acquire_wait;
 
 enum class AcquireCacheKind { None, Single, PairPrefix, PairCompletion };
 
@@ -142,19 +143,6 @@ AcquireCacheKind rdna3_acquire_cache(std::string_view form) {
     return AcquireCacheKind::PairCompletion;
   }
   return AcquireCacheKind::None;
-}
-
-bool modern_acquire_wait(const Instruction &instruction, std::span<const uint8_t> bytes) {
-  if (bytes.size() != sizeof(uint32_t)) {
-    return false;
-  }
-  uint32_t word = 0;
-  std::memcpy(&word, bytes.data(), sizeof(word));
-  // S_WAIT_LOADCNT uses SIMM16[5:0]. S_WAIT_LOADCNT_DSCNT uses
-  // SIMM16[13:8] for LOADcnt and [5:0] for DScnt, which need not be zero.
-  const std::string_view form = instruction.mnemonic();
-  return (form == "s_wait_loadcnt" && word == 0xbfc00000u) ||
-         (form == "s_wait_loadcnt_dscnt" && (word & ~0x3fu) == 0xbfc80000u);
 }
 
 template <IsaFamily Arch>
@@ -435,36 +423,6 @@ bool shares_invalidate(const AcquirePoint &load, AcquireScope coverage,
     if (already_covered >= coverage) {
       break;
     }
-  }
-  return false;
-}
-
-bool prove_invalidate_completion(const AcquirePoint &cache, const AcquirePoints &points,
-                                 AcquirePathProof &proof) {
-  const uint64_t begin = cache.instruction->src_loc() + cache.bytes.size();
-  uint64_t expected = begin;
-  const BasicBlock *block = cache.block;
-  for (AcquirePoints::const_iterator candidate = points.lower_bound(begin);
-       candidate != points.end() && candidate->first - begin <= kMaximumBookkeepingBytes;
-       ++candidate) {
-    const AcquirePoint &point = candidate->second;
-    if (candidate->first != expected || !compatible_endpoints(cache, point) ||
-        cache.container != point.container || !bounded_bookkeeping(*point.instruction)) {
-      return false;
-    }
-    if (point.block != block) {
-      if (candidate->first != point.block->start_offset() ||
-          !exact_fallthrough(*block, *point.block)) {
-        return false;
-      }
-      block = point.block;
-    }
-    proof.proof_offsets.push_back(expected);
-    if (modern_acquire_wait(*point.instruction, point.bytes)) {
-      proof.waits.push_back(member_of(*point.instruction));
-      return true;
-    }
-    expected += point.bytes.size();
   }
   return false;
 }
@@ -850,11 +808,14 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
         })) {
       continue;
     }
-    // GFX12.5 tracks GLOBAL_INV in LOADcnt. Extend the proof until the
-    // invalidate completes, without passing another memory operation.
-    if (profile->id == OrdinaryAcquireProfile::Cdna5GlobalB32 &&
-        !prove_invalidate_completion(*association->caches.front(), points, association->proof)) {
-      continue;
+    if (profile->id == OrdinaryAcquireProfile::Cdna5GlobalB32) {
+      const Instruction *wait = fault_mutation_detail::find_invalidate_completion(
+          *association->caches.front(), points, kMaximumBookkeepingBytes, compatible_endpoints,
+          &association->proof.proof_offsets);
+      if (!wait) {
+        continue;
+      }
+      association->proof.waits.push_back(member_of(*wait));
     }
     const AcquirePoint &last_cache = *association->caches.back();
     const bool exclusive = association->proof.cache_boundary_exclusive &&

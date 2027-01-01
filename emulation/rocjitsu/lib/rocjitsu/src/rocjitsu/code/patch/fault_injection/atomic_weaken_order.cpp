@@ -14,7 +14,10 @@
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/code/relocation_function_table.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_scope_encoded_fields.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
@@ -58,16 +61,36 @@ struct AtomicOrderProfile {
   bool allow_buffer_atomic = false;
 };
 
-constexpr std::array<AtomicOrderProfile, 1> kAtomicOrderProfiles = {{
+constexpr std::array<AtomicOrderProfile, 5> kAtomicOrderProfiles = {{
     {.target = ROCJITSU_CODE_TARGET_GFX1201,
      .arch = IsaFamily::Rdna4,
      .allow_wave32 = true,
      .allow_wave64 = true,
      .allow_buffer_atomic = true},
+    {.target = ROCJITSU_CODE_TARGET_GFX1250,
+     .arch = IsaFamily::Cdna5,
+     .allow_wave32 = true,
+     .allow_wave64 = false,
+     .allow_buffer_atomic = true},
+    {.target = ROCJITSU_CODE_TARGET_GFX950,
+     .arch = IsaFamily::Cdna4,
+     .allow_wave32 = false,
+     .allow_wave64 = true,
+     .allow_buffer_atomic = false},
+    {.target = ROCJITSU_CODE_TARGET_GFX942,
+     .arch = IsaFamily::Cdna3,
+     .allow_wave32 = false,
+     .allow_wave64 = true,
+     .allow_buffer_atomic = false},
+    {.target = ROCJITSU_CODE_TARGET_GFX1100,
+     .arch = IsaFamily::Rdna3,
+     .allow_wave32 = true,
+     .allow_wave64 = true,
+     .allow_buffer_atomic = false},
 }};
 
 const AtomicOrderProfile *find_order_profile(rj_code_target_id_t target) {
-  const std::array<AtomicOrderProfile, 1>::const_iterator found =
+  const std::array<AtomicOrderProfile, 5>::const_iterator found =
       std::ranges::find(kAtomicOrderProfiles, target, &AtomicOrderProfile::target);
   return found == kAtomicOrderProfiles.end() ? nullptr : &*found;
 }
@@ -125,6 +148,8 @@ struct InstructionPoint {
   std::vector<FaultMutationOwner> owners;
   std::vector<uint8_t> bytes;
   bool standalone = false;
+  bool is_clause = false;
+  bool is_clause_member = false;
   uint32_t coverage = 0;
 };
 
@@ -146,11 +171,32 @@ bool same_owners_and_container(const InstructionPoint &left, const InstructionPo
   return left.container.has_value() && left.container == right.container;
 }
 
+template <typename Raw>
+bool is_cdna34_native_mubuf_cache(const InstructionPoint &point, std::string_view expected_form) {
+  if (point.instruction->mnemonic() != expected_form || point.bytes.size() != sizeof(Raw) ||
+      point.instruction->size() != static_cast<int>(sizeof(Raw))) {
+    return false;
+  }
+  Raw raw = {};
+  std::memcpy(&raw, point.bytes.data(), sizeof(raw));
+  // Native CDNA3/CDNA4 buffer_wbl2/buffer_inv require SC1 for at least Agent/Device scope.
+  return raw.encoding == 0x38u && raw.sc1 != 0;
+}
+
+bool is_cdna34_cache(const AtomicOrderProfile &profile, const InstructionPoint &point,
+                     std::string_view form) {
+  return profile.arch == IsaFamily::Cdna3
+             ? is_cdna34_native_mubuf_cache<cdna3::MubufMachineInst>(point, form)
+             : profile.arch == IsaFamily::Cdna4 &&
+                   is_cdna34_native_mubuf_cache<cdna4::MubufMachineInst>(point, form);
+}
+
 struct ClassifiedWait {
   bool is_wait = false;
   bool drains_store = false;
   bool drains_load = false;
   bool drains_lds = false;
+  bool constrains_load = false;
   bool constrains_lds = false;
   bool is_idle_wait = false;
   bool bounded_release_counter_form = false;
@@ -169,6 +215,7 @@ ClassifiedWait classify_wait(const AtomicOrderProfile &profile, const Instructio
     result.drains_store = true;
     result.drains_load = true;
     result.drains_lds = true;
+    result.constrains_load = true;
     result.constrains_lds = true;
     return result;
   }
@@ -184,6 +231,7 @@ ClassifiedWait classify_wait(const AtomicOrderProfile &profile, const Instructio
     const uint32_t value = static_cast<uint32_t>(imm->encoding_value());
     if (op == amdgpu::Operation::S_WAIT_LOADCNT) {
       result.drains_load = (value & 0x3fu) == 0;
+      result.constrains_load = (value & 0x3fu) < 0x3fu;
     } else if (op == amdgpu::Operation::S_WAIT_STORECNT) {
       result.drains_store = (value & 0x3fu) == 0;
     } else if (op == amdgpu::Operation::S_WAIT_DSCNT) {
@@ -191,12 +239,64 @@ ClassifiedWait classify_wait(const AtomicOrderProfile &profile, const Instructio
       result.constrains_lds = (value & 0x3fu) < 0x3fu;
     } else if (op == amdgpu::Operation::S_WAIT_LOADCNT_DSCNT) {
       result.drains_load = ((value >> 8u) & 0x3fu) == 0;
+      result.constrains_load = ((value >> 8u) & 0x3fu) < 0x3fu;
       result.drains_lds = (value & 0x3fu) == 0;
       result.constrains_lds = (value & 0x3fu) < 0x3fu;
     } else if (op == amdgpu::Operation::S_WAIT_STORECNT_DSCNT) {
       result.drains_store = ((value >> 8u) & 0x3fu) == 0;
       result.drains_lds = (value & 0x3fu) == 0;
       result.constrains_lds = (value & 0x3fu) < 0x3fu;
+    }
+    return result;
+  }
+  if (profile.arch == IsaFamily::Cdna3 || profile.arch == IsaFamily::Cdna4) {
+    if (op == amdgpu::Operation::S_WAITCNT) {
+      result.bounded_release_counter_form = true;
+      const Operand *imm = instruction.src_operand(0);
+      if (imm) {
+        const amdgpu::LegacyWaitcnt fields = amdgpu::decode_legacy_waitcnt(
+            static_cast<uint32_t>(imm->encoding_value()), profile.arch);
+        result.drains_load = fields.vmcnt == 0;
+        result.constrains_load = fields.vmcnt < 0x3fu;
+        result.drains_lds = fields.lgkmcnt == 0;
+        result.constrains_lds = fields.lgkmcnt < 0x0fu;
+      }
+    }
+    return result;
+  }
+  if (profile.arch == IsaFamily::Rdna3) {
+    if (op == amdgpu::Operation::S_WAITCNT) {
+      result.bounded_release_counter_form = true;
+      const Operand *imm = instruction.src_operand(0);
+      if (imm) {
+        const amdgpu::LegacyWaitcnt fields = amdgpu::decode_legacy_waitcnt(
+            static_cast<uint32_t>(imm->encoding_value()), profile.arch);
+        result.drains_load = fields.vmcnt == 0;
+        result.constrains_load = fields.vmcnt < 0x3fu;
+        result.drains_lds = fields.lgkmcnt == 0;
+        result.constrains_lds = fields.lgkmcnt < 0x3fu;
+      }
+      return result;
+    }
+    if (op == amdgpu::Operation::S_WAITCNT_VSCNT || op == amdgpu::Operation::S_WAITCNT_VMCNT ||
+        op == amdgpu::Operation::S_WAITCNT_LGKMCNT) {
+      result.bounded_release_counter_form = true;
+      const Operand *selector = instruction.src_operand(0);
+      const Operand *imm = instruction.src_operand(1);
+      if (selector && imm &&
+          amdgpu::scalar_selector_is_null(profile.arch,
+                                          static_cast<uint32_t>(selector->encoding_value()))) {
+        const uint32_t count = static_cast<uint32_t>(imm->encoding_value()) & 0x3fu;
+        if (op == amdgpu::Operation::S_WAITCNT_VSCNT) {
+          result.drains_store = count == 0;
+        } else if (op == amdgpu::Operation::S_WAITCNT_VMCNT) {
+          result.drains_load = count == 0;
+          result.constrains_load = count < 0x3fu;
+        } else {
+          result.drains_lds = count == 0;
+          result.constrains_lds = count < 0x3fu;
+        }
+      }
     }
     return result;
   }
@@ -358,6 +458,8 @@ bool writes_register_operand(const Instruction &instruction) {
     if (!dst) {
       continue;
     }
+    // Use model-safe operand metadata: to_register_ref() and has_register_selector()
+    // work without an execution backend while rejecting fieldless memory placeholders.
     if (dst->to_register_ref().has_value() || dst->has_register_selector() ||
         dst->decoded_vgpr().has_value()) {
       return true;
@@ -366,22 +468,38 @@ bool writes_register_operand(const Instruction &instruction) {
   return false;
 }
 
-bool produces_pending_lds_register_result(const Instruction &instruction) {
+enum class PendingWaitDomain { LdsOrLgkm, VmemLoad };
+
+bool produces_pending_register_result(const AtomicOrderProfile &profile,
+                                      const Instruction &instruction, PendingWaitDomain domain) {
   if (!writes_register_operand(instruction)) {
     return false;
   }
   if (const amdgpu::MemoryIssueInfo *issue = instruction.amdgpu_memory_issue_info()) {
     for (const amdgpu::MemoryCounterObligation obligation : issue->counter_obligations()) {
       const amdgpu::WaitCounterType counter = obligation.wait_counter_type();
-      if (counter == amdgpu::WaitCounterType::DSCNT ||
-          counter == amdgpu::WaitCounterType::LGKMCNT) {
-        return true;
+      if (domain == PendingWaitDomain::LdsOrLgkm) {
+        if (counter == amdgpu::WaitCounterType::DSCNT ||
+            counter == amdgpu::WaitCounterType::LGKMCNT) {
+          return true;
+        }
+      } else {
+        if (counter == amdgpu::WaitCounterType::VMCNT ||
+            counter == amdgpu::WaitCounterType::LOADCNT) {
+          return true;
+        }
       }
     }
     return false;
   }
-  if (instruction.is_memory_wait_producer() &&
-      instruction.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Scalar) {
+  // Counter-producing operations without MemoryIssueInfo (such as s_memtime and
+  // s_memrealtime) still carry MEMORY_WAIT_PRODUCER and addressing metadata.
+  if (instruction.is_memory_wait_producer()) {
+    if (instruction.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Scalar) {
+      return domain == PendingWaitDomain::LdsOrLgkm &&
+             (profile.arch == IsaFamily::Cdna3 || profile.arch == IsaFamily::Cdna4 ||
+              profile.arch == IsaFamily::Rdna3);
+    }
     return true;
   }
   return false;
@@ -393,10 +511,10 @@ bool is_owner_entry_block(const InstructionPoint &atomic, uint64_t block_start) 
   });
 }
 
-bool scan_block_for_pending_lds_register_result(const AtomicOrderProfile &profile,
-                                                const BasicBlock &block, uint64_t end_offset,
-                                                const std::unordered_set<uint64_t> &removed_waits,
-                                                bool &drained_by_wait) {
+bool scan_block_for_pending_register_result(const AtomicOrderProfile &profile,
+                                            const BasicBlock &block, uint64_t end_offset,
+                                            const std::unordered_set<uint64_t> &removed_waits,
+                                            PendingWaitDomain domain, bool &drained_by_wait) {
   drained_by_wait = false;
   std::vector<const Instruction *> instructions;
   for (const Instruction &instruction : block.instructions()) {
@@ -410,12 +528,14 @@ bool scan_block_for_pending_lds_register_result(const AtomicOrderProfile &profil
     const Instruction &inst = **it;
     if (inst.mnemonic().starts_with("s_wait") && !removed_waits.contains(inst.src_loc())) {
       const ClassifiedWait wait = classify_wait(profile, inst);
-      if (wait.drains_lds || inst.amdgpu_operation() == amdgpu::Operation::S_WAIT_IDLE) {
+      const bool drains_domain =
+          domain == PendingWaitDomain::LdsOrLgkm ? wait.drains_lds : wait.drains_load;
+      if (drains_domain || wait.is_idle_wait) {
         drained_by_wait = true;
         return false;
       }
     }
-    if (produces_pending_lds_register_result(inst)) {
+    if (produces_pending_register_result(profile, inst, domain)) {
       return true;
     }
     if ((inst.flags() & INDIRECT_CALL) != 0 || inst.mnemonic().starts_with("s_call") ||
@@ -426,17 +546,19 @@ bool scan_block_for_pending_lds_register_result(const AtomicOrderProfile &profil
   return false;
 }
 
-// Combined release waits that also drain DSCNT cannot be removed whole-instruction
-// if any incoming CFG path can reach the wait with a pending LDS/FLAT register result.
-bool has_pending_lds_register_result(const AtomicOrderProfile &profile,
-                                     const InstructionPoint &atomic, uint64_t wait_offset,
-                                     const std::unordered_set<uint64_t> &removed_waits) {
+// Combined or LDS/LGKM release waits cannot be removed whole-instruction if any
+// incoming CFG path can reach the wait with a pending register-writing load in
+// the drained counter domain.
+bool has_pending_register_result(const AtomicOrderProfile &profile, const InstructionPoint &atomic,
+                                 uint64_t wait_offset,
+                                 const std::unordered_set<uint64_t> &removed_waits,
+                                 PendingWaitDomain domain) {
   if (!atomic.block) {
     return true;
   }
   bool drained = false;
-  if (scan_block_for_pending_lds_register_result(profile, *atomic.block, wait_offset, removed_waits,
-                                                 drained)) {
+  if (scan_block_for_pending_register_result(profile, *atomic.block, wait_offset, removed_waits,
+                                             domain, drained)) {
     return true;
   }
   if (drained) {
@@ -455,8 +577,8 @@ bool has_pending_lds_register_result(const AtomicOrderProfile &profile,
       continue;
     }
     bool pred_drained = false;
-    if (scan_block_for_pending_lds_register_result(profile, *pred, pred->end_offset(),
-                                                   removed_waits, pred_drained)) {
+    if (scan_block_for_pending_register_result(profile, *pred, pred->end_offset(), removed_waits,
+                                               domain, pred_drained)) {
       return true;
     }
     if (pred_drained) {
@@ -475,12 +597,29 @@ bool has_pending_lds_register_result(const AtomicOrderProfile &profile,
   return false;
 }
 
+// RDNA3 can emit both VS and LGKM waits for an LDS publication. Look past
+// operand setup to distinguish that case from a vector store release.
+bool preceding_lds_store(std::span<const Instruction *const> preceding) {
+  for (const Instruction *inst : std::views::reverse(preceding)) {
+    if (inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Store) {
+      return inst->amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds;
+    }
+    // A later load cannot change which store is being published. The
+    // pending-result check below protects any wait that the load needs.
+    if (inst->amdgpu_memory_kind() != amdgpu::MemoryKind::Load &&
+        !fault_mutation_detail::bounded_bookkeeping(*inst)) {
+      break;
+    }
+  }
+  return false;
+}
+
 // A retained drain can still order the publication through intervening ALU
 // instructions. Conversely, the selected wait may complete a previous atomic.
 bool conflicts_with_release(const AtomicOrderProfile &profile,
                             std::span<const Instruction *const> preceding,
                             const std::unordered_set<uint64_t> &removed_waits,
-                            const InstructionPoint *writeback) {
+                            const InstructionPoint *writeback, bool use_lgkm) {
   bool retains_lds_drain = false;
   bool removes_lds_wait = false;
   for (const Instruction *inst : std::views::reverse(preceding)) {
@@ -492,7 +631,15 @@ bool conflicts_with_release(const AtomicOrderProfile &profile,
       removes_lds_wait |= wait.constrains_lds;
       continue;
     }
-    if (wait.drains_store || inst->amdgpu_operation() == amdgpu::Operation::GLOBAL_WB) {
+    // The producer's wait precedes GLOBAL_WB and cannot drain that writeback.
+    if (profile.arch == IsaFamily::Cdna5 && writeback &&
+        inst->src_loc() < writeback->instruction->src_loc() &&
+        inst->amdgpu_operation() == amdgpu::Operation::S_WAIT_STORECNT && wait.drains_store) {
+      continue;
+    }
+    if ((use_lgkm ? wait.drains_lds : wait.drains_store) ||
+        inst->amdgpu_operation() == amdgpu::Operation::GLOBAL_WB ||
+        inst->mnemonic() == "buffer_wbl2") {
       return true;
     }
     retains_lds_drain |= wait.drains_lds;
@@ -502,6 +649,10 @@ bool conflicts_with_release(const AtomicOrderProfile &profile,
     }
     if (inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Store) {
       return retains_lds_drain && inst->amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds;
+    }
+    if (profile.arch == IsaFamily::Rdna3 && use_lgkm &&
+        inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Load) {
+      continue;
     }
     if (!fault_mutation_detail::bounded_bookkeeping(*inst)) {
       break;
@@ -528,6 +679,23 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
   }
 
   uint64_t expected_end = atomic_offset;
+  // Only the first atomic can step over a leading s_clause. Exclude that
+  // header from both producer identification and the retained-wait scan.
+  if (profile.arch == IsaFamily::Rdna3 && atomic.is_clause_member && !preceding.empty()) {
+    const uint64_t offset = preceding.back()->src_loc();
+    const std::map<uint64_t, InstructionPoint>::const_iterator header = points.find(offset);
+    if (header == points.end() || !header->second.is_clause || header->second.bytes.size() != 4 ||
+        offset + 4 != atomic_offset ||
+        !same_owners_and_container(atomic, header->second, has_containers)) {
+      return {};
+    }
+    preceding.pop_back();
+    expected_end = offset;
+  }
+  const bool cdna34 = profile.arch == IsaFamily::Cdna3 || profile.arch == IsaFamily::Cdna4;
+  const bool use_lgkm =
+      cdna34 || (profile.arch == IsaFamily::Rdna3 && preceding_lds_store(preceding));
+  bool drains_vmcnt = false;
   std::vector<const InstructionPoint *> members;
   std::unordered_set<uint64_t> removed_wait_offsets;
   const InstructionPoint *writeback = nullptr;
@@ -539,6 +707,17 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
       break;
     }
     const InstructionPoint &candidate = found->second;
+    if (cdna34 && inst->mnemonic() == "buffer_wbl2") {
+      // A VM-only drain proves completion but stays in the guest. A combined
+      // wait also orders LDS and is replaced as one complete instruction.
+      if (!drains_vmcnt || !is_cdna34_cache(profile, candidate, "buffer_wbl2") ||
+          !candidate.standalone || claimed.contains(offset)) {
+        return {};
+      }
+      writeback = &candidate;
+      members.push_back(writeback);
+      break;
+    }
     if (inst->mnemonic() == "global_wb") {
       const std::optional<uint32_t> wb_scope =
           fault_mutation_detail::native_global_cache_scope(candidate.bytes, 0xee0b007cu);
@@ -561,7 +740,8 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
          !wait.drains_lds)) {
       return {};
     }
-    if (wait.drains_store) {
+    drains_vmcnt |= wait.drains_load;
+    if (use_lgkm ? wait.drains_lds : wait.drains_store) {
       if (claimed.contains(offset)) {
         return {};
       }
@@ -570,16 +750,23 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
     }
   }
 
-  // GLOBAL_WB is asynchronous. SYS requires both the writeback and a
-  // subsequent store drain. A narrower release can use the drain on its own.
-  if (removed_wait_offsets.empty() || (scope == 3 && !writeback) ||
-      conflicts_with_release(profile, preceding, removed_wait_offsets, writeback)) {
+  // Both GFX12 profiles require a store drain after GLOBAL_WB. On RDNA4
+  // the SYS profile also requires the writeback itself.
+  if (members.empty() || (!cdna34 && removed_wait_offsets.empty()) || (scope == 3 && !writeback) ||
+      conflicts_with_release(profile, preceding, removed_wait_offsets, writeback, use_lgkm)) {
     return {};
   }
   for (const InstructionPoint *member : members) {
     const Instruction &inst = *member->instruction;
-    if (classify_wait(profile, inst).constrains_lds &&
-        has_pending_lds_register_result(profile, atomic, inst.src_loc(), removed_wait_offsets)) {
+    const ClassifiedWait wait = classify_wait(profile, inst);
+    if (wait.constrains_lds &&
+        has_pending_register_result(profile, atomic, inst.src_loc(), removed_wait_offsets,
+                                    PendingWaitDomain::LdsOrLgkm)) {
+      return {};
+    }
+    if (wait.constrains_load &&
+        has_pending_register_result(profile, atomic, inst.src_loc(), removed_wait_offsets,
+                                    PendingWaitDomain::VmemLoad)) {
       return {};
     }
   }
@@ -598,6 +785,49 @@ qualify_acquire_members(const AtomicOrderProfile &profile, const InstructionPoin
   }
   const uint64_t atomic_end =
       atomic.instruction->src_loc() + static_cast<uint64_t>(atomic.instruction->size());
+  if (profile.arch == IsaFamily::Rdna3) {
+    std::vector<std::vector<const InstructionPoint *>> pair_matches;
+    for (std::map<uint64_t, InstructionPoint>::const_iterator it = points.lower_bound(atomic_end);
+         it != points.end() && it->first - atomic_end <= kMaximumAcquireBookkeepingBytes; ++it) {
+      const InstructionPoint &first = it->second;
+      if (!first.standalone || first.instruction->mnemonic() != "buffer_gl1_inv" ||
+          first.bytes.size() != 8 || !first.block || claimed.contains(it->first) ||
+          !same_owners_and_container(atomic, first, has_containers) ||
+          !prove_bounded_acquire_path(profile, atomic, first, extra_entries)) {
+        continue;
+      }
+      // RDNA3 acquire requires the complete ordered buffer_gl1_inv + buffer_gl0_inv
+      // pair in the same block, separated only by optional wait instructions, with
+      // both members within the same bounded acquire proof window.
+      uint64_t next_offset = it->first + 8;
+      while (next_offset - atomic_end <= kMaximumAcquireBookkeepingBytes) {
+        const std::map<uint64_t, InstructionPoint>::const_iterator next_it =
+            points.find(next_offset);
+        if (next_it == points.end() || next_it->second.block != first.block ||
+            !same_owners_and_container(atomic, next_it->second, has_containers)) {
+          break;
+        }
+        const InstructionPoint &candidate = next_it->second;
+        if (candidate.instruction->mnemonic().starts_with("s_wait")) {
+          if (candidate.instruction->size() <= 0 ||
+              !fault_mutation_detail::bounded_bookkeeping(*candidate.instruction)) {
+            break;
+          }
+          next_offset += static_cast<uint64_t>(candidate.instruction->size());
+          continue;
+        }
+        if (candidate.standalone && candidate.instruction->mnemonic() == "buffer_gl0_inv" &&
+            candidate.bytes.size() == 8 && !claimed.contains(next_offset)) {
+          pair_matches.push_back({&first, &candidate});
+        }
+        break;
+      }
+    }
+    if (pair_matches.size() != 1) {
+      return {};
+    }
+    return pair_matches.front();
+  }
   const uint32_t minimum_scope = std::max(1u, scope);
   std::vector<const InstructionPoint *> matches;
   for (std::map<uint64_t, InstructionPoint>::const_iterator it = points.lower_bound(atomic_end);
@@ -617,6 +847,16 @@ qualify_acquire_members(const AtomicOrderProfile &profile, const InstructionPoin
   if (matches.size() != 1 ||
       fault_mutation_detail::has_later_invalidate(*matches.front(), minimum_scope, points)) {
     return {};
+  }
+  if (profile.arch == IsaFamily::Cdna5) {
+    const auto compatible = [has_containers](const InstructionPoint &cache,
+                                             const InstructionPoint &point) {
+      return point.standalone && same_owners_and_container(cache, point, has_containers);
+    };
+    if (!fault_mutation_detail::find_invalidate_completion(
+            *matches.front(), points, kMaximumAcquireBookkeepingBytes, compatible)) {
+      return {};
+    }
   }
   return matches;
 }
@@ -776,8 +1016,15 @@ FailureOr<AtomicOrderInventory> discover_atomic_weaken_order(const FaultMutation
           .bytes = {image.begin() + section.file_offset + offset,
                     image.begin() + section.file_offset + offset + size},
           .standalone = boundary != nullptr && boundary->size == static_cast<uint32_t>(size) &&
-                        !boundary->clause && !boundary->clause_member};
-      if (instruction.mnemonic() == "global_inv") {
+                        !boundary->clause && !boundary->clause_member,
+          .is_clause = boundary != nullptr && boundary->size == static_cast<uint32_t>(size) &&
+                       boundary->clause,
+          .is_clause_member = boundary != nullptr &&
+                              boundary->size == static_cast<uint32_t>(size) &&
+                              boundary->clause_member};
+      if (is_cdna34_cache(*profile, point, "buffer_inv")) {
+        point.coverage = 1;
+      } else if (instruction.mnemonic() == "global_inv") {
         point.coverage =
             fault_mutation_detail::native_global_cache_scope(point.bytes, 0xee0ac07cu).value_or(0);
       }
@@ -812,7 +1059,11 @@ FailureOr<AtomicOrderInventory> discover_atomic_weaken_order(const FaultMutation
     if (admitted_atomic_form(*profile, source_site.form)) {
       const std::map<uint64_t, InstructionPoint>::const_iterator found_point =
           points.find(source_site.offset);
-      const std::optional<uint32_t> scope = amdgpu::read_vmem_raw_scope(target, source_site.words);
+      // RDNA4 compares native scope fields. CDNA5 admits SE or wider cache
+      // operations, and legacy targets use their own encoded cache controls.
+      const std::optional<uint32_t> scope =
+          profile->arch == IsaFamily::Rdna4 ? amdgpu::read_vmem_raw_scope(target, source_site.words)
+                                            : 1u;
       if (found_point != points.end() && scope) {
         const InstructionPoint &atomic_point = found_point->second;
         const std::vector<const InstructionPoint *> release = qualify_release_members(

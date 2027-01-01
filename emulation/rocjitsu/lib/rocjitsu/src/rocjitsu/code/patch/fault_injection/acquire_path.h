@@ -17,6 +17,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_set>
+#include <vector>
 
 namespace rocjitsu::fault_mutation_detail {
 
@@ -91,6 +92,53 @@ inline bool bounded_bookkeeping(const Instruction &instruction) {
 inline bool exact_fallthrough(const BasicBlock &source, const BasicBlock &destination) {
   return !source.has_terminator() && source.end_offset() == destination.start_offset() &&
          source.successors().size() == 1 && source.successors().front() == &destination;
+}
+
+inline bool modern_acquire_wait(const Instruction &instruction, std::span<const uint8_t> bytes) {
+  if (bytes.size() != sizeof(uint32_t)) {
+    return false;
+  }
+  uint32_t word = 0;
+  std::memcpy(&word, bytes.data(), sizeof(word));
+  // S_WAIT_LOADCNT uses SIMM16[5:0]. S_WAIT_LOADCNT_DSCNT uses
+  // SIMM16[13:8] for LOADcnt and [5:0] for DScnt, which need not be zero.
+  const std::string_view form = instruction.mnemonic();
+  return (form == "s_wait_loadcnt" && word == 0xbfc00000u) ||
+         (form == "s_wait_loadcnt_dscnt" && (word & ~0x3fu) == 0xbfc80000u);
+}
+
+// GFX12.5 GLOBAL_INV issues a new LOADcnt obligation. Follow contiguous
+// bookkeeping only, so a wait after the next payload access cannot satisfy it.
+template <typename Point, typename Points, typename Compatible>
+const Instruction *find_invalidate_completion(const Point &cache, const Points &points,
+                                              uint64_t max_bytes, Compatible compatible,
+                                              std::vector<uint64_t> *proof_offsets = nullptr) {
+  const uint64_t begin = cache.instruction->src_loc() + cache.bytes.size();
+  uint64_t expected = begin;
+  const BasicBlock *block = cache.block;
+  for (typename Points::const_iterator candidate = points.lower_bound(begin);
+       candidate != points.end() && candidate->first - begin <= max_bytes; ++candidate) {
+    const Point &point = candidate->second;
+    if (candidate->first != expected || !bounded_bookkeeping(*point.instruction) ||
+        cache.container != point.container || !compatible(cache, point)) {
+      return nullptr;
+    }
+    if (point.block != block) {
+      if (candidate->first != point.block->start_offset() ||
+          !exact_fallthrough(*block, *point.block)) {
+        return nullptr;
+      }
+      block = point.block;
+    }
+    if (proof_offsets) {
+      proof_offsets->push_back(expected);
+    }
+    if (modern_acquire_wait(*point.instruction, point.bytes)) {
+      return point.instruction;
+    }
+    expected += point.bytes.size();
+  }
+  return nullptr;
 }
 
 // Each recipe computes the coverage of a complete invalidate in its own scope domain.
