@@ -141,12 +141,6 @@ _internal_aqlprofile_att_iterate_data(aqlprofile_handle_t            handle,
                                       control_ptr[se_index].cntr,
                                       control_ptr[se_index].wptr);
         const bool retired_pending = pending == 1;
-        if(memorymgr->isDoubleBuffer() ? pending > 1
-                                       : (status2_value & sqttbuilder->GetBufferFullMask()) != 0)
-        {
-            AQL_WARNING << "SQTT data buffer full, SE(" << se_index << ")";
-            if(status == HSA_STATUS_SUCCESS) status = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-        }
 
         uint64_t sample_capacity = memorymgr->config.GetCapacity(se_index);
         void*    sample_ptr = reinterpret_cast<void*>(memorymgr->config.GetSEBaseAddr(se_index));
@@ -163,7 +157,18 @@ _internal_aqlprofile_att_iterate_data(aqlprofile_handle_t            handle,
             sample_size &= (1ull << 29) - 1;
         }
 
-        if(sample_size >= sample_capacity)
+        const bool single_buffer_full =
+            !memorymgr->isDoubleBuffer() &&
+            ((status2_value & sqttbuilder->GetBufferFullMask()) != 0 ||
+             (sample_capacity > 0 &&
+              sample_size + sqttbuilder->GetWritePtrBlk() >= sample_capacity));
+        if(memorymgr->isDoubleBuffer() ? pending > 1 : single_buffer_full)
+        {
+            AQL_WARNING << "SQTT data buffer full, SE(" << se_index << ")";
+            if(status == HSA_STATUS_SUCCESS) status = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+        }
+
+        if(sample_size > sample_capacity)
         {
             ERR_LOGGING("SQTT data out of bounds, sample_id({}) size({}/{})",
                         se_index,
