@@ -195,7 +195,7 @@ public:
     }
 
     static status_t get_nic_rdma_port_statistics(processor_handle handle,
-                                                 std::uint8_t     port_idx,
+                                                 std::uint32_t    port_idx,
                                                  std::uint32_t* count, nic_stat_t* stats)
     {
         return amdsmi_get_nic_rdma_port_statistics(handle, port_idx, count, stats);

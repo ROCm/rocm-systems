@@ -217,6 +217,7 @@ resolve_schema_config(const nlohmann::json& config)
         resolve_value(result, sampling, "cpus", env_vars::SAMPLING_CPUS);
         resolve_value(result, sampling, "gpus", env_vars::SAMPLING_GPUS);
         resolve_value(result, sampling, "ainics", env_vars::SAMPLING_AINICS);
+        resolve_value(result, sampling, "ainic_metrics", env_vars::AINIC_METRICS);
         resolve_value(result, sampling, "overflow_event",
                       env_vars::SAMPLING_OVERFLOW_EVENT);
     }
@@ -788,6 +789,8 @@ export_sampling_section(nlohmann::json&                           config,
     export_string_value(config, env_map, env_vars::SAMPLING_CPUS, "sampling", "cpus");
     export_string_value(config, env_map, env_vars::SAMPLING_GPUS, "sampling", "gpus");
     export_string_value(config, env_map, env_vars::SAMPLING_AINICS, "sampling", "ainics");
+    export_string_value(config, env_map, env_vars::AINIC_METRICS, "sampling",
+                        "ainic_metrics");
     export_string_value(config, env_map, env_vars::SAMPLING_OVERFLOW_EVENT, "sampling",
                         "overflow_event");
 }

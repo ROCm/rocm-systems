@@ -5,7 +5,6 @@
 set(pmc_pollers_sources
     ${CMAKE_CURRENT_LIST_DIR}/catalog/cpu.hpp
     ${CMAKE_CURRENT_LIST_DIR}/catalog/gpu_smi.hpp
-    ${CMAKE_CURRENT_LIST_DIR}/catalog/nic_smi.hpp
     ${CMAKE_CURRENT_LIST_DIR}/cpu.hpp
     ${CMAKE_CURRENT_LIST_DIR}/cpu_hw_counter.hpp
     ${CMAKE_CURRENT_LIST_DIR}/gpu_perf_counter.hpp

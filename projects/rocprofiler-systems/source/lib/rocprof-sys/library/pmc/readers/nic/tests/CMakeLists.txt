@@ -4,6 +4,7 @@
 add_library(
     pmc-nic-reader-tests
     OBJECT
+    test_counter_selection.cpp
     test_nic_device.cpp
     test_nic_traits_register_agents.cpp
 )
