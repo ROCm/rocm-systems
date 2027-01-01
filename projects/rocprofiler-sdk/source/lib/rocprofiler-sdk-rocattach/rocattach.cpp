@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "attach_thread.hpp"
 #include "ptrace_session.hpp"
 
 #include "lib/common/defines.hpp"
@@ -40,6 +41,7 @@
 #include <map>
 #include <mutex>
 #include <queue>
+#include <system_error>
 #include <unordered_map>
 
 extern char** environ;
@@ -230,40 +232,23 @@ build_environment_buffer()
     return environment_buffer;
 }
 
-// Returns the TID of the 'rocp-bg-attach' thread if found, or -1 if not found
-pid_t
+attach_thread_scan_result
 resolve_attach_tid(pid_t pid)
 {
-    auto            task_dir = "/proc/" + std::to_string(pid) + "/task";
-    std::error_code ec;
-    for(const auto& entry : fs::directory_iterator(task_dir, ec))
+    auto task_dir = "/proc/" + std::to_string(pid) + "/task";
+    auto result   = scan_attach_thread(task_dir);
+    if(result.tid > 0)
     {
-        if(!entry.is_directory()) continue;
-
-        auto          comm_path = entry.path() / "comm";
-        std::ifstream comm_file(comm_path);
-        std::string   name;
-        if(std::getline(comm_file, name) && name == "rocp-bg-attach")
-        {
-            pid_t tid = std::stoi(entry.path().filename().string());
-            ROCP_INFO << "[rocprofiler-sdk-rocattach] Found background thread TID " << tid
-                      << " for pid " << pid << " via /proc scan";
-            return tid;
-        }
+        ROCP_INFO << "[rocprofiler-sdk-rocattach] Found background thread TID " << result.tid
+                  << " for pid " << pid << " via /proc scan";
     }
-
-    if(ec)
+    else if(result.error)
     {
         ROCP_ERROR << "[rocprofiler-sdk-rocattach] Failed to scan " << task_dir
-                   << " for 'rocp-bg-attach' thread: " << ec.message();
-    }
-    else
-    {
-        ROCP_ERROR << "[rocprofiler-sdk-rocattach] Could not find 'rocp-bg-attach' thread in "
-                   << task_dir;
+                   << " for 'rocp-bg-attach' thread: " << result.error.message();
     }
 
-    return -1;
+    return result;
 }
 
 rocattach_status_t
@@ -314,7 +299,13 @@ validate_target_absolute_tool_path(pid_t pid, const fs::path& tool_path)
     return ROCATTACH_STATUS_SUCCESS;
 }
 
-rocattach_status_t
+struct setup_result
+{
+    rocattach_status_t status;
+    bool               listener_missing = false;
+};
+
+setup_result
 setup(int pid)
 {
     // Setup attachment for rocprofiler
@@ -355,7 +346,7 @@ setup(int pid)
     if(tool_paths.empty())
     {
         ROCP_ERROR << "[rocprofiler-sdk-rocattach] Tool library path must not be empty.";
-        return ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT;
+        return {ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT};
     }
 
     // Bare or relative library names must be resolved by dlopen in the target
@@ -369,7 +360,7 @@ setup(int pid)
         status = validate_target_absolute_tool_path(pid, tool_path);
         if(status != ROCATTACH_STATUS_SUCCESS)
         {
-            return status;
+            return {status};
         }
     }
 
@@ -382,20 +373,11 @@ setup(int pid)
             ROCP_ERROR << "[rocprofiler-sdk-rocattach] rocattach_attach called for pid " << pid
                        << ", which already has an active "
                           "attachment session.";
-            return ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT;
+            return {ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT};
         }
 
-        auto target_tid = resolve_attach_tid(pid);
-
-        if(target_tid < 0)
-        {
-            ROCP_ERROR << "[rocprofiler-sdk-rocattach] Cannot attach to process " << pid
-                       << ": 'rocp-bg-attach' thread not found. The target process does not "
-                          "appear to have attach support enabled. Start the target with "
-                          "ROCP_TOOL_ATTACH=1, or use a rocprofiler-register build configured "
-                          "with ROCPROFILER_REGISTER_BUILD_DEFAULT_ATTACHMENT=ON.";
-            return ROCATTACH_STATUS_ERROR;
-        }
+        auto [target_tid, scan_error] = resolve_attach_tid(pid);
+        if(target_tid < 0) return {ROCATTACH_STATUS_ERROR, !scan_error};
 
         ROCP_INFO << "[rocprofiler-sdk-rocattach] Attaching to PID " << pid
                   << " via background thread TID " << target_tid;
@@ -416,7 +398,7 @@ setup(int pid)
     {
         ROCP_ERROR << "[rocprofiler-sdk-rocattach] Attachment failed to pid " << pid
                    << " with status code " << status;
-        return status;
+        return {status};
     }
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attachment success to pid " << pid;
 
@@ -449,7 +431,7 @@ setup(int pid)
         *session, "environment buffer", environment_buffer, environment_buffer_addr);
     if(status != ROCATTACH_STATUS_SUCCESS)
     {
-        return status;
+        return {status};
     }
 
     // Build and write tool library path to target process.
@@ -463,7 +445,7 @@ setup(int pid)
         write_data_to_target(*session, "tool library path", tool_lib_buffer, tool_lib_path_addr);
     if(status != ROCATTACH_STATUS_SUCCESS)
     {
-        return status;
+        return {status};
     }
 
     uint64_t retval = 0;
@@ -480,7 +462,7 @@ setup(int pid)
                "rocprofiler-register::rocprofiler_register_attach function in target process "
             << pid << ". status: " << status;
         target_state_unknown = true;
-        return status;
+        return {status};
     }
     else if(retval != 0)
     {
@@ -488,11 +470,11 @@ setup(int pid)
             << "[rocprofiler-sdk-rocattach] rocprofiler-register::rocprofiler_register_attach "
                "function returned non-zero status in target process "
             << pid << ". return: " << retval;
-        return ROCATTACH_STATUS_ERROR;
+        return {ROCATTACH_STATUS_ERROR};
     }
 
     setup_complete = true;
-    return ROCATTACH_STATUS_SUCCESS;
+    return {ROCATTACH_STATUS_SUCCESS};
 }
 
 // Collect all PIDs in the process tree rooted at root_pid (BFS via /proc).
@@ -610,19 +592,28 @@ rocattach_attach_tree(int root_pid)
               << " process(es) in tree rooted at pid " << root_pid;
 
     std::vector<pid_t> attached_pids;
-    auto               last_status = ROCATTACH_STATUS_SUCCESS;
+    auto               last_status       = ROCATTACH_STATUS_SUCCESS;
+    size_t             missing_listeners = 0;
     for(pid_t pid : pids)
     {
-        auto status = rocprofiler::rocattach::setup(pid);
-        if(status != ROCATTACH_STATUS_SUCCESS)
+        auto [status, listener_missing] = rocprofiler::rocattach::setup(pid);
+        if(status == ROCATTACH_STATUS_SUCCESS)
         {
-            ROCP_ERROR << "[rocprofiler-sdk-rocattach] rocattach_attach_tree failed for pid " << pid
-                       << " with error code " << status << ", continuing with remaining processes";
-            last_status = status;
+            attached_pids.push_back(pid);
+            continue;
+        }
+
+        last_status = status;
+        if(listener_missing)
+        {
+            ++missing_listeners;
+            ROCP_WARNING << "[rocprofiler-sdk-rocattach] Skipping process " << pid
+                         << " because it has no 'rocp-bg-attach' thread";
         }
         else
         {
-            attached_pids.push_back(pid);
+            ROCP_ERROR << "[rocprofiler-sdk-rocattach] rocattach_attach_tree failed for pid " << pid
+                       << " with error code " << status << ", continuing with remaining processes";
         }
     }
 
@@ -647,8 +638,10 @@ rocattach_attach_tree(int root_pid)
     {
         ROCP_WARNING << "[rocprofiler-sdk-rocattach] rocattach_attach_tree attached "
                      << attached_pids.size() << " of " << pids.size()
-                     << " process(es) in tree rooted at pid " << root_pid
-                     << "; see the errors above for the processes that were skipped";
+                     << " process(es) in tree rooted at pid " << root_pid << "; skipped "
+                     << missing_listeners << " without a listener; "
+                     << pids.size() - attached_pids.size() - missing_listeners
+                     << " other attachment failure(s)";
     }
 
     // the attached processes are recorded for rocattach_detach_tree(), so report success
@@ -666,9 +659,17 @@ rocattach_attach(int pid)
         return ROCATTACH_STATUS_ERROR_NOT_SUPPORTED;
     }
 
-    auto status = rocprofiler::rocattach::setup(pid);
+    auto [status, listener_missing] = rocprofiler::rocattach::setup(pid);
     if(status != ROCATTACH_STATUS_SUCCESS)
     {
+        if(listener_missing)
+        {
+            ROCP_ERROR << "[rocprofiler-sdk-rocattach] Cannot attach to process " << pid
+                       << ": 'rocp-bg-attach' thread not found. The target process does not "
+                          "appear to have attach support enabled. Start the target with "
+                          "ROCP_TOOL_ATTACH=1, or use a rocprofiler-register build configured "
+                          "with ROCPROFILER_REGISTER_BUILD_DEFAULT_ATTACHMENT=ON.";
+        }
         ROCP_ERROR << "[rocprofiler-sdk-rocattach] rocattach_attach failed with error code "
                    << status;
         return status;

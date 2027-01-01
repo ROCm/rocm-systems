@@ -1251,7 +1251,7 @@ For attachment profiling of running processes:
     add_parser_bool_argument(
         advanced_options,
         "--attach-children",
-        help="""When --pid is used, attach to the target process and all of its descendant processes. Enabled by default; use --attach-children=false to attach only to the specified PID.""",
+        help="""When --pid is used, attempt to attach to the target process and all of its descendants. Processes without an attachment listener are skipped with a warning. Enabled by default; use --attach-children=false to attach only to the specified PID.""",
         default=True,
     )
 

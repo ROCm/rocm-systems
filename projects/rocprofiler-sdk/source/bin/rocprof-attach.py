@@ -524,7 +524,7 @@ def parse_arguments(args=None):
 
     parser.add_argument(
         "--attach-children",
-        help="""Attach to the target process and all of its descendant processes (default: true).
+        help="""Attempt to attach to the target process and all of its descendants (default: true). Processes without an attachment listener are skipped with a warning.
   Can also be specified in environment variable ROCPROF_ATTACH_CHILDREN. This option overrides the environment variable if both are set.""",
         type=lambda v: v.lower() not in ("0", "false", "no", "off"),
         required=False,
