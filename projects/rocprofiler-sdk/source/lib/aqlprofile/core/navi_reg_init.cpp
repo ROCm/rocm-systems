@@ -28,7 +28,7 @@
 #include <stdexcept>
 #include <shared_mutex>
 
-#include "lib/aqlprofile/core/ip_discovery.h"
+#include "lib/aqlprofile/core/ip_discovery.hpp"
 
 #define __maybe_unused __attribute__((__unused__))
 
@@ -94,22 +94,22 @@ navi_ip_offset_table_discovery_sysfs(uint32_t domain, uint32_t bdf)
     {
         LogErrors("Error in IP discovery for domain=" + std::to_string(domain) +
                   " bdf=" + std::to_string(bdf) + ": \n" + e.what());
+        // A custom IP discovery path is an explicit opt-in: fail loudly instead of falling back
+        // to the built-in sienna_cichlid table, which would hide the misconfiguration.
+        if(use_custom_ip_discovery_path()) throw;
         return nullptr;
     }
 
-    // Note: never cleanup, keep in memory to prevent issue with global destructor
-    struct reg_base_offset_table* reg_table = new reg_base_offset_table();
+    auto reg_table = std::make_unique<reg_base_offset_table>();
 
     // helper lambda to initialize blocks
-    auto init_hwip = [&](amd_hw_ip_block_type hwip, const auto& entry) {
-        if(hwip == AIGC_HWIP)
-            std::copy(std::begin(entry.segments),
-                      std::end(entry.segments),
-                      std::begin(reg_table->reg_offset[GC_HWIP][entry.instance + 8]));
-        else
-            std::copy(std::begin(entry.segments),
-                      std::end(entry.segments),
-                      std::begin(reg_table->reg_offset[hwip][entry.instance]));
+    auto init_hwip = [&](amd_hw_ip_block_type hwip, const discovery_table_entry_t& entry) {
+        auto& row = hwip == AIGC_HWIP ? reg_table->reg_offset[GC_HWIP].at(entry.instance + 8)
+                                      : reg_table->reg_offset[hwip].at(entry.instance);
+        if(entry.segments.size() > row.size())
+            throw std::out_of_range{entry.ipname +
+                                    " lists more base address segments than the table holds"};
+        std::copy(entry.segments.begin(), entry.segments.end(), row.begin());
     };
 
     for(auto& entry : table)
@@ -128,5 +128,6 @@ navi_ip_offset_table_discovery_sysfs(uint32_t domain, uint32_t bdf)
         }
     }
 
-    return reg_table;
+    // Note: never cleanup, keep in memory to prevent issue with global destructor
+    return reg_table.release();
 }
