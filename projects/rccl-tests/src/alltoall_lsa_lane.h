@@ -16,6 +16,7 @@
 #include <cstdint>
 
 #include "alltoall_lsa_lane_policy.h"
+#include "rccl_tests_arch.h"
 
 // RCCL headers installed before RCCL_STORE_B128_SYS was added lack it.
 #ifndef RCCL_HAVE_SYS_B128
@@ -84,7 +85,7 @@ __device__ __forceinline__ void publish(bool streamed) {
 #if RCCL_HAVE_SYS_B128
   if (streamed) {
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if RCCL_IS_GFX125X()
     asm volatile("s_wait_loadcnt 0x0\n\ts_wait_storecnt 0x0");
 #else
     asm volatile("s_waitcnt lgkmcnt(0) vmcnt(0)");

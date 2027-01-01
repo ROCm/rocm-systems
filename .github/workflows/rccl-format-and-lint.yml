@@ -15,6 +15,8 @@ on:
       - develop
     paths:
       - 'projects/rccl/**'
+      # The gfx125x guard hook also covers rccl-tests.
+      - 'projects/rccl-tests/**'
       - '.github/workflows/rccl-format-and-lint.yml'
 
 permissions:
@@ -39,6 +41,7 @@ jobs:
           fetch-depth: 0
           sparse-checkout: |
             projects/rccl
+            projects/rccl-tests
             .github
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5

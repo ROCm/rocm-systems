@@ -30,6 +30,10 @@ DEVICE_LIB_PATH := $(if $(wildcard $(ROCM_PATH)/amdgcn/bitcode),,$(if $(wildcard
 MPI ?= 0
 # Set to 1 to enable device API builds (requires NCCL >= 2.28)
 ENABLE_DEVICE_API ?= 0
+# gfx1250 does not support gfx1251's packed 64-bit VALU ops, so 0 lets gfx1251 builds run on gfx1250 for testing.
+# The CMake builds of rccl-tests and RCCL declare this option too; all three take the ops to disable from RCCL's
+# cmake/Gfx1251PackedOps.cmake. Set RCCL_SOURCE_DIR outside the monorepo.
+ENABLE_GFX1251_PACKED_64BIT_OPS ?= 0
 # e.g. Set to _mpi when using MPI=1
 NAME_SUFFIX ?=
 # Set to 1 to create and use libverifiable.so to reduce binary size
@@ -137,6 +141,24 @@ endif
 HIPCUFLAGS += -I$(ROCM_PATH)/include
 HIPCUFLAGS += -x hip -D__HIP_PLATFORM_AMD__ -D__HIPCC__ $(DEVICE_LIB_PATH) $(GPU_TARGETS_FLAGS)
 
+# install.sh passes GPU_TARGETS comma-separated.
+_comma := ,
+ifeq ($(ENABLE_GFX1251_PACKED_64BIT_OPS),0)
+ifneq ($(filter gfx1251 gfx1251:%,$(subst $(_comma), ,$(GPU_TARGETS))),)
+  # In the monorepo, projects/rccl sits beside projects/rccl-tests.
+  ifeq ($(realpath $(CURDIR)/..),$(realpath $(CURDIR)/../../rccl-tests))
+    RCCL_SOURCE_DIR ?= $(realpath $(CURDIR)/../../rccl)
+  endif
+  GFX1251_PACKED_64BIT_FEATURES := $(shell sed -n 's/^set(RCCL_GFX1251_PACKED_64BIT_FEATURES \(.*\))$$/\1/p' \
+    $(RCCL_SOURCE_DIR)/cmake/Gfx1251PackedOps.cmake 2>/dev/null)
+  ifeq ($(GFX1251_PACKED_64BIT_FEATURES),)
+    $(warning ENABLE_GFX1251_PACKED_64BIT_OPS=0 takes its flags from RCCL's cmake/Gfx1251PackedOps.cmake, which was not found; set RCCL_SOURCE_DIR. Until then gfx1251 code may use packed 64-bit ops that gfx1250 cannot run.)
+  endif
+  # Clang cannot pass -Xclang to a single offload arch, so every arch gets these; other arches lack the features.
+  HIPCUFLAGS += $(foreach f,$(GFX1251_PACKED_64BIT_FEATURES),-Xclang -target-feature -Xclang -$(f))
+endif
+endif
+
 # HIP VMM features used by --buffer_layout; the same probes as the CMake build.
 hip_probe = $(shell printf '%s\n' '$(_hash)include <hip/hip_runtime_api.h>' 'int main() { $(2) return 0; }' | \
   $(HIPCC) -x hip --cuda-host-only -nogpulib -D__HIP_PLATFORM_AMD__ -I$(ROCM_PATH)/include -fsyntax-only - \
@@ -233,13 +255,13 @@ os.%:
 
 .PRECIOUS: ${DST_DIR}/%.o
 
-${DST_DIR}/%.o: ${HIPIFY_DIR}/%.cu.cpp ${HIPIFY_DIR}/common.h ${HIPIFY_DIR}/util.h ${HIPIFY_DIR}/collector.h ${HIPIFY_DIR}/rccl_vector_types.h ${HIPIFY_DIR}/multimem_ops.h ${HIPIFY_DIR}/rccl_float8.h ${HIPIFY_DIR}/verifiable.h ${HIPIFY_DIR}/alltoall_hier_policy.h ${HIPIFY_DIR}/alltoall_lsa_lane.h ${HIPIFY_DIR}/alltoall_lsa_lane_policy.h ${HIPIFY_DIR}/gin_sdma_allgather_policy.h ${HIPIFY_DIR}/gin_sdma_allgather_reqs.h ${HIPIFY_DIR}/gin_sdma_broadcast_policy.h ${HIPIFY_DIR}/gin_sdma_devtime.h ${HIPIFY_DIR}/gin_sdma_devtime_host.h ${HIPIFY_DIR}/gin_resource_sharing.h ${HIPIFY_DIR}/timing_diag.h ${HIPIFY_DIR}/nccl1_compat.h ${HIPIFY_DIR}/rccl_compat.h $(TEST_VERIFIABLE_HDRS) $(GIT_VERSION_FILE)
+${DST_DIR}/%.o: ${HIPIFY_DIR}/%.cu.cpp ${HIPIFY_DIR}/common.h ${HIPIFY_DIR}/util.h ${HIPIFY_DIR}/collector.h ${HIPIFY_DIR}/rccl_vector_types.h ${HIPIFY_DIR}/multimem_ops.h ${HIPIFY_DIR}/rccl_float8.h ${HIPIFY_DIR}/rccl_tests_arch.h ${HIPIFY_DIR}/verifiable.h ${HIPIFY_DIR}/alltoall_hier_policy.h ${HIPIFY_DIR}/alltoall_lsa_lane.h ${HIPIFY_DIR}/alltoall_lsa_lane_policy.h ${HIPIFY_DIR}/gin_sdma_allgather_policy.h ${HIPIFY_DIR}/gin_sdma_allgather_reqs.h ${HIPIFY_DIR}/gin_sdma_broadcast_policy.h ${HIPIFY_DIR}/gin_sdma_devtime.h ${HIPIFY_DIR}/gin_sdma_devtime_host.h ${HIPIFY_DIR}/gin_resource_sharing.h ${HIPIFY_DIR}/timing_diag.h ${HIPIFY_DIR}/nccl1_compat.h ${HIPIFY_DIR}/rccl_compat.h $(TEST_VERIFIABLE_HDRS) $(GIT_VERSION_FILE)
 	@printf "Compiling  %-35s > %s\n" $< $@
 	@mkdir -p ${DST_DIR}
 	echo "$(HIPCC) $(HIPCUFLAGS) -I. -c -o $@ $<"
 	$(HIPCC) $(HIPCUFLAGS) -I. -I${HIPIFY_DIR} -c -o $@ $<
 
-${DST_DIR}/%$(NAME_SUFFIX).o: ${HIPIFY_DIR}/%.cu.cpp ${HIPIFY_DIR}/common.h ${HIPIFY_DIR}/util.h ${HIPIFY_DIR}/collector.h ${HIPIFY_DIR}/rccl_vector_types.h ${HIPIFY_DIR}/multimem_ops.h ${HIPIFY_DIR}/rccl_float8.h ${HIPIFY_DIR}/verifiable.h ${HIPIFY_DIR}/alltoall_hier_policy.h ${HIPIFY_DIR}/alltoall_lsa_lane.h ${HIPIFY_DIR}/alltoall_lsa_lane_policy.h ${HIPIFY_DIR}/gin_sdma_allgather_policy.h ${HIPIFY_DIR}/gin_sdma_allgather_reqs.h ${HIPIFY_DIR}/gin_sdma_broadcast_policy.h ${HIPIFY_DIR}/gin_sdma_devtime.h ${HIPIFY_DIR}/gin_sdma_devtime_host.h ${HIPIFY_DIR}/gin_resource_sharing.h ${HIPIFY_DIR}/timing_diag.h ${HIPIFY_DIR}/nccl1_compat.h ${HIPIFY_DIR}/rccl_compat.h $(TEST_VERIFIABLE_HDRS) $(GIT_VERSION_FILE)
+${DST_DIR}/%$(NAME_SUFFIX).o: ${HIPIFY_DIR}/%.cu.cpp ${HIPIFY_DIR}/common.h ${HIPIFY_DIR}/util.h ${HIPIFY_DIR}/collector.h ${HIPIFY_DIR}/rccl_vector_types.h ${HIPIFY_DIR}/multimem_ops.h ${HIPIFY_DIR}/rccl_float8.h ${HIPIFY_DIR}/rccl_tests_arch.h ${HIPIFY_DIR}/verifiable.h ${HIPIFY_DIR}/alltoall_hier_policy.h ${HIPIFY_DIR}/alltoall_lsa_lane.h ${HIPIFY_DIR}/alltoall_lsa_lane_policy.h ${HIPIFY_DIR}/gin_sdma_allgather_policy.h ${HIPIFY_DIR}/gin_sdma_allgather_reqs.h ${HIPIFY_DIR}/gin_sdma_broadcast_policy.h ${HIPIFY_DIR}/gin_sdma_devtime.h ${HIPIFY_DIR}/gin_sdma_devtime_host.h ${HIPIFY_DIR}/gin_resource_sharing.h ${HIPIFY_DIR}/timing_diag.h ${HIPIFY_DIR}/nccl1_compat.h ${HIPIFY_DIR}/rccl_compat.h $(TEST_VERIFIABLE_HDRS) $(GIT_VERSION_FILE)
 	@printf "Compiling  %-35s > %s\n" $< $@
 	@mkdir -p ${DST_DIR}
 	echo "$(HIPCC) $(HIPCUFLAGS) -I. -c -o $@ $<"
