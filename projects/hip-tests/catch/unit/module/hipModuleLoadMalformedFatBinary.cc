@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -88,7 +89,95 @@ void ExpectFileLoadRejected(const std::vector<uint8_t>& bundle) {
   HIP_CHECK_ERROR(hipModuleLoad(&module, path.c_str()), hipErrorInvalidImage);
 }
 
+#if defined(__linux__)
+uint64_t ReadUint64LE(const std::vector<uint8_t>& bytes, size_t pos) {
+  uint64_t value = 0;
+  for (unsigned int i = 0; i < sizeof(value); ++i) {
+    value |= static_cast<uint64_t>(bytes[pos + i]) << (i * 8);
+  }
+  return value;
+}
+
+// Returns the first ELF code object of an uncompressed offload bundle file
+std::vector<uint8_t> ReadFirstCodeObject(const char* bundle_path) {
+  std::ifstream file(bundle_path, std::ios::binary);
+  REQUIRE(file.is_open());
+  const std::vector<uint8_t> bundle((std::istreambuf_iterator<char>(file)),
+                                    std::istreambuf_iterator<char>());
+  constexpr size_t kMagicSize = sizeof(kBundleMagic) - 1;
+  constexpr size_t kEntryFixedSize = 3 * sizeof(uint64_t);
+  REQUIRE(bundle.size() > kMagicSize + sizeof(uint64_t));
+  REQUIRE(std::string(bundle.begin(), bundle.begin() + kMagicSize) == kBundleMagic);
+
+  const uint64_t entries = ReadUint64LE(bundle, kMagicSize);
+  size_t pos = kMagicSize + sizeof(uint64_t);
+  for (uint64_t i = 0; i < entries; ++i) {
+    REQUIRE(pos + kEntryFixedSize <= bundle.size());
+    const uint64_t offset = ReadUint64LE(bundle, pos);
+    const uint64_t size = ReadUint64LE(bundle, pos + sizeof(uint64_t));
+    const uint64_t id_size = ReadUint64LE(bundle, pos + 2 * sizeof(uint64_t));
+    REQUIRE(offset <= bundle.size());
+    REQUIRE(size <= bundle.size() - offset);
+    if (size > 4 && bundle[offset] == 0x7f && bundle[offset + 1] == 'E' &&
+        bundle[offset + 2] == 'L' && bundle[offset + 3] == 'F') {
+      return std::vector<uint8_t>(bundle.begin() + offset, bundle.begin() + offset + size);
+    }
+    pos += kEntryFixedSize + id_size;
+  }
+  return {};
+}
+
+// The directory iterator holds one descriptor itself: the same one in every count
+int CountOpenFds() {
+  return static_cast<int>(std::distance(std::filesystem::directory_iterator("/proc/self/fd"),
+                                        std::filesystem::directory_iterator{}));
+}
+#endif
+
 }  // namespace
+
+#if defined(__linux__)
+/**
+ * Test Description
+ * ------------------------
+ *  - Loads a code object file (a plain ELF, not an offload bundle) built for another GPU many
+ *    times. Every load must fail with hipErrorNoBinaryForGpu and must not leave a file
+ *    descriptor open.
+ * Test source
+ * ------------------------
+ *  - unit/module/hipModuleLoadMalformedFatBinary.cc
+ */
+HIP_TEST_CASE(Unit_hipModuleLoad_Negative_NoFdLeakOnFailedLoad) {
+  HIP_CHECK(hipFree(nullptr));
+
+  hipDeviceProp_t prop;
+  HIP_CHECK(hipGetDeviceProperties(&prop, 0));
+  const std::string arch(prop.gcnArchName);
+  if (arch.rfind("gfx900", 0) == 0 || arch.rfind("gfx906", 0) == 0) {
+    HIP_SKIP_TEST("Fixture is built for gfx900/gfx906; current device matches it");
+    return;
+  }
+
+  // fatbin_mismatch_module.code has code objects for gfx900 and gfx906 only
+  const std::vector<uint8_t> code_object = ReadFirstCodeObject("fatbin_mismatch_module.code");
+  REQUIRE(!code_object.empty());
+  const ScopedBundleFile file(code_object);
+  const std::string path = file.path();
+
+  hipModule_t module = nullptr;
+  HIP_CHECK_ERROR(hipModuleLoad(&module, path.c_str()), hipErrorNoBinaryForGpu);
+
+  const int baseline = CountOpenFds();
+  constexpr int kIterations = 32;
+  for (int i = 0; i < kIterations; ++i) {
+    HIP_CHECK_ERROR(hipModuleLoad(&module, path.c_str()), hipErrorNoBinaryForGpu);
+  }
+  const int after = CountOpenFds();
+  INFO("Open FDs before: " << baseline << ", after " << kIterations
+                           << " failed loads: " << after);
+  REQUIRE(after == baseline);
+}
+#endif
 
 HIP_TEST_CASE(Unit_hipModuleLoad_Negative_MalformedFatBinaryBounds) {
   HIP_CHECK(hipFree(nullptr));

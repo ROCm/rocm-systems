@@ -976,6 +976,12 @@ bool Program::finiBuild(bool isBuildGood) {
   clBinary()->resetElfIn();
 
   if (!isBuildGood) {
+    // load() gives the file descriptor of the binary to setKernels(), which closes it. load()
+    // does not run after a failed build, so close it here, before setBinary() drops it.
+    const amd::Os::FileDesc fdesc = BinaryFd().first;
+    if (fdesc != amd::Os::FDescInit()) {
+      amd::Os::CloseFileHandle(fdesc);
+    }
     // Prevent the encrypted binary form leaking out
     clBinary()->setBinary(nullptr, 0);
   }

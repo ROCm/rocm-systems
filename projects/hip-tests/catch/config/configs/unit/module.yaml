@@ -210,6 +210,12 @@ module:
   Unit_hipModuleLoad_Negative_MalformedFatBinaryBounds:
     <<: *level_default
     tags: [load]
+  Unit_hipModuleLoad_Negative_NoFdLeakOnFailedLoad:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, nvidia]
+      reason: "Linux only, AMD only: uses /proc/self/fd and loads an AMD code object file"
+    tags: [load]
   Unit_hipModuleLoad_Negative_Load_From_A_File_That_Is_Not_A_Module:
     <<: *level_default
     disabled:
