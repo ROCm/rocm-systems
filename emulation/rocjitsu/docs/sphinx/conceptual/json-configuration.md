@@ -210,6 +210,7 @@ The `configs/` directory ships several ready-to-use topology files:
 | `gfx1030_rx6800xt.json` | Radeon RX 6800 XT (RDNA2), 72 active compute units |
 | `gfx1100_w7900.json` | Single RDNA3 GPU, standalone simulation. |
 | `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units, standalone simulation. |
+| `gfx1200_rx9060xt.json` | Radeon RX 9060 XT 16 GB with 32 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU, standalone simulation. |
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
