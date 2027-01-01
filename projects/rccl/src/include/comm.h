@@ -1214,6 +1214,8 @@ struct ncclComm {
   bool enableCustColl;
   int
     pxnDisable; // per-comm PXN-disable cache: RCCL_VALUE_UNSET uninit, RCCL_VALUE_INVALID = arch/env override, otherwise 0/1
+  bool pxnRecvUsed; // [RCCL] RCCL_PXN_RECV: a rank of this communicator may relay P2P receives
+  int pxnRecvFallbacks; // [RCCL] RCCL_PXN_RECV=2: receives left on the own proxy because the relay was not attached
   int p2pNetChunkSize; // per-comm P2P NET chunk size cache: RCCL_VALUE_UNSET uninit
   // gfx name from hipDeviceProp_t [RCCL] , Memory resource owned by comm allocated in ncclCommInitRankFunc
   char* archName;

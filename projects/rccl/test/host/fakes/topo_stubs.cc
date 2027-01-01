@@ -156,6 +156,55 @@ ncclResult_t ncclTopoNeedFlush(struct ncclComm* comm, int64_t netId, int netDev,
                                enum ncclTopoFlushType* flush) {
   return g_ncclTopoNeedFlush(comm, netId, netDev, rank, netManaged, flush);
 }
+// Receive-side PXN (RCCL_PXN_RECV). src/graph/search.cc: recvSetup asks for a relay only with the switch
+// set, and only when the topology named none, so the default stays fail-loud.
+static ncclResult_t DefaultTopoGetRecvPxnRank(struct ncclComm*, int, int64_t, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoGetRecvPxnRank");
+}
+std::function<ncclResult_t(struct ncclComm*, int, int64_t, int*)> g_rcclTopoGetRecvPxnRank =
+    DefaultTopoGetRecvPxnRank;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoGetRecvPxnRank, rcclTopoGetRecvPxnRank);
+ncclResult_t rcclTopoGetRecvPxnRank(struct ncclComm* comm, int rank, int64_t netId, int* proxyRank) {
+  return g_rcclTopoGetRecvPxnRank(comm, rank, netId, proxyRank);
+}
+// src/graph/search.cc: initTransportsRank lists the relays to attach with RCCL_PXN_RECV=2 only. Fail-loud.
+static ncclResult_t DefaultTopoGetRecvPxnRanks(struct ncclComm*, int**, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoGetRecvPxnRanks");
+}
+std::function<ncclResult_t(struct ncclComm*, int**, int*)> g_rcclTopoGetRecvPxnRanks = DefaultTopoGetRecvPxnRanks;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoGetRecvPxnRanks, rcclTopoGetRecvPxnRanks);
+ncclResult_t rcclTopoGetRecvPxnRanks(struct ncclComm* comm, int** relayRanks, int* nranks) {
+  return g_rcclTopoGetRecvPxnRanks(comm, relayRanks, nranks);
+}
+// src/graph/search.cc: initTransportsRank asks with the switch set only. Fail-loud.
+static ncclResult_t DefaultTopoRecvPxnMayRelay(struct ncclComm*, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoRecvPxnMayRelay");
+}
+std::function<ncclResult_t(struct ncclComm*, int*)> g_rcclTopoRecvPxnMayRelay = DefaultTopoRecvPxnMayRelay;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoRecvPxnMayRelay, rcclTopoRecvPxnMayRelay);
+ncclResult_t rcclTopoRecvPxnMayRelay(struct ncclComm* comm, int* mayRelay) {
+  return g_rcclTopoRecvPxnMayRelay(comm, mayRelay);
+}
+// src/graph/search.cc: rank 0 asks with RCCL_PXN_RECV=1 only. Fail-loud.
+static ncclResult_t DefaultTopoRecvPxnGpuSharing(struct ncclComm*, int*, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoRecvPxnGpuSharing");
+}
+std::function<ncclResult_t(struct ncclComm*, int*, int*)> g_rcclTopoRecvPxnGpuSharing = DefaultTopoRecvPxnGpuSharing;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoRecvPxnGpuSharing, rcclTopoRecvPxnGpuSharing);
+ncclResult_t rcclTopoRecvPxnGpuSharing(struct ncclComm* comm, int* maxProcs, int* relayRank) {
+  return g_rcclTopoRecvPxnGpuSharing(comm, maxProcs, relayRank);
+}
+// src/graph/paths.cc: recvSetup asks only with the guard on (RCCL_PXN_RECV or RCCL_PXN_RECV_GDR_GUARD
+// set), for a receive that keeps GDR without a relay. Fail-loud.
+static ncclResult_t DefaultTopoRecvGdrUsable(struct ncclTopoSystem*, int, int64_t, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoRecvGdrUsable");
+}
+std::function<ncclResult_t(struct ncclTopoSystem*, int, int64_t, int*)> g_rcclTopoRecvGdrUsable =
+    DefaultTopoRecvGdrUsable;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoRecvGdrUsable, rcclTopoRecvGdrUsable);
+ncclResult_t rcclTopoRecvGdrUsable(struct ncclTopoSystem* topo, int rank, int64_t netId, int* usable) {
+  return g_rcclTopoRecvGdrUsable(topo, rank, netId, usable);
+}
 ncclResult_t ncclTopoGetNvbGpus(struct ncclTopoSystem* system, int rank, int* nranks, int** ranks) { ::abort(); }
 ncclResult_t ncclTopoGetPxnRanks(struct ncclComm* comm, int** intermediateRanks, int* nranks) { ::abort(); }
 // Controllable (was fail-loud). This is the FIRST call after initTransportsRank's MNNVL/intra-proc block, so arming it
@@ -280,4 +329,9 @@ void ResetTopoStubs() {
   g_ncclTopoGetIntraNetDev = DefaultTopoGetIntraNetDev;
   g_ncclTopoCheckGdr = DefaultTopoCheckGdr;
   g_ncclTopoNeedFlush = DefaultTopoNeedFlush;
+  g_rcclTopoGetRecvPxnRank = DefaultTopoGetRecvPxnRank;
+  g_rcclTopoGetRecvPxnRanks = DefaultTopoGetRecvPxnRanks;
+  g_rcclTopoRecvPxnMayRelay = DefaultTopoRecvPxnMayRelay;
+  g_rcclTopoRecvPxnGpuSharing = DefaultTopoRecvPxnGpuSharing;
+  g_rcclTopoRecvGdrUsable = DefaultTopoRecvGdrUsable;
 }

@@ -491,6 +491,7 @@ TEST_F(ProxyDestroyMicrotest, Destroy_FreesSharedArraysAndPendingResponses) {
   res.proxyState->peerSocks = (ncclSocket*)calloc(1, sizeof(ncclSocket));
   res.proxyState->proxyOps = (ncclProxyOps*)calloc(1, sizeof(ncclProxyOps));
   res.proxyState->sharedDevMems = (void**)calloc(1, sizeof(void*));
+  res.proxyState->sharedRecvDevMems = (void**)calloc(1, sizeof(void*));
   ASSERT_EQ(expectedProxyResponseEnqueue(res.proxyState, &res, 16), ncclSuccess);
   EXPECT_EQ(ncclProxyDestroy(&comm), ncclSuccess);
 }
@@ -1744,6 +1745,7 @@ class ProxyClientFixture : public ProxyFixture {
     free(ps_.peerSocks);
     free(ps_.proxyOps);
     free(ps_.sharedDevMems);
+    free(ps_.sharedRecvDevMems);
     expectedProxyResponseFree(&ps_);
     ProxyFixture::TearDown();
   }
@@ -1755,6 +1757,7 @@ class ProxyClientFixture : public ProxyFixture {
       ps_.peerSocks = (ncclSocket*)calloc(kRanks, sizeof(ncclSocket));
       ps_.proxyOps = (ncclProxyOps*)calloc(kRanks, sizeof(ncclProxyOps));
       ps_.sharedDevMems = (void**)calloc(kRanks, sizeof(void*));
+      ps_.sharedRecvDevMems = (void**)calloc(kRanks, sizeof(void*));
       for (int i = 0; i < kRanks; i++) ps_.peerSocks[i].socketDescriptor = -1;
     }
     auto [ours, theirs] = SockPair();
@@ -1999,6 +2002,7 @@ TEST_F(ProxyConnectMicrotest, Connect_RejectsRanksOutsideTheCommAndTheTopParent)
   ps_.peerArraySize = 1;
   ps_.proxyOps = (ncclProxyOps*)calloc(1, sizeof(ncclProxyOps));
   ps_.sharedDevMems = (void**)calloc(1, sizeof(void*));
+  ps_.sharedRecvDevMems = (void**)calloc(1, sizeof(void*));
   ps_.peerSocks[0].socketDescriptor = -1;
   EXPECT_EQ(ncclProxyConnect(comm_.get(), 0, 1, 2, &pc), ncclInternalError);
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "peerIndex 2 out of bounds [0, 1)"));
@@ -2046,6 +2050,29 @@ TEST_F(ProxyConnectMicrotest, Connect_ConnectsInitsAndMapsThePeerOpsPoolOnce) {
   EXPECT_EQ(g_shm.opens, 1);
 }
 
+// Receive-side PXN through the proxy of another rank (RCCL_PXN_RECV=2) imports the shared receive pool of
+// that proxy. A rank can already hold the send pool of the same proxy (send-side PXN), so the receive pools
+// have a table of their own, one entry per top-parent rank like the send pools.
+TEST_F(ProxyConnectMicrotest, Connect_FirstConnectionAllocatesTheTableOfImportedReceivePools) {
+  ServeInit(&remote_, 9);
+  ps_.tpLocalnRanks = kRanks;
+  ncclProxyConnector pc = {};
+  ASSERT_EQ(ncclProxyConnect(comm_.get(), /*transport*/ 0, /*send*/ 0, /*proxyRank*/ 2, &pc), ncclSuccess);
+  ASSERT_NE(nullptr, ps_.sharedRecvDevMems);
+  EXPECT_NE(ps_.sharedDevMems, ps_.sharedRecvDevMems);
+  for (int r = 0; r < kRanks; r++) EXPECT_EQ(nullptr, ps_.sharedRecvDevMems[r]) << r;
+  // The index a receive uses for the pool of its relay proxy.
+  EXPECT_EQ(2, pc.tpLocalRank);
+  // A later connection keeps the table and what was imported into it.
+  char pool;
+  void** table = ps_.sharedRecvDevMems;
+  table[2] = &pool;
+  ncclProxyConnector pc2 = {};
+  ASSERT_EQ(ncclProxyConnect(comm_.get(), 0, 1, 2, &pc2), ncclSuccess);
+  EXPECT_EQ(table, ps_.sharedRecvDevMems);
+  EXPECT_EQ(&pool, ps_.sharedRecvDevMems[2]);
+}
+
 TEST_F(ProxyConnectMicrotest, Connect_SameProcessPeersAndTransportsWithoutProgress) {
   int rank1 = ServeInit(&remote_, 1);
   info_[1] = info_[0];
@@ -2065,14 +2092,17 @@ TEST_F(ProxyConnectMicrotest, Connect_SameProcessPeersAndTransportsWithoutProgre
 
 TEST_F(ProxyConnectMicrotest, Connect_SetupFailuresPropagate) {
   ncclProxyConnector pc = {};
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 4; i++) {  // peerSocks, proxyOps, sharedDevMems, sharedRecvDevMems
     g_callocCalls = 0;
     g_callocFailAt = i;
     EXPECT_EQ(ncclProxyConnect(comm_.get(), 0, 1, 2, &pc), ncclSystemError) << i;
     free(ps_.peerSocks);
     free(ps_.proxyOps);
+    free(ps_.sharedDevMems);
     ps_.peerSocks = nullptr;
     ps_.proxyOps = nullptr;
+    ps_.sharedDevMems = nullptr;
+    EXPECT_EQ(nullptr, ps_.sharedRecvDevMems) << i;
   }
   g_callocFailAt = -1;
   g_sock.initResult = ncclSystemError;
@@ -3041,6 +3071,7 @@ TEST_F(ProxyLifecycleMicrotest, Stop_LastReferenceStopsOwnProxyAndClosesPeers) {
   ps->peerSocks = (ncclSocket*)calloc(3, sizeof(ncclSocket));
   ps->proxyOps = (ncclProxyOps*)calloc(3, sizeof(ncclProxyOps));
   ps->sharedDevMems = (void**)calloc(3, sizeof(void*));
+  ps->sharedRecvDevMems = (void**)calloc(3, sizeof(void*));
   auto [peer2, peer2Theirs] = SockPair();
   ps->peerSocks[0].socketDescriptor = -1;
   ps->peerSocks[1].socketDescriptor = peer;
@@ -3063,9 +3094,11 @@ TEST_F(ProxyLifecycleMicrotest, Stop_LastReferenceStopsOwnProxyAndClosesPeers) {
   free(ps->peerSocks);
   free(ps->proxyOps);
   free(ps->sharedDevMems);
+  free(ps->sharedRecvDevMems);
   ps->peerSocks = nullptr;
   ps->proxyOps = nullptr;
   ps->sharedDevMems = nullptr;
+  ps->sharedRecvDevMems = nullptr;
 }
 
 TEST_F(ProxyLifecycleMicrotest, Stop_SkipsTheStopMessageWhenAbortedOrUnreachable) {
@@ -3089,6 +3122,58 @@ TEST_F(ProxyLifecycleMicrotest, Stop_SkipsTheStopMessageWhenAbortedOrUnreachable
   ASSERT_EQ(ncclProxyStop(comm_.get()), ncclSuccess);
 }
 
+// The receive pools imported from relay proxies (receive-side PXN, RCCL_PXN_RECV=2) are released with the
+// connection to their proxy, next to the send pool of the same peer.
+TEST_F(ProxyLifecycleMicrotest, Stop_ClosesTheReceivePoolsImportedFromRelayProxies) {
+  ASSERT_EQ(ncclProxyInit(comm_.get(), &listen_, addrs_, uds_), ncclSuccess);
+  ncclProxyState* ps = comm_->proxyState;
+  abort_ = 1;  // no stop message to the own proxy
+  ps->peerArraySize = 4;
+  ps->peerSocks = (ncclSocket*)calloc(4, sizeof(ncclSocket));
+  ps->proxyOps = (ncclProxyOps*)calloc(4, sizeof(ncclProxyOps));
+  ps->sharedDevMems = (void**)calloc(4, sizeof(void*));
+  ps->sharedRecvDevMems = (void**)calloc(4, sizeof(void*));
+  char sendPool, recvPool1, recvPool2, neverConnected;
+  ps->peerSocks[0].socketDescriptor = -1;
+  ps->sharedRecvDevMems[0] = &neverConnected;  // no socket: left alone, like the send pools
+  ps->peerSocks[1].socketDescriptor = SockPair().first;  // relay used for sends and receives
+  ps->sharedDevMems[1] = &sendPool;
+  ps->sharedRecvDevMems[1] = &recvPool1;
+  ps->peerSocks[2].socketDescriptor = SockPair().first;  // relay used for receives only
+  ps->sharedRecvDevMems[2] = &recvPool2;
+  ps->peerSocks[3].socketDescriptor = SockPair().first;  // connected, nothing imported
+  ASSERT_EQ(ncclProxyStop(comm_.get()), ncclSuccess);
+  EXPECT_EQ(g_hipIpcClosed, (std::vector<void*>{&sendPool, &recvPool1, &recvPool2}));
+  for (int i = 1; i < 4; i++) EXPECT_EQ(ps->peerSocks[i].socketDescriptor, -1) << i;
+
+  // cuMem imports are not IPC handles: the transport releases them, the stop leaves them.
+  ps->refCount = 1;
+  ps->peerSocks[2].socketDescriptor = SockPair().first;
+  g_cuMemEnabled = 1;
+  g_hipIpcClosed.clear();
+  ASSERT_EQ(ncclProxyStop(comm_.get()), ncclSuccess);
+  EXPECT_TRUE(g_hipIpcClosed.empty());
+  EXPECT_EQ(ps->peerSocks[2].socketDescriptor, -1);
+  g_cuMemEnabled = 0;
+
+  // A receive pool that cannot be closed fails the stop.
+  ps->refCount = 1;
+  ps->peerSocks[2].socketDescriptor = SockPair().first;
+  g_hipIpcCloseResult = hipErrorInvalidValue;
+  EXPECT_NE(ncclProxyStop(comm_.get()), ncclSuccess);
+  EXPECT_EQ(g_hipIpcClosed, std::vector<void*>{&recvPool2});
+  g_hipIpcCloseResult = hipSuccess;
+
+  free(ps->peerSocks);
+  free(ps->proxyOps);
+  free(ps->sharedDevMems);
+  free(ps->sharedRecvDevMems);
+  ps->peerSocks = nullptr;
+  ps->proxyOps = nullptr;
+  ps->sharedDevMems = nullptr;
+  ps->sharedRecvDevMems = nullptr;
+}
+
 TEST_F(ProxyLifecycleMicrotest, Stop_PeerCleanupFailuresPropagate) {
   ASSERT_EQ(ncclProxyInit(comm_.get(), &listen_, addrs_, uds_), ncclSuccess);
   ncclProxyState* ps = comm_->proxyState;
@@ -3097,6 +3182,7 @@ TEST_F(ProxyLifecycleMicrotest, Stop_PeerCleanupFailuresPropagate) {
   ps->peerSocks = (ncclSocket*)calloc(1, sizeof(ncclSocket));
   ps->proxyOps = (ncclProxyOps*)calloc(1, sizeof(ncclProxyOps));
   ps->sharedDevMems = (void**)calloc(1, sizeof(void*));
+  ps->sharedRecvDevMems = (void**)calloc(1, sizeof(void*));
   auto reset = [&] {
     ps->refCount = 1;
     ps->peerSocks[0].socketDescriptor = SockPair().first;
@@ -3121,9 +3207,11 @@ TEST_F(ProxyLifecycleMicrotest, Stop_PeerCleanupFailuresPropagate) {
   free(ps->peerSocks);
   free(ps->proxyOps);
   free(ps->sharedDevMems);
+  free(ps->sharedRecvDevMems);
   ps->peerSocks = nullptr;
   ps->proxyOps = nullptr;
   ps->sharedDevMems = nullptr;
+  ps->sharedRecvDevMems = nullptr;
 }
 
 }  // namespace

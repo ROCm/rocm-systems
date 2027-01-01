@@ -27,4 +27,12 @@ extern std::function<ncclResult_t(struct ncclTopoSystem*, int, int64_t, int, enu
 extern std::function<ncclResult_t(struct ncclComm*, int64_t, int, int, bool, enum ncclTopoFlushType*)>
     g_ncclTopoNeedFlush;
 
+// Receive-side PXN (RCCL_PXN_RECV). The relay lookups (search.cc) and the GDR guard (paths.cc) are only
+// asked with a switch set, so they all default to fail-loud.
+extern std::function<ncclResult_t(struct ncclComm*, int, int64_t, int*)> g_rcclTopoGetRecvPxnRank;
+extern std::function<ncclResult_t(struct ncclComm*, int**, int*)> g_rcclTopoGetRecvPxnRanks;
+extern std::function<ncclResult_t(struct ncclComm*, int*)> g_rcclTopoRecvPxnMayRelay;
+extern std::function<ncclResult_t(struct ncclComm*, int*, int*)> g_rcclTopoRecvPxnGpuSharing;
+extern std::function<ncclResult_t(struct ncclTopoSystem*, int, int64_t, int*)> g_rcclTopoRecvGdrUsable;
+
 #endif  // RCCL_TEST_HOST_TOPO_NET_STUBS_H_
