@@ -69,6 +69,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Clarified the `Wait for Any` and `Wait for Counter` descriptions on gfx115x. `Wait for Any` covers all waits, not only dependency waits.
 
+* PC sampling and memory bandwidth analysis are tech preview. They do not need
+  `--experimental`.
+
 ### Removed
 
 * Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.
