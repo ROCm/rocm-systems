@@ -38,7 +38,7 @@ jobs:
       actions: read
       id-token: write
     # Keep this ref and `ref:` below on the same TheRock commit.
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@71d1fed2275385dbc68a2c8a0a3d28b6997bc87d # 2026-12-31
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@87c6ee60bd3f8803c906a0e27fd9df9df8681b0c # 2026-12-31
     with:
       build_variant: "asan-debug"
       # gfx125X has no asan-debug variant in TheRock.
