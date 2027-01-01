@@ -220,6 +220,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_gpu_device_uuid()` not setting `uuid_length` to the length of the UUID**.  
+  - `uuid_length` now holds the length of the UUID string on success, instead of the size the caller passed in. If the buffer is smaller than `AMDSMI_GPU_UUID_SIZE`, the function returns `AMDSMI_STATUS_INSUFFICIENT_SIZE` (it returned `AMDSMI_STATUS_INVAL`) and sets `uuid_length` to the size the buffer must have.
+
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
 

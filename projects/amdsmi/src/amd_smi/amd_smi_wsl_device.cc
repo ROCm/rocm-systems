@@ -670,12 +670,15 @@ amdsmi_status_t WSLGPUBackend::GetGpuMetricsInfo(amdsmi_gpu_metrics_t* info) {
 }
 
 amdsmi_status_t WSLGPUBackend::GetUuid(unsigned int* uuid_length, char* uuid) {
-  if (uuid_length == nullptr || uuid == nullptr || *uuid_length < AMDSMI_GPU_UUID_SIZE)
-    return AMDSMI_STATUS_INVAL;
+  if (uuid_length == nullptr || uuid == nullptr) return AMDSMI_STATUS_INVAL;
+  if (*uuid_length < AMDSMI_GPU_UUID_SIZE) {
+    *uuid_length = AMDSMI_GPU_UUID_SIZE;
+    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
+  }
 
   const uint64_t id = unique_id_ ? unique_id_ : bdf_.as_uint;
   amdsmi_status_t status = amdsmi_uuid_gen(uuid, id, device_id_, 0xff);
-  if (status == AMDSMI_STATUS_SUCCESS) *uuid_length = AMDSMI_GPU_UUID_SIZE;
+  if (status == AMDSMI_STATUS_SUCCESS) *uuid_length = static_cast<unsigned int>(std::strlen(uuid));
   return status;
 }
 
