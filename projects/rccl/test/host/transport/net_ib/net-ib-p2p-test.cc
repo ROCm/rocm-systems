@@ -275,8 +275,7 @@ TEST_F(NetIbP2pMicrotest, RequestIsComplete_AnyOfTheFirstFourDeviceCountersKeeps
   }
 }
 
-// AICOMRCCL-3441: enable when the completion check covers every device of an 8-device virtual NIC.
-TEST_F(NetIbP2pMicrotest, DISABLED_RequestIsComplete_UpperDeviceCountersKeepRequestOpen) {
+TEST_F(NetIbP2pMicrotest, RequestIsComplete_UpperDeviceCountersKeepRequestOpen) {
   ncclIbNetCommBase base{};
   ncclIbRequest request{};
   request.base = &base;

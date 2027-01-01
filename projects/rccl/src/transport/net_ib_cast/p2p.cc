@@ -1050,8 +1050,7 @@ static inline ncclResult_t IbCastRequestRetrieveFromCompletion(struct ncclIbNetC
 }
 
 static inline bool IbCastRequestIsComplete(struct ncclIbRequest* request) {
-  bool complete =
-    (request->events[0] == 0 && request->events[1] == 0 && request->events[2] == 0 && request->events[3] == 0);
+  bool complete = !IbCastRequestHasEvents(request);
   if (!complete && request->base->resiliency) {
     NCCLCHECK(IbCastResiliencyRequestIsComplete(request, &complete));
   }
@@ -1179,10 +1178,11 @@ static ncclResult_t IbCastCompletionEventByOrder(struct ncclIbNetCommBase* commB
   union ncclSocketAddress addr;
   ncclSocketGetAddr(&commBase->sock, &addr);
   TRACE(NCCL_NET,
-        "Got completion from peer %s with status=%d opcode=%d len=%u wr_id=0x%lx r=%p type=%d events={%d,%d,%d,%d}, "
-        "devIndex=%d",
+        "Got completion from peer %s with status=%d opcode=%d len=%u wr_id=0x%lx r=%p type=%d "
+        "events={%d,%d,%d,%d,%d,%d,%d,%d}, devIndex=%d",
         ncclSocketToString(&addr, line, sizeof(line)), wc->status, wc->opcode, wc->byte_len, wc->wr_id, req, req->type,
-        req->events[0], req->events[1], req->events[2], req->events[3], devIndex);
+        req->events[0], req->events[1], req->events[2], req->events[3], req->events[4], req->events[5], req->events[6],
+        req->events[7], devIndex);
 #endif
 
   if (commBase->isSend) {
@@ -1199,8 +1199,9 @@ static ncclResult_t IbCastCompletionEventByOrder(struct ncclIbNetCommBase* commB
     for (int j = 0; j < req->nreqs; j++) {
       sendReq = sendComm->sendReqs[slot][j];
       if (!commBase->resiliency && (sendReq->events[devIndex] <= 0)) {
-        WARN("NET/IB: sendReq(%p)->events={%d,%d,%d,%d}, devIndex=%d, reqIdx=%d <= 0", sendReq, sendReq->events[0],
-             sendReq->events[1], sendReq->events[2], sendReq->events[3], devIndex, j);
+        WARN("NET/IB: sendReq(%p)->events={%d,%d,%d,%d,%d,%d,%d,%d}, devIndex=%d, reqIdx=%d <= 0", sendReq,
+             sendReq->events[0], sendReq->events[1], sendReq->events[2], sendReq->events[3], sendReq->events[4],
+             sendReq->events[5], sendReq->events[6], sendReq->events[7], devIndex, j);
         return ncclInternalError;
       }
       sendReq->events[devIndex]--;
@@ -1277,10 +1278,11 @@ static inline ncclResult_t IbCastCompletionEventProcess(struct ncclIbNetCommBase
 #ifdef ENABLE_TRACE
   char line[SOCKET_NAME_MAXLEN + 1];
   TRACE(NCCL_NET,
-        "Got completion from peer %s with status=%d opcode=%d len=%u wr_id=0x%lx r=%p type=%d events={%d,%d,%d,%d}, "
-        "devIndex=%d",
+        "Got completion from peer %s with status=%d opcode=%d len=%u wr_id=0x%lx r=%p type=%d "
+        "events={%d,%d,%d,%d,%d,%d,%d,%d}, devIndex=%d",
         ncclSocketToString(&addr, line, sizeof(line)), wc->status, wc->opcode, wc->byte_len, wc->wr_id, req, req->type,
-        req->events[0], req->events[1], req->events[2], req->events[3], devIndex);
+        req->events[0], req->events[1], req->events[2], req->events[3], req->events[4], req->events[5], req->events[6],
+        req->events[7], devIndex);
 #endif
 
   if (commBase->isSend) {
@@ -1298,8 +1300,9 @@ static inline ncclResult_t IbCastCompletionEventProcess(struct ncclIbNetCommBase
     for (int j = 0; j < req->nreqs; j++) {
       sendReq = sendComm->sendReqs[slot][j];
       if (!req->base->resiliency && (sendReq->events[devIndex] <= 0)) {
-        WARN("NET/IB: sendReq(%p)->events={%d,%d,%d,%d}, devIndex=%d, reqIdx=%d <= 0", sendReq, sendReq->events[0],
-             sendReq->events[1], sendReq->events[2], sendReq->events[3], devIndex, j);
+        WARN("NET/IB: sendReq(%p)->events={%d,%d,%d,%d,%d,%d,%d,%d}, devIndex=%d, reqIdx=%d <= 0", sendReq,
+             sendReq->events[0], sendReq->events[1], sendReq->events[2], sendReq->events[3], sendReq->events[4],
+             sendReq->events[5], sendReq->events[6], sendReq->events[7], devIndex, j);
         return ncclInternalError;
       }
       sendReq->events[devIndex]--;
