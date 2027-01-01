@@ -7,6 +7,11 @@
   for addresses outside the symmetric heap and outside buffers registered with `rocshmem_buffer_register_symmetric()`,
   and return the correct peer address for registered buffers. Host `rocshmem_ptr()` now also checks that the library
   is initialized.
+* Fixed the gfx1250 fused SDMA copy + signal packet (COPY_LINEAR_WAIT_SIGNAL) used by `sdma_anvil::putSignal` and
+  `putCounter`. It was written as the full 19-DWORD layout with a zeroed wait block, but the engine reads only the
+  blocks enabled in the header, so it copied from address 0 and faulted. It now contains only the enabled blocks,
+  and its copy and signal use system scope: at the default workgroup scope, a kernel polling a signal cell in its own
+  GPU's memory never saw the engine's increment.
 
 ### Changed
 * **Breaking (device bitcode only):** the `extern "C"` wrappers in `librocshmem_device_<arch>.bc` for alltoall,
