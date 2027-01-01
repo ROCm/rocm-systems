@@ -1,0 +1,4 @@
+rocjitsu 0.3.0
+git revision: 4cf052f69c0a1350d16aa17bd4aaf62a887fae0e
+git commit: 2026-12-11T15:35:16-08:00 fix(rccl): use gfx1250 store wait in DDA fabric barrier on gfx1250-strict (#18010)
+config_version: 1
