@@ -22,6 +22,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed per-partition GFX, VCN and JPEG busy values showing `N/A` on MI450 GPUs**.  
   - `amdsmi_get_gpu_partition_metrics_info()` and `amd-smi metric --partition` now report the busy values of each compute partition's XCCs and media engines.
 
+- **Fixed wrong per-partition metrics on GPUs that report gpu_metrics v1.8**.  
+  - On MI300 and MI350 series GPUs with an amdgpu driver that uses gpu_metrics v1.8 (for example Linux 6.16 to 6.18), `xcp_stats` of partitions 1 to 7 held values of other fields, `pcie_lc_perf_other_end_recovery` was `N/A`, and `temperature_xcd` held another field's value instead of `N/A`.
+
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
