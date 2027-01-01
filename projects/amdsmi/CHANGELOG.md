@@ -13,6 +13,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed the WSL power limit and power cap being reported in watts instead of microwatts**.  
+  - On WSL2, the `amd-smi` summary showed a 330 W power cap as 0.00033 W; it now shows 330 W. `amdsmi_get_power_info()` and `amdsmi_get_power_cap_info()` return the values in microwatts.
+
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 
