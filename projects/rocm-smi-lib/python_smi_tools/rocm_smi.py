@@ -3415,24 +3415,28 @@ def showEvents(deviceList, eventTypes):
     printLog(None, "press 'q' or 'ctrl + c' and then 'Enter' to quit", None)
     eventTypeList = []
     thread_list = []
-    for event in eventTypes:  # Cleaning list from wrong values
-        if event.replace(",", "").upper() in notification_type_names:
-            eventTypeList.append(event.replace(",", "").upper())
-        else:
-            printErrLog(None, "Ignoring unrecognized event type %s" % (event.replace(",", "")))
+    for arg in eventTypes:  # Cleaning list from wrong values
+        for event in arg.split(","):  # one argument can hold several types: "A,B"
+            event = event.strip()
+            if not event:
+                continue
+            if event.upper() in notification_type_names:
+                eventTypeList.append(event.upper())
+            else:
+                printErrLog(None, "Ignoring unrecognized event type %s" % (event))
     if len(eventTypeList) == 0:
         eventTypeList = notification_type_names
-        print2DArray([["DEVICE\t", "TIME\t", "TYPE\t", "DESCRIPTION"]])
-        # Create a separate thread for each GPU
-        for device in deviceList:
-            try:
-                thread = threading.Thread(target=printEventList, args=(device, 1000, eventTypeList))
-                thread_list.append(thread)
-                thread.start()
-                time.sleep(0.25)
-            except Exception as e:
-                printErrLog(device, "Unable to start new thread. %s" % (e))
-                return
+    print2DArray([["DEVICE\t", "TIME\t", "TYPE\t", "DESCRIPTION"]])
+    # Create a separate thread for each GPU
+    for device in deviceList:
+        try:
+            thread = threading.Thread(target=printEventList, args=(device, 1000, eventTypeList))
+            thread_list.append(thread)
+            thread.start()
+            time.sleep(0.25)
+        except Exception as e:
+            printErrLog(device, "Unable to start new thread. %s" % (e))
+            return
     while 1:  # Exit condition from user keyboard input of 'q' or 'ctrl + c' and then 'Enter'
         user_input = input()
         # Catch user input for q or Ctrl + c
