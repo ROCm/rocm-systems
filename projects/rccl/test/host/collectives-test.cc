@@ -1476,6 +1476,17 @@ TEST_F(CollectivesMicrotest, AllGather_DdaArmsRunInsideAProfilerEvent) {
                   [&] { return AllGather(); }, ncclNumOps, "AllGather");
 }
 
+TEST_F(CollectivesMicrotest, AllGather_AddonLeavesProfilerDepthToGroupStart) {
+  Decide(RCCL_DDA_IPC);
+  ScopedHook start(g_ncclGroupStartInternal, [] { return ncclSystemError; });
+  auto& depth = ncclProfilerApiState.profilerGroupDepth;
+  const int saved = depth;
+  depth = 1;
+  EXPECT_EQ(ncclSystemError, AllGather());
+  EXPECT_EQ(1, depth);
+  depth = saved;
+}
+
 TEST_F(CollectivesMicrotest, AllGather_FailedPrologueSkipsTheAddon) {
   Decide(RCCL_DDA_IPC);
   fake.addonBeginResult = ncclSystemError;

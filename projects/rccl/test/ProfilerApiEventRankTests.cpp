@@ -43,6 +43,7 @@ std::atomic<uint64_t> proxyEvents{0};
 // Handed out for every GroupApi event, so a KernelLaunch event can name its parent, and for every
 // Broadcast CollApi event, so a Broadcast Coll event can name its.
 int groupApiHandle;
+std::atomic<int> groupStarts{0}, groupStops{0}, collApiStarts{0}, collApiWrongParent{0};
 int bcastCollApiHandle;
 std::atomic<int> bcastColl{0}, bcastCollWrongParent{0}, bcastCollWrongTag{0};
 std::atomic<int> kernelLaunch{0}, kernelLaunchNoParent{0}, kernelLaunchWrongParent{0};
@@ -58,6 +59,7 @@ ncclResult_t rankStartEvent(void* context, void** eHandle, ncclProfilerEventDesc
   if (rank != 0) seenOnNonZeroRank |= type;
   if (eDescr->rank != rank) wrongRank |= type;
   if (eDescr->type == ncclProfileGroupApi) {
+    ++groupStarts;
     *eHandle = &groupApiHandle;
   } else if (eDescr->type == ncclProfileKernelLaunch) {
     // The plan takes this parent from the task's groupApiEventHandle, so a task that lost that
@@ -65,8 +67,10 @@ ncclResult_t rankStartEvent(void* context, void** eHandle, ncclProfilerEventDesc
     ++kernelLaunch;
     if (eDescr->parentObj == nullptr) ++kernelLaunchNoParent;
     else if (eDescr->parentObj != &groupApiHandle) ++kernelLaunchWrongParent;
-  } else if (eDescr->type == ncclProfileCollApi && strcmp(eDescr->collApi.func, "Broadcast") == 0) {
-    *eHandle = &bcastCollApiHandle;
+  } else if (eDescr->type == ncclProfileCollApi) {
+    ++collApiStarts;
+    if (eDescr->parentObj != &groupApiHandle) ++collApiWrongParent;
+    if (strcmp(eDescr->collApi.func, "Broadcast") == 0) *eHandle = &bcastCollApiHandle;
   } else if (eDescr->type == ncclProfileColl && strcmp(eDescr->coll.func, "Broadcast") == 0) {
     ++bcastColl;
     if (eDescr->parentObj != &bcastCollApiHandle) ++bcastCollWrongParent;
@@ -88,7 +92,11 @@ extern "C" __attribute__((visibility("default"))) ncclProfiler_v7_t ncclProfiler
       maskPtr = eActivationMask;
       return ncclSuccess;
     },
-    rankStartEvent, [](void*) { return ncclSuccess; },
+    rankStartEvent,
+    [](void* handle) {
+      if (handle == &groupApiHandle) ++groupStops;
+      return ncclSuccess;
+    },
     [](void*, ncclProfilerEventState_v7_t, ncclProfilerEventStateArgs_v7_t*) { return ncclSuccess; },
     [](void* context) { delete static_cast<int*>(context); return ncclSuccess; }};
 
@@ -196,6 +204,39 @@ TEST(ProfilerApiEventRank, ApiEventsCarryCommRank) {
     ASSERT_EQ(seenOnNonZeroRank.load(), kApiEvents) << "API event types seen from rank 1 (bitmask)";
     EXPECT_EQ(wrongRank.load(), 0u) << "API event types reported with the wrong rank (bitmask)";
   });
+}
+
+TEST(ProfilerApiEventRank, NestedGroupKeepsBothCallsUnderOneGroup) {
+  RunIsolated("ProfilerApiEventRank.NestedGroupKeepsBothCallsUnderOneGroup", []() {
+    constexpr size_t kCount = 1024;
+    initMask = ncclProfileGroupApi | ncclProfileCollApi;
+    CollectiveResources resources;
+    ASSERT_NO_FATAL_FAILURE(resources.Initialize(kCount));
+    ASSERT_NE(maskPtr.load(), nullptr) << "RCCL did not load the in-binary profiler";
+    groupStarts = groupStops = collApiStarts = collApiWrongParent = 0;
+
+    // One AllReduce call per rank on the same host thread. The inner group must not stop the outer event.
+    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+    EXPECT_EQ(ncclAllReduce(resources.buffers[0], resources.buffers[0], kCount, ncclFloat, ncclSum,
+                            resources.comms[0], resources.streams[0]), ncclSuccess);
+    EXPECT_EQ(ncclGroupStart(), ncclSuccess);
+    EXPECT_EQ(ncclGroupEnd(), ncclSuccess);
+    const int startsAfterInner = groupStarts.load();
+    const int stopsAfterInner = groupStops.load();
+    EXPECT_EQ(ncclAllReduce(resources.buffers[1], resources.buffers[1], kCount, ncclFloat, ncclSum,
+                            resources.comms[1], resources.streams[1]), ncclSuccess);
+    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+    ASSERT_FALSE(::testing::Test::HasFailure());
+    ASSERT_NO_FATAL_FAILURE(resources.Synchronize());
+    resources.completed = true;
+
+    EXPECT_EQ(startsAfterInner, 1);
+    EXPECT_EQ(stopsAfterInner, 0);
+    EXPECT_EQ(groupStarts.load(), 1);
+    EXPECT_EQ(groupStops.load(), 1);
+    EXPECT_EQ(collApiStarts.load(), 2);
+    EXPECT_EQ(collApiWrongParent.load(), 0);
+  }, {{"NCCL_ALGO", "Ring"}});
 }
 
 // NetPlugin alone must not start ProxyOp/ProxyStep events; asking for ProxyOp afterwards proves the
