@@ -50,3 +50,28 @@ TEST_F(ValidatedConfigTest, NonProxyGinNeedsExperimentalFlag) {
 #endif
 
 } // namespace
+
+TEST(PipeParent, OnlyAdjacentFullWidthDeviceMeshes) {
+  ncclMesh_t src = NCCL_M2N_MESH_INITIALIZER;
+  ncclMesh_t dst = NCCL_M2N_MESH_INITIALIZER;
+  int send[] = {2, 4};
+  int recv[] = {8, 1};
+  src.ndims = dst.ndims = 2;
+  src.dims = send;
+  dst.dims = recv;
+  src.startRank = 0;
+  dst.startRank = 8;
+  auto prefer = [&]() { return reshardPreferPipeParent(src, dst, 16, 8, RESHARD_PIPE_NET_DEVICE); };
+  EXPECT_TRUE(prefer());
+  EXPECT_FALSE(reshardPreferPipeParent(src, dst, 16, 8, RESHARD_PIPE_NET_HOST_RMA));
+  EXPECT_FALSE(reshardPreferPipeParent(src, dst, 32, 8, RESHARD_PIPE_NET_DEVICE));
+  EXPECT_FALSE(reshardPreferPipeParent(src, dst, 16, 0, RESHARD_PIPE_NET_DEVICE));
+  dst.startRank = 7;
+  EXPECT_FALSE(prefer());
+  dst.startRank = 8;
+  send[0] = 1;
+  EXPECT_FALSE(prefer());
+  send[0] = 2;
+  recv[0] = 4;
+  EXPECT_FALSE(prefer());
+}
