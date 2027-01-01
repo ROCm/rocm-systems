@@ -1,1 +1,0 @@
-* Fixed collectives failing with remote or local access errors when NIC Fusion is used with the `IB-CAST` transport on AINIC. On AINIC, any non-zero `NCCL_IB_MERGE_NICS` (default `1`) now enables NIC Fusion, as with the `IB` transport.
