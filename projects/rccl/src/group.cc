@@ -763,11 +763,27 @@ static void groupCleanup(struct ncclComm** groupCommHeadPtr,
   return;
 }
 
+// How long the window registrations of a group get to end on their own after one of them failed. An aborted
+// communicator stays aborted, and a rejected argument usually fails every sibling by itself.
+static constexpr int ncclGroupRegisterCancelGraceMs = 5000;
+
+// Whether a comm's deferred tasks are window registrations, with the RMA CE init that goes with the first one. The
+// others (devComm creation, CE init, suspend, resume) can leave a comm half changed, so their failure cancels at once.
+static bool groupOnlyRegistersWindows(struct ncclComm* comm) {
+  return !ncclIntruQueueEmpty(&comm->devrState.regTaskQueue) &&
+         ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue) && ncclIntruQueueEmpty(&comm->ceInitTaskQueue) &&
+         !comm->ceColl.stagingPending && ncclIntruQueueEmpty(&comm->suspendTaskQueue) &&
+         ncclIntruQueueEmpty(&comm->resumeTaskQueue);
+}
+
+// With cancelGraceMs > 0, a job failure aborts the group only if jobs are still running after that time.
 static ncclResult_t asyncJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next>* asyncJobsMain,
-                                   volatile bool* groupAbortFlag) {
+                                   volatile bool* groupAbortFlag, int cancelGraceMs = 0) {
   ncclResult_t ret = ncclSuccess;
   bool jobsDone = false;
   bool errorJobAbortFlag = false;
+  bool graceExpired = false;
+  std::chrono::steady_clock::time_point failedAt{};
 
   if (!ncclIntruQueueEmpty(asyncJobsMain)) {
     struct ncclAsyncJob* job = ncclIntruQueueHead(asyncJobsMain);
@@ -809,8 +825,17 @@ static ncclResult_t asyncJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &n
           }
         }
 
-        if (!job->destroyFlag &&
-            (COMPILER_ATOMIC_LOAD(groupAbortFlag, std::memory_order_acquire) || errorJobAbortFlag == true)) {
+        const bool groupAborted = COMPILER_ATOMIC_LOAD(groupAbortFlag, std::memory_order_acquire);
+        if (cancelGraceMs > 0 && errorJobAbortFlag) {
+          const auto now = std::chrono::steady_clock::now();
+          if (failedAt == std::chrono::steady_clock::time_point{}) failedAt = now;
+          // Only a job that is still running needs the cancel. It also forces another pass, which reaches every job.
+          if (state == ncclGroupJobRunning && now - failedAt >= std::chrono::milliseconds(cancelGraceMs)) {
+            graceExpired = true;
+          }
+        }
+        const bool cancel = groupAborted || (errorJobAbortFlag && (cancelGraceMs == 0 || graceExpired));
+        if (!job->destroyFlag && cancel) {
           COMPILER_ATOMIC_STORE(job->abortFlag, uint32_t(1), std::memory_order_release);
           COMPILER_ATOMIC_STORE(job->abortFlagDev, uint32_t(1), std::memory_order_release);
           if (job->childAbortFlag) {
@@ -987,8 +1012,10 @@ static ncclResult_t groupLaunchLegacy(struct ncclAsyncJob* job_, ncclSimInfo_t* 
       struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next> asyncSymJobs;
       ncclIntruQueueConstruct(&asyncSymJobs);
       do {
+        bool onlyWindows = true;
         comm = cliqueHead;
         do {
+          onlyWindows = onlyWindows && groupOnlyRegistersWindows(comm);
           struct ncclGroupSymmetricJob* job;
           NEW_NOTHROW_GOTO(job, ncclGroupSymmetricJob, ret, fail);
           job->base.func = ncclCommGroupRegisterSymmetric;
@@ -1001,7 +1028,8 @@ static ncclResult_t groupLaunchLegacy(struct ncclAsyncJob* job_, ncclSimInfo_t* 
           ncclIntruQueueEnqueue(&asyncSymJobs, (struct ncclAsyncJob*)job);
           comm = comm->groupNext[type];
         } while (comm != nullptr && comm->intraComm0 == cliqueHead->intraComm0);
-        NCCLCHECKGOTO(asyncJobLaunch(&asyncSymJobs, groupAbortFlag), ret, fail);
+        NCCLCHECKGOTO(asyncJobLaunch(&asyncSymJobs, groupAbortFlag, onlyWindows ? ncclGroupRegisterCancelGraceMs : 0),
+                      ret, fail);
         while (!ncclIntruQueueEmpty(&asyncSymJobs)) {
           struct ncclAsyncJob* job = ncclIntruQueueDequeue(&asyncSymJobs);
           if (job->destructor) job->destructor((void*)job);
