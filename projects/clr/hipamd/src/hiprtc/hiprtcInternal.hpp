@@ -175,7 +175,9 @@ class RTCCompileProgram : public hip::RTCProgram {
   const std::vector<char>& getExec() const { return executable_; }
   size_t getExecSize() const { return executable_.size(); }
   const std::string& getLog() const { return build_log_; }
-  size_t getLogSize() const { return build_log_.size(); }
+  // The reported size counts the terminating NUL, as NVRTC does. hiprtcGetProgramLog writes
+  // that NUL, so a buffer of this size can be used directly as a C string.
+  size_t getLogSize() const { return build_log_.size() + 1; }
 };
 
 // Thread Local Storage Variables Aggregator Class
