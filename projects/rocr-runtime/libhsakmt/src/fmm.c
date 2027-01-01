@@ -4313,10 +4313,17 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 		for (i = 0 ; i < num_of_sysfs_nodes ; i++) {
 			uintptr_t alt_base;
 			uint64_t alt_size;
+			uint32_t node_id;
+			bool is_gfx950;
 			int err;
 
 			if (!IS_CANONICAL_ADDR(process_apertures[i].gpuvm_limit))
 				continue;
+
+			/* process_apertures[] is indexed by GPU, not by topology node */
+			is_gfx950 = hsakmt_gpuid_to_nodeid(ctx, process_apertures[i].gpu_id,
+							   &node_id) == HSAKMT_STATUS_SUCCESS &&
+				    hsakmt_get_gfxv_by_node_id(ctx, node_id) == GFX_VERSION_GFX950;
 
 			/* Set memory policy to match the SVM apertures */
 			alt_base = (uintptr_t)fmm_ctx->svm.dgpu_alt_aperture->base;
@@ -4329,8 +4336,7 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 						    KFD_IOC_CACHE_POLICY_NONCOHERENT,
 						    KFD_IOC_CACHE_POLICY_COHERENT,
 						    alt_base, alt_size,
-						    hsakmt_get_gfxv_by_node_id(ctx, i) == GFX_VERSION_GFX950 ?
-						    mfma_high_precision_mode : 0);
+						    is_gfx950 ? mfma_high_precision_mode : 0);
 			if (err) {
 				pr_err("Failed to set mem policy for GPU [0x%x]\n",
 				       process_apertures[i].gpu_id);
