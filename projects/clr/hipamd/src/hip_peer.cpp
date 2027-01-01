@@ -219,6 +219,7 @@ hipError_t hipMemcpyPeerAsync(void* dst, int dstDevice, const void* src, int src
 
 hipError_t hipMemcpy3DPeer(hipMemcpy3DPeerParms* p) {
   HIP_INIT_API(hipMemcpy3DPeer, p);
+  CHECK_STREAM_CAPTURING();
   if (p == NULL) {
     HIP_RETURN(hipErrorInvalidValue);
   }

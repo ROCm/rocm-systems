@@ -455,6 +455,19 @@ hipError_t hipEventRecord_common(hipEvent_t event, hipStream_t stream, uint32_t 
     return hipErrorInvalidValue;
   }
 
+  // Reject before touching the event's capture association.
+  if (stream != nullptr && stream != hipStreamLegacy) {
+    const auto status = hip_stream->GetCaptureStatus();
+    if (status == hipStreamCaptureStatusInvalidated) {
+      return hipErrorStreamCaptureInvalidated;
+    }
+    // As in CUDA, an external record may use another device's event, and the capture stays valid.
+    if (status == hipStreamCaptureStatusActive && flags == hipEventRecordDefault &&
+        e->deviceId() != hip_stream->DeviceId()) {
+      return hipErrorInvalidResourceHandle;
+    }
+  }
+
   // Clean up previous capture stream association
   hipStream_t lastCaptureStream = e->GetCaptureStream();
   if (hip::isValid(lastCaptureStream) && lastCaptureStream != nullptr &&

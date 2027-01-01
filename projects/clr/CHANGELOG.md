@@ -21,6 +21,11 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
   Previously this also required `ROC_P2P_SDMA_SIZE=0`. Same-device copies between device
   allocations stay on the shader. The default behavior is unchanged.
+* Stream capture validation changed for the following APIs. Invalid arguments are still reported as before and leave the capture valid.
+  * `hipMemPrefetchAsync` and `hipMemPrefetchAsync_v2` on a capturing stream now return `hipErrorStreamCaptureUnsupported` and invalidate the capture in every capture mode. In `hipStreamCaptureModeRelaxed` the prefetch used to be accepted.
+  * `hipStreamWaitEvent` with `hipEventWaitExternal` outside stream capture now performs a normal wait and returns `hipSuccess`. It previously returned `hipErrorInvalidHandle`. If the capture of the stream was invalidated, it returns `hipErrorStreamCaptureInvalidated`.
+  * `hipStreamCopyAttributes` returns `hipErrorStreamCaptureUnsupported` and invalidates the capture when the destination stream is capturing.
+  * `hipEventRecord` and `hipEventRecordWithFlags` return `hipErrorStreamCaptureInvalidated` on an invalidated capture. A plain record (`hipEventRecordDefault`) of another device's event during capture returns `hipErrorInvalidResourceHandle` and leaves the capture valid. An external record (`hipEventRecordExternal`) of such an event is accepted, as in CUDA.
 * The `ROC_P2P_SDMA_SIZE` environment variable has been removed and a set value is now ignored.
   The P2P/IPC shader cutoff is 1 MB, raised by a larger `GPU_FORCE_BLIT_COPY_SIZE`. Setting only
   `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use

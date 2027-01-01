@@ -132,3 +132,53 @@ HIP_TEST_CASE(Contract_StreamCaptureMode_HipStreamGetCaptureInfoV2_NullStatus_Is
           hipSuccess);
 }
 #endif  // HIP_CONTRACT_HAS_CAPTURE_INFO_V2
+
+// @asserts: hipStreamWaitEvent - external wait outside capture is a normal wait that succeeds
+HIP_TEST_CASE(Contract_StreamCaptureMode_HipStreamWaitEvent_ExternalOutsideCapture_Succeeds) {
+  hip::contract::ContractCleanup cleanup;
+  hipStream_t recorder = nullptr;
+  hipStream_t waiter = nullptr;
+  hipEvent_t event = nullptr;
+
+  HIP_CHECK(hipStreamCreate(&recorder));
+  cleanup.Add([recorder] { (void)hipStreamDestroy(recorder); });
+  HIP_CHECK(hipStreamCreate(&waiter));
+  cleanup.Add([waiter] { (void)hipStreamDestroy(waiter); });
+  HIP_CHECK(hipEventCreate(&event));
+  cleanup.Add([event] { (void)hipEventDestroy(event); });
+
+  HIP_CHECK(hipEventRecord(event, recorder));
+  HIP_CHECK(hipStreamWaitEvent(waiter, event, hipEventWaitExternal));
+  HIP_CHECK(hipStreamSynchronize(waiter));
+}
+
+#if HT_AMD
+// BACKEND-DIFF: pinned on AMD only. The NVIDIA result for an external wait on an invalidated
+// capture has not been probed, so parity cannot be asserted yet.
+// @asserts: hipStreamWaitEvent - external wait on invalidated capture fails as invalidated
+HIP_TEST_CASE(
+    Contract_StreamCaptureMode_HipStreamWaitEvent_ExternalInvalidatedCapture_ReturnsInvalidated) {
+  hip::contract::ContractCleanup cleanup;
+  hipStream_t recorder = nullptr;
+  hipStream_t capturing = nullptr;
+  hipEvent_t event = nullptr;
+
+  HIP_CHECK(hipStreamCreate(&recorder));
+  cleanup.Add([recorder] { (void)hipStreamDestroy(recorder); });
+  HIP_CHECK(hipStreamCreate(&capturing));
+  cleanup.Add([capturing] { (void)hipStreamDestroy(capturing); });
+  HIP_CHECK(hipEventCreate(&event));
+  cleanup.Add([event] { (void)hipEventDestroy(event); });
+  HIP_CHECK(hipEventRecord(event, recorder));
+
+  HIP_CHECK(hipStreamBeginCapture(capturing, hipStreamCaptureModeGlobal));
+  // Synchronizing a capturing stream invalidates its capture.
+  HIP_CHECK_ERROR(hipStreamSynchronize(capturing), hipErrorStreamCaptureUnsupported);
+  HIP_CHECK_ERROR(hipStreamWaitEvent(capturing, event, hipEventWaitExternal),
+                  hipErrorStreamCaptureInvalidated);
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK_ERROR(hipStreamEndCapture(capturing, &graph), hipErrorStreamCaptureInvalidated);
+  (void)hipGetLastError();
+}
+#endif

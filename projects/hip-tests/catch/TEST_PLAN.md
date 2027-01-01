@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 668 | 668 | 0 |
-| **total** | **668** | **668** | **0** |
+| `contract` | 670 | 670 | 0 |
+| **total** | **670** | **670** | **0** |
 
 ## Tier: `contract`
 
@@ -1150,7 +1150,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_StreamCallbacks_HipStreamAddCallback_Default_ReceivesSuccessStatus` | hipStreamAddCallback | the callback is invoked once with hipSuccess as its status argument |
 | `Contract_StreamCallbacks_HipStreamAddCallback_Default_RunsAfterPriorWork` | hipStreamAddCallback | callbacks run in stream order, so a later callback observes earlier callback effects |
 
-### `stream_capture_mode` (6 cases)
+### `stream_capture_mode` (8 cases)
 
 | Case | API | Asserts |
 |---|---|---|
@@ -1158,6 +1158,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_StreamCaptureMode_HipStreamGetCaptureInfoV2_Default_ReportsNoneOutsideCapture` | hipStreamGetCaptureInfo_v2 | reports None status for a stream that is not capturing |
 | `Contract_StreamCaptureMode_HipStreamGetCaptureInfoV2_Default_ReturnsDependencyNode` | hipStreamGetCaptureInfo_v2 | exposes the captured memset as the single current dependency node |
 | `Contract_StreamCaptureMode_HipStreamGetCaptureInfoV2_NullStatus_IsRejected` | hipStreamGetCaptureInfo_v2 | rejects a null capture-status output pointer with a non-success error |
+| `Contract_StreamCaptureMode_HipStreamWaitEvent_ExternalInvalidatedCapture_ReturnsInvalidated` | hipStreamWaitEvent | external wait on invalidated capture fails as invalidated |
+| `Contract_StreamCaptureMode_HipStreamWaitEvent_ExternalOutsideCapture_Succeeds` | hipStreamWaitEvent | external wait outside capture is a normal wait that succeeds |
 | `Contract_StreamCaptureMode_HipThreadExchangeStreamCaptureMode_ExchangeNullMode_IsRejected` | hipThreadExchangeStreamCaptureMode | rejects a null mode pointer with a non-success error |
 | `Contract_StreamCaptureMode_HipThreadExchangeStreamCaptureMode_Exchange_RoundTripsPreviousMode` | hipThreadExchangeStreamCaptureMode | exchanging the capture mode returns the thread's previous mode |
 

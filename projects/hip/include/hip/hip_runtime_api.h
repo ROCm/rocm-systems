@@ -3535,7 +3535,9 @@ hipError_t hipStreamSynchronize(hipStream_t stream);
  * Flags include:
  *   hipEventWaitDefault: Default event creation flag.
  *   hipEventWaitExternal: Wait is captured in the graph as an external event node when
- *                           performing stream capture
+ *                           performing stream capture. Outside stream capture it behaves like
+ *                           hipEventWaitDefault and returns #hipSuccess. If the capture of
+ *                           @p stream was invalidated, it returns #hipErrorStreamCaptureInvalidated.
  *
  * @see hipStreamCreate, hipStreamCreateWithFlags, hipStreamCreateWithPriority,
  * hipStreamSynchronize, hipStreamDestroy
@@ -3666,7 +3668,10 @@ hipError_t hipStreamGetAttribute(hipStream_t stream, hipStreamAttrID attr,
  *@brief Copies attributes from source stream to destination stream.
  * @param[in] dst - Destination stream
  * @param[in] src - Source stream
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidResourceHandle, #hipErrorStreamCaptureUnsupported
+ *
+ * If @p dst is capturing, its attributes cannot be changed. The call then returns
+ * #hipErrorStreamCaptureUnsupported and invalidates the capture of @p dst.
  */
 hipError_t hipStreamCopyAttributes(hipStream_t dst, hipStream_t src);
 
@@ -3967,7 +3972,14 @@ hipError_t hipEventCreate(hipEvent_t* event);
  * @param[in] stream stream in which to record event.
  * @param[in] flags parameter for operations
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotInitialized,
- * #hipErrorInvalidHandle, #hipErrorLaunchFailure
+ * #hipErrorInvalidHandle, #hipErrorInvalidResourceHandle, #hipErrorStreamCaptureInvalidated,
+ * #hipErrorLaunchFailure
+ *
+ * If @p stream is capturing and its capture was invalidated, the call returns
+ * #hipErrorStreamCaptureInvalidated. If @p event was recorded on another device, a plain record
+ * (#hipEventRecordDefault) during capture returns #hipErrorInvalidResourceHandle and leaves the
+ * capture valid. An external record (#hipEventRecordExternal) of such an event is accepted, as in
+ * CUDA.
  *
  * hipEventQuery() or hipEventSynchronize() must be used to determine when the event
  * transitions from "recording" (after hipEventRecord() is called) to "recorded"
@@ -4008,7 +4020,12 @@ hipError_t hipEventRecordWithFlags(hipEvent_t event, hipStream_t stream __dparm(
  * @param[in] event event to record.
  * @param[in] stream stream in which to record event.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotInitialized,
- * #hipErrorInvalidHandle, #hipErrorLaunchFailure
+ * #hipErrorInvalidHandle, #hipErrorInvalidResourceHandle, #hipErrorStreamCaptureInvalidated,
+ * #hipErrorLaunchFailure
+ *
+ * If @p stream is capturing and its capture was invalidated, the call returns
+ * #hipErrorStreamCaptureInvalidated. If @p event was recorded on another device, the call during
+ * capture returns #hipErrorInvalidResourceHandle and leaves the capture valid.
  *
  * hipEventQuery() or hipEventSynchronize() must be used to determine when the event
  * transitions from "recording" (after hipEventRecord() is called) to "recorded"
@@ -4519,7 +4536,12 @@ hipError_t hipMallocManaged(void** dev_ptr, size_t size,
  * @param [in] device   destination device to prefetch to
  * @param [in] stream   stream to enqueue prefetch operation
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDevice, #hipErrorNotSupported,
+ * #hipErrorStreamCaptureUnsupported
+ *
+ * If @p stream is capturing, prefetch cannot be recorded into the graph. The call then returns
+ * #hipErrorStreamCaptureUnsupported and invalidates the capture, even in
+ * #hipStreamCaptureModeRelaxed. Invalid arguments are reported first and leave the capture valid.
  *
  * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
@@ -4534,7 +4556,12 @@ hipError_t hipMemPrefetchAsync(const void* dev_ptr, size_t count, int device,
  * @param [in] flags      flags for future use, must be zero now.
  * @param [in] stream     stream to enqueue prefetch operation
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDevice, #hipErrorNotSupported,
+ * #hipErrorStreamCaptureUnsupported
+ *
+ * If @p stream is capturing, prefetch cannot be recorded into the graph. The call then returns
+ * #hipErrorStreamCaptureUnsupported and invalidates the capture, even in
+ * #hipStreamCaptureModeRelaxed. Invalid arguments are reported first and leave the capture valid.
  *
  * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
@@ -7563,9 +7590,12 @@ hipError_t hipModuleLoad(hipModule_t* module, const char* fname);
  * @param [in] module  Module to free
  *
  * @returns #hipSuccess, #hipErrorInvalidResourceHandle, #hipErrorNotFound,
- *          #hipErrorNotPermitted
+ *          #hipErrorNotPermitted, #hipErrorStreamCaptureUnsupported
  *
  * The module is freed, and the code objects associated with it are destroyed.
+ *
+ * @note Must not be called while a stream capture is active. It returns
+ * #hipErrorStreamCaptureUnsupported and invalidates the capture.
  *
  * @note Returns #hipErrorNotPermitted if @p module was obtained from
  * hipLibraryGetModule(). Such a module is owned by its library and should be released with
@@ -7603,6 +7633,10 @@ hipError_t hipModuleGetFunctionCount(unsigned int* count, hipModule_t mod);
  * @param [out] functions Buffer where the function handles are returned
  * @param [in] numFunctions Maximum number of function handles to return to the buffer
  * @param [in] mod Module to query from
+ *
+ * Writes min(@p numFunctions, function count) handles, in unspecified order. The number written is
+ * not returned; use hipModuleGetFunctionCount() to size the buffer. If @p numFunctions is 0 the
+ * call succeeds without validating @p mod.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidResourceHandle,
  * #hipErrorInvalidContext, #hipErrorNotInitialized, #hipErrorNotFound
