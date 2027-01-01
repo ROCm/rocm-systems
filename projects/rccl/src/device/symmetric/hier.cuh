@@ -60,7 +60,7 @@ struct hierCopyMode : hierBatchMode {
 // counterpart of us owns and stores that into our slot there.
 template <typename T, typename Red>
 static __device__ void hierReduceSend(ncclDevComm const& comm, ncclTeam scaleIn, ncclTeam scaleUp, Red red,
-                                      ncclCoopWarpSpan role, ncclSymPtr<T> input, size_t nAllElts,
+                                      ncclSymkWarpSpan role, ncclSymPtr<T> input, size_t nAllElts,
                                       ncclDevResourceHandle slotsBuf, uint64_t round, int nElts, size_t chunkBytes,
                                       bool aligned) {
   // A pointer getter so the window is read before the loops: ncclSymPtr re-reads it after every store.
@@ -84,7 +84,7 @@ static __device__ void hierReduceSend(ncclDevComm const& comm, ncclTeam scaleIn,
 // packages stored into our slots, and writes that to output with the post-op applied.
 template <typename T, typename Red>
 static __device__ void hierReduceFinish(ncclDevComm const& comm, ncclTeam scaleIn, ncclTeam scaleUp, Red red,
-                                        ncclCoopWarpSpan role, ncclSymPtr<T> input, size_t nAllElts, char const* slots,
+                                        ncclSymkWarpSpan role, ncclSymPtr<T> input, size_t nAllElts, char const* slots,
                                         T* output, int nElts, size_t chunkBytes, bool aligned) {
   ncclLsaPointerGetter<T> blockLsa(input + comm.rank * nAllElts);
   size_t const slotElts = chunkBytes / sizeof(T);
