@@ -90,8 +90,12 @@ message(STATUS "HIP Lib path: ${HIP_LIB_INSTALL_DIR}")
 # used by clang to find hip
 set(HIP_PATH_OPT "--hip-path=${HIP_PATH}")
 
-# Make hipcc path available to tests that need hipcc
-if(HIP_HIPCC_EXECUTABLE)
+# Make the HIP compiler path available to tests that compile code at runtime
+if(HIP_PLATFORM STREQUAL "amd" AND CMAKE_HIP_COMPILER AND NOT WIN32)
+  add_definitions(-DHIP_TEST_HIP_COMPILER="${CMAKE_HIP_COMPILER}"
+                  -DHIP_TEST_HIP_PATH="${HIP_PATH}")
+elseif(NOT HIP_PLATFORM STREQUAL "amd" AND HIP_HIPCC_EXECUTABLE)
+  # NVIDIA still compiles the runtime code object with hipcc
   add_definitions(-DHIP_HIPCC_EXECUTABLE="${HIP_HIPCC_EXECUTABLE}")
 endif()
 

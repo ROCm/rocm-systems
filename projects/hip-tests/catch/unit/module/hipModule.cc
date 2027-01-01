@@ -6,7 +6,9 @@
 
 #include <hip_test_common.hh>
 #include <hip_test_defgroups.hh>
+#include <cstdlib>
 #include <fstream>
+#include <string>
 #ifdef __linux__
 #include <unistd.h>
 #endif
@@ -16,7 +18,6 @@ constexpr auto SIZE = (LEN << 2);
 constexpr auto CODE_OBJ_SINGLEARCH = "vcpy_kernel.code";
 constexpr auto kernel_name = "hello_world";
 #ifdef __linux__
-constexpr int COMMAND_LEN = 256;
 constexpr auto CODE_OBJ_MULTIARCH = "vcpy_kernel_multarch.code";
 #endif
 
@@ -101,10 +102,38 @@ bool testCodeObjFile(const char* codeObjFile) {
 
 
 
+#ifdef __linux__
+#if defined(__HIP_PLATFORM_AMD__)
+// Tests run from an installed ROCm, so prefer ROCM_PATH over the build-time compiler path.
+// Returns the quoted compiler plus any options it needs to locate HIP.
+static std::string getDeviceCompilerCommand() {
+  if (const char* rocm_path = std::getenv("ROCM_PATH")) {
+    std::string compiler = std::string(rocm_path) + "/lib/llvm/bin/amdclang++";
+    if (access(compiler.c_str(), X_OK) == 0) {
+      return "\"" + compiler + "\"";
+    }
+  }
+#ifdef HIP_TEST_HIP_COMPILER
+  if (access(HIP_TEST_HIP_COMPILER, X_OK) == 0) {
+    std::string command = std::string("\"") + HIP_TEST_HIP_COMPILER + "\"";
+#ifdef HIP_TEST_HIP_PATH
+    // CMAKE_HIP_COMPILER may live outside the ROCm tree, so point it at HIP explicitly,
+    // as the build-time code object rules do.
+    if (access(HIP_TEST_HIP_PATH, F_OK) == 0) {
+      command += std::string(" --hip-path=\"") + HIP_TEST_HIP_PATH + "\"";
+    }
+#endif
+    return command;
+  }
+#endif
+  return "amdclang++";
+}
+#endif
+#endif
+
 bool testMultiTargArchCodeObj() {
   bool btestPassed = true;
 #ifdef __linux__
-  char command[COMMAND_LEN];
   hipDeviceProp_t props;
   HIP_CHECK(hipGetDeviceProperties(&props, 0));
   // Hardcoding the codeobject lines in multiple string to avoid cpplint warning
@@ -124,23 +153,26 @@ bool testMultiTargArchCodeObj() {
     return true;
   }
   // Generate the command to generate multi architecture code object file
-  // Use hipcc path derived from hip-config.cmake via compile definition
-#ifdef HIP_HIPCC_EXECUTABLE
-  const char* hipcc_cmd = HIP_HIPCC_EXECUTABLE;
+  const std::string input_codeobj = "/tmp/vcpy_kernel.cpp";
+  const std::string offload_arch = std::string("--offload-arch=") + props.gcnArchName;
+#if defined(__HIP_PLATFORM_AMD__)
+  const std::string command = getDeviceCompilerCommand() + " -x hip --offload-device-only -O3 " +
+                              offload_arch + " " + input_codeobj + " -o " + CODE_OBJ_MULTIARCH;
 #else
-  const char* hipcc_cmd = "hipcc";
+#ifdef HIP_HIPCC_EXECUTABLE
+  const std::string hipcc = std::string("\"") + HIP_HIPCC_EXECUTABLE + "\"";
+#else
+  const std::string hipcc = "hipcc";
 #endif
-  const char* genco_option = "--offload-arch";
-  const char* input_codeobj = "/tmp/vcpy_kernel.cpp";
-  snprintf(command, COMMAND_LEN, "%s %s=%s %s -o %s --genco",
-           hipcc_cmd, genco_option, props.gcnArchName,
-           input_codeobj, CODE_OBJ_MULTIARCH);
-
-  system((const char*)command);
+  const std::string command =
+      hipcc + " " + offload_arch + " " + input_codeobj + " -o " + CODE_OBJ_MULTIARCH + " --genco";
+#endif
+  INFO("Compiling code object: " << command);
+  system(command.c_str());
   // Check if the code object file is created
-  snprintf(command, COMMAND_LEN, "./%s", CODE_OBJ_MULTIARCH);
+  const std::string code_obj_path = std::string("./") + CODE_OBJ_MULTIARCH;
 
-  if (access(command, F_OK) == -1) {
+  if (access(code_obj_path.c_str(), F_OK) == -1) {
     INFO("Code Object File not found \n");
     return true;
   }
