@@ -72,7 +72,8 @@ hipError_t ihipLaunchKernelCommand(amd::Command*& command, hipFunction_t f,
                                    void** kernelParams, void** extra, hipEvent_t startEvent,
                                    hipEvent_t stopEvent, uint32_t flags, uint32_t params,
                                    uint32_t gridId, uint32_t numGrids, uint64_t prevGridSum,
-                                   uint64_t allGridSum, uint32_t firstDevice);
+                                   uint64_t allGridSum,
+                                   const std::shared_ptr<amd::Device::MGSyncData>& mgSync);
 
 hipError_t ihipMemcpy3DCommand(amd::Command*& command, const hipMemcpy3DParms* p,
                                hip::Stream* stream);

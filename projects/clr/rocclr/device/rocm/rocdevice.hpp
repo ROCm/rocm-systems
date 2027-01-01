@@ -783,8 +783,8 @@ class Device : public NullDevice {
   //! Return the pre-computed metadata packet version header bits
   uint32_t MetadataVersionHeader() const { return metadata_version_header_; }
 
-  //! Return multi GPU grid launch sync buffer
-  address MGSync() const { return mg_sync_; }
+  //! Acquires the cross-device barrier state for one multi-device cooperative launch
+  bool AcquireMGSync(std::shared_ptr<MGSyncData>& mg_sync) const override;
 
   //! Returns value for corresponding Link Attributes in a vector, given other device
   virtual bool findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrType>* link_attr) override;
@@ -947,7 +947,25 @@ class Device : public NullDevice {
   mutable std::recursive_mutex vgpusAccess_;  //!< Lock to serialise virtual gpu list access
   bool hsa_exclusive_gpu_access_;  //!< TRUE if current device was moved into exclusive GPU access
                                    //!< mode
-  static address mg_sync_;         //!< MGPU grid launch sync memory (SVM location)
+
+  //! Pool of the cross-device barrier states. A handle keeps the pool object alive, so it can be
+  //! released even after the pool memory was freed on the device teardown.
+  class MGSyncPool : public std::enable_shared_from_this<MGSyncPool> {
+   public:
+    //! Returns a zeroed state, visible to all devices, or an empty handle on failure
+    std::shared_ptr<MGSyncData> Acquire(amd::Context& context);
+    //! Frees the pool memory. No launch can be active
+    void Destroy(amd::Context& context);
+
+   private:
+    static constexpr size_t kSlotSize = 64;  //!< Keeps the launches on separate cache lines
+    static constexpr size_t kBlockSize = 4 * Ki;
+
+    std::mutex lock_;                  //!< Protects the lists below
+    std::vector<address> blocks_;      //!< Fine-grained SVM allocations, split into the slots
+    std::vector<address> free_slots_;  //!< Slots, not used by any launch
+  };
+  static std::shared_ptr<MGSyncPool> mg_sync_pool_;
 
   //! Pre-computed metadata packet version header bits
   uint32_t metadata_version_header_ = 0;

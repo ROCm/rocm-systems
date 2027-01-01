@@ -189,7 +189,7 @@ hipError_t ihipModuleLaunchKernel(hipFunction_t f, amd::LaunchParams& launch_par
                                   uint32_t flags = 0, uint32_t params = 0,
                                   uint32_t gridId = 0, uint32_t numGrids = 0,
                                   uint64_t prevGridSum = 0, uint64_t allGridSum = 0,
-                                  uint32_t firstDevice = 0,
+                                  const std::shared_ptr<amd::Device::MGSyncData>& mgSync = nullptr,
                                   const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr);
 
 // ================================================================================================
@@ -748,7 +748,7 @@ hipError_t ihipLaunchKernel(const void* hostFunction, dim3 gridDim, dim3 blockDi
   }
 
   return ihipModuleLaunchKernel(func, launch_params, stream, args, nullptr, startEvent, stopEvent,
-                                flags, 0, 0, 0, 0, 0, 0, dynDataPrefetchConfig);
+                                flags, 0, 0, 0, 0, 0, nullptr, dynDataPrefetchConfig);
 }
 
 // ================================================================================================

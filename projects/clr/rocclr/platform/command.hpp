@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -1659,7 +1660,8 @@ class NDRangeKernelCommand : public Command {
   uint32_t numGrids_;        //!< Total number of grids in multi GPU launch
   uint64_t prevGridSum_;     //!< A sum of previous grids to the current launch
   uint64_t allGridSum_;      //!< A sum of all grids in multi GPU launch
-  uint32_t firstDevice_;     //!< Device index of the first device in the gridc
+  //! Cross-device barrier state, shared by all commands of the same multi GPU launch
+  std::shared_ptr<Device::MGSyncData> mgSync_;
   uint32_t numWorkgroups_;   //!< Total number of workgroups in the current launch
   DynDataPrefetchConfig dynDataPrefetchConfig_;  //!< Dynamic data prefetch configuration
 
@@ -1674,7 +1676,8 @@ class NDRangeKernelCommand : public Command {
   NDRangeKernelCommand(HostQueue& queue, const EventWaitList& eventWaitList, Kernel& kernel,
                        const NDRangeContainer& sizes, uint32_t sharedMemBytes = 0,
                        uint32_t extraParam = 0, uint32_t gridId = 0, uint32_t numGrids = 0,
-                       uint64_t prevGridSum = 0, uint64_t allGridSum = 0, uint32_t firstDevice = 0,
+                       uint64_t prevGridSum = 0, uint64_t allGridSum = 0,
+                       std::shared_ptr<Device::MGSyncData> mgSync = nullptr,
                        bool forceProfiling = false);
 
   virtual void submit(device::VirtualDevice& device) { device.submitKernel(*this); }
@@ -1720,8 +1723,8 @@ class NDRangeKernelCommand : public Command {
   //! Return the total workload size for all GPUs
   uint64_t allGridSum() const { return allGridSum_; }
 
-  //! Return the index of the first device in multi GPU launch
-  uint64_t firstDevice() const { return firstDevice_; }
+  //! Return the cross-device barrier state in multi GPU launch
+  Device::MGSyncData* mgSync() const { return mgSync_.get(); }
 
   uint32_t numWorkgroups() const { return numWorkgroups_; }
 

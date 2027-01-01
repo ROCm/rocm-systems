@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <list>
 #include <set>
@@ -1860,8 +1861,6 @@ class Device : public RuntimeObject {
   typedef std::pair<LinkAttribute, int32_t /* value */> LinkAttrType;
 
   static constexpr size_t kP2PStagingSize = 4 * Mi;
-  static constexpr size_t kMGSyncDataSize = sizeof(MGSyncData);
-  static constexpr size_t kMGInfoSizePerDevice = kMGSyncDataSize + sizeof(MGSyncInfo);
   static constexpr size_t kSGInfoSize = sizeof(MGSyncInfo);
 
   // Max Scratch size is based on ISA and thus per device.
@@ -2095,6 +2094,15 @@ class Device : public RuntimeObject {
    * @copydoc amd::Context::svmFree
    */
   virtual void svmFree(void* ptr) const = 0;
+
+  /**
+   * Acquires the cross-device barrier state for one multi-device cooperative launch. All commands
+   * of the launch must share the handle, so the state is reused only after every device is done.
+   *
+   * @param mg_sync Receives the state; stays empty if the backend doesn't use one
+   * @return False if the allocation failed
+   */
+  virtual bool AcquireMGSync(std::shared_ptr<MGSyncData>& mg_sync) const { return true; }
 
   /**
    * Validatates Virtual Address range between parent and sub-buffer.

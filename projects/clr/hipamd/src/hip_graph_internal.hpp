@@ -2187,9 +2187,10 @@ class GraphKernelNode : public GraphNode {
                                        globalWorkSizeY_remainder_, globalWorkSizeZ_remainder_,
                                        clusterDim_.x, clusterDim_.y, clusterDim_.z);
 
-    status = ihipLaunchKernelCommand(
-        command, func, launch_params, stream, kernelParams_.kernelParams, kernelParams_.extra,
-        kernelEvents_.startEvent_, kernelEvents_.stopEvent_, flags, coopKernel_, 0, 0, 0, 0, 0);
+    status =
+        ihipLaunchKernelCommand(command, func, launch_params, stream, kernelParams_.kernelParams,
+                                kernelParams_.extra, kernelEvents_.startEvent_,
+                                kernelEvents_.stopEvent_, flags, coopKernel_, 0, 0, 0, 0, nullptr);
     if (status != hipSuccess) {
       return status;
     }

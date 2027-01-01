@@ -126,6 +126,12 @@ cooperativeGrps:
       targets: [asan]
       reason: "AIRUNTIME-2744 - kernel uses runtime-sized shared memory that is not adjusted for ASAN's extra memory requirements; needs to be re-triaged."
     tags: [cooperative, launch]
+  Unit_hipLaunchCooperativeKernelMultiDevice_Positive_Overlap:
+    <<: *level_default
+    tags: [cooperative, launch, multigpu]
+  Unit_hipLaunchCooperativeKernelMultiDevice_Positive_MultiThread:
+    <<: *level_default
+    tags: [cooperative, launch, multigpu]
   Unit_Multi_Grid_Group_Getters_Positive_Basic:
     <<: *level_default
     tags: [cooperative, groups]
