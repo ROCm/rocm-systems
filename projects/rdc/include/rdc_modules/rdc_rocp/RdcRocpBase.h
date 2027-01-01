@@ -31,13 +31,13 @@ THE SOFTWARE.
 #include <vector>
 
 #include "rdc/rdc.h"
-#include "rdc_lib/RdcTelemetryLibInterface.h"
 #include "rdc_modules/rdc_rocp/RdcRocpCounterSampler.h"
 
 namespace amd {
 namespace rdc {
 
-/// Common interface for RocP tests and samples
+/// The profiler: rocprofiler-sdk device counting on the GPU agents of ROCr. It runs in the helper
+/// process (rdc_rocp_helper), which reads it by profiler agent index for the module.
 class RdcRocpBase {
  public:
   RdcRocpBase();
@@ -50,29 +50,44 @@ class RdcRocpBase {
   /**
    * @brief Lookup ROCProfiler counter
    *
-   * @param[in] gpu_field GPU_ID and FIELD_ID of requested metric
+   * @param[in] agent_index The GPU's profiler agent index (its place in get_agents())
+   * @param[in] field The profiler field to read
    * @param[out] value A pointer that will be populated with returned value
    *
-   * @retval ::ROCMTOOLS_STATUS_SUCCESS The function has been executed
-   * successfully.
+   * @retval ::RDC_ST_OK The function has been executed successfully.
+   * @retval ::RDC_ST_BAD_PARAMETER No such agent, or not a profiler field
    */
-  rdc_status_t rocp_lookup(rdc_gpu_field_t gpu_field, rdc_field_value_data* value,
+  rdc_status_t rocp_lookup(uint32_t agent_index, rdc_field_t field, rdc_field_value_data* value,
                            rdc_field_type_t* type);
 
   /**
    * @brief Bulk lookup of multiple ROCProfiler counters for a single GPU
    *
-   * @param[in] fields Vector of fields to lookup (all for the same GPU)
+   * @param[in] agent_index The GPU's profiler agent index (its place in get_agents())
+   * @param[in] fields Vector of fields to lookup
    * @param[out] values Vector to be populated with returned values
    * @param[out] types Vector to be populated with returned types
    * @param[out] statuses Vector to be populated with status for each field
    *
    * @retval ::RDC_ST_OK The function has been executed successfully.
+   * @retval ::RDC_ST_BAD_PARAMETER No such agent: every field has that status
    */
-  rdc_status_t rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& fields,
+  rdc_status_t rocp_lookup_bulk(uint32_t agent_index, const std::vector<rdc_field_t>& fields,
                                 std::vector<rdc_field_value_data>& values,
                                 std::vector<rdc_field_type_t>& types,
                                 std::vector<rdc_status_t>& statuses);
+
+  /**
+   * @brief Starts the profiler at the first call: hsa_init(), the agents and their samplers. Runs
+   * once, and every later call returns the first one's status, so a profiler that cannot start
+   * fails each read: RDC_ST_NOT_SUPPORTED when it finds no GPU agent, RDC_ST_FAIL_LOAD_MODULE
+   * when it fails or lacks a sampler for an agent. The reads call it too. The helper sends the
+   * status to the module and exits when it is not RDC_ST_OK.
+   */
+  rdc_status_t init_rocp_if_not();
+
+  // The GPU agents of a profiler that started, by profiler agent index.
+  const std::vector<rocprofiler_agent_v0_t>& get_agents() const { return agents; }
 
   const char* get_field_id_from_name(rdc_field_t);
   const std::vector<rdc_field_t> get_field_ids();
@@ -102,26 +117,9 @@ class RdcRocpBase {
    */
   rdc_status_t run_profiler(uint32_t agent_index, rdc_field_t field, double* value);
 
-  /**
-   * @description Create a map from entity_id to profiler agent_index.
-   * This is required due to different structure and ordering.
-   * Populates entity_to_prof_map. RDC_ST_FAIL_LOAD_MODULE when it maps no GPU.
-   */
-  rdc_status_t map_entity_to_profiler();
-
-  /**
-   * @brief Starts the profiler at the first read: hsa_init(), the agents and their
-   * samplers, and the entity map. Runs once, and every later call returns the first one's
-   * status, so a profiler that cannot start fails each read: RDC_ST_NOT_SUPPORTED when it
-   * finds no GPU agent, RDC_ST_FAIL_LOAD_MODULE when it fails, lacks a sampler for an agent,
-   * or maps no GPU to an agent.
-   */
-  rdc_status_t init_rocp_if_not();
-
   std::vector<rocprofiler_agent_v0_t> agents = {};
   std::vector<std::shared_ptr<CounterSampler>> samplers = {};
   std::map<rdc_field_t, const char*> field_to_metric = {};
-  std::map<uint32_t, uint32_t> entity_to_prof_map = {};
   // By profiler agent index: whether that GPU can count SIMD_UTILIZATION.
   std::map<uint32_t, bool> counts_simd_utilization = {};
 

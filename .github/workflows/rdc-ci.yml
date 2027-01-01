@@ -79,6 +79,8 @@ jobs:
       working-directory: .
       run: |
         apt update -y
+        # libdw1: rocprofiler-sdk needs libdw.so.1, which the image does not carry, and the
+        # profiler helper, a program that links rocprofiler-sdk, does not link without it.
         apt install -y \
           autoconf \
           automake \
@@ -97,6 +99,7 @@ jobs:
           libcap-dev \
           libc++-dev \
           libdrm-dev \
+          libdw1 \
           libgflags-dev \
           libgtest-dev \
           libtool \
@@ -231,7 +234,7 @@ jobs:
         # rdctst pulls in libamd_smi's netlink (NIC) code, so the runtime
         # libnl stack must be present or the binary fails to load. The image's
         # rocprofiler-sdk needs libdw.so.1, which the image does not carry, so
-        # the installed ROCp module, which loads it, needs libdw1 to load.
+        # the installed profiler helper, which links it, needs libdw1 to start.
         apt install -y python3 python3-pip libnl-3-200 libnl-genl-3-200 libmnl0 binutils libdw1
         pip3 install pytest pytest-timeout prometheus_client
 
@@ -317,10 +320,10 @@ jobs:
         done
         echo "${module}: needs librdc.so.1, resolves, defines no test hook"
         # The installed ROCp module, which RdcRocpLib loads RTLD_NOW | RTLD_GLOBAL: it needs
-        # librdc_bootstrap.so.1, for strncpy_with_null; its whole closure must relocate (this
-        # image has ROCr and rocprofiler-sdk); and it exports its module API and
-        # rocprofiler-sdk's tool entry point only, so that its own copies of SmiUtils and the
-        # logger do not come before librdc's in later symbol lookups.
+        # librdc_bootstrap.so.1, for strncpy_with_null; its whole closure must relocate; and it
+        # exports its module API only, so that its own copies of SmiUtils and the logger do not
+        # come before librdc's in later symbol lookups. Its profiler runs in its helper program,
+        # libexec/rdc/rdc_rocp_helper, which tests/ci/test_gtest_runner.py starts.
         module="${ROCM_DIR}/lib/rdc/librdc_rocp.so"
         out="$(readelf -d "${module}" 2>&1)" || { echo "readelf failed on ${module}"; exit 1; }
         if ! grep -q '(NEEDED).*\[librdc_bootstrap\.so\.1\]' <<<"${out}"; then
@@ -336,14 +339,14 @@ jobs:
         out="$(nm -D --defined-only "${module}" 2>&1)" || { echo "nm failed on ${module}"; exit 1; }
         for name in rdc_module_init rdc_module_destroy rdc_telemetry_fields_query \
           rdc_telemetry_fields_value_get rdc_telemetry_fields_watch \
-          rdc_telemetry_fields_unwatch rocprofiler_configure; do
+          rdc_telemetry_fields_unwatch; do
           if ! awk '$2 != "A" {print $3}' <<<"${out}" | grep -qx "${name}"; then
             echo "${module} does not export ${name}"
             exit 1
           fi
         done
         extra="$(awk '$2 != "A" {print $3}' <<<"${out}" \
-          | grep -vxE 'rdc_module_(init|destroy)|rdc_telemetry_fields_(query|value_get|watch|unwatch)|rocprofiler_configure' \
+          | grep -vxE 'rdc_module_(init|destroy)|rdc_telemetry_fields_(query|value_get|watch|unwatch)' \
           || true)"
         if test -n "${extra}"; then
           echo "${module} exports more than its module API:"
@@ -1132,8 +1135,8 @@ jobs:
       run: |
         apt update -y
         # rdctst pulls in libamd_smi's netlink (NIC) code, so the runtime
-        # libnl stack must be present or the binary fails to load. The ROCp
-        # module needs libdw1, as in rdc_test.
+        # libnl stack must be present or the binary fails to load. The
+        # profiler helper needs libdw1, as in rdc_test.
         apt install -y python3 python3-pip libnl-3-200 libnl-genl-3-200 libmnl0 binutils libdw1
         pip3 install pytest pytest-timeout prometheus_client
 

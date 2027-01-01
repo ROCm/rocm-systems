@@ -23,8 +23,11 @@ THE SOFTWARE.
 // The controls of the link-time fake of rocprofiler-sdk and of the HSA calls the ROCp module
 // makes (fake_rocprofiler.cc). The fake has GPU agents 0..agents-1 whose KFD ids are the fake
 // AMD SMI's (0x1000 + index), five counters with one instance each, and contexts that the
-// device counting service samples. Its hsa_init() registers the module as a tool the first time,
-// as rocprofiler-sdk does, which makes the module's samplers.
+// device counting service samples. Its hsa_init() registers the profiler as a tool the first
+// time, as rocprofiler-sdk does, which makes the profiler's samplers: through the function that
+// rocprofiler_force_configure() was given, if any, else the program's rocprofiler_configure().
+// The ROCp tests use it in their own process (RdcRocpBase) and in rdc_rocp_test_helper, which
+// fake_rocprofiler_env.cc sets up from the environment.
 #ifndef TESTS_UNIT_FAKE_ROCPROFILER_H_
 #define TESTS_UNIT_FAKE_ROCPROFILER_H_
 
@@ -71,13 +74,19 @@ uint32_t hsa_shut_downs();
 
 // Whether a context is started and not stopped.
 bool any_context_active();
-// Registers the module as a tool again, as a second rocprofiler-sdk registration would.
+// Registers the profiler as a tool again, as a second rocprofiler-sdk registration would.
 void register_again();
 // Starts every context that has a counting service, which calls the service with its user_data.
 void start_registered_contexts();
+// Runs `hook` in each hsa_init() that succeeds from now on, nothing with an empty hook.
+// configure() clears it.
+void on_hsa_init(std::function<void()> hook);
 // Runs `hook` in each hsa_shut_down() from now on, nothing with an empty hook. configure()
 // clears it.
 void on_hsa_shut_down(std::function<void()> hook);
+// Runs `hook` in each sample of a started context from now on, with the agent and the number of
+// samples so far, this one included. configure() clears it.
+void on_sample(std::function<void(uint32_t agent, uint32_t sample)> hook);
 
 }  // namespace rdc_fake_rocp
 

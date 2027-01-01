@@ -318,7 +318,7 @@ ALLOWED = (
     FIELD_DATA,
     FETCHER,
     SMILIB,
-    f"{RDC}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc",
+    f"{RDC}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpFields.cc",
     BINDING,
     MAPPING,
     CHANGELOG,

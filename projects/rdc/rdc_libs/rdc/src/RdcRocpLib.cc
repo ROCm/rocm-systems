@@ -54,16 +54,10 @@ RdcRocpLib::RdcRocpLib()
       telemetry_fields_unwatch_(nullptr),
       rdc_module_init_(nullptr),
       rdc_module_destroy_(nullptr) {
-  // Load with RTLD_GLOBAL so that rocprofiler_configure (defined in librdc_rocp.so)
-  // is visible globally. This is required for rocprofiler-sdk tool registration:
-  // when hsa_init() is called later, rocprofiler searches for the rocprofiler_configure
-  // symbol in the global namespace. Without RTLD_GLOBAL, the symbol is only visible
-  // within the library and rocprofiler cannot discover the tool.
   // RTLD_NOW binds every symbol the module needs at the load, so a module from another RDC
   // build fails here rather than at its first call of a missing symbol. RTLD_NODELETE keeps
-  // it mapped after dlclose(): rocprofiler-sdk keeps the tool functions it registered and
-  // calls tool_fini when it finalizes, at the end of the process.
-  rdc_status_t status = lib_loader_.load("librdc_rocp.so", RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE);
+  // it mapped after dlclose(): the threads that reap its helper process can outlive the handle.
+  rdc_status_t status = lib_loader_.load("librdc_rocp.so", RTLD_NOW | RTLD_NODELETE);
   if (status != RDC_ST_OK) {
     RDC_LOG(RDC_ERROR, "Rocp related function will not work.");
     return;
@@ -98,6 +92,15 @@ RdcRocpLib::RdcRocpLib()
 // process share the module's profiler, and the last one to stop drops it. The destroy function is
 // loaded only after an init that succeeded.
 RdcRocpLib::~RdcRocpLib() {
+  {
+    // A handle that stops while it watches profiling fields gives its watch back first.
+    std::lock_guard<std::mutex> lock(watched_mutex_);
+    if (module_counts_this_handle_ && telemetry_fields_unwatch_ != nullptr) {
+      rdc_gpu_field_t none = {};
+      telemetry_fields_unwatch_(&none, 0);
+      module_counts_this_handle_ = false;
+    }
+  }
   if (rdc_module_destroy_ != nullptr) {
     rdc_module_destroy_();
   }
@@ -140,7 +143,25 @@ rdc_status_t RdcRocpLib::rdc_telemetry_fields_watch(rdc_gpu_field_t* fields,
     return RDC_ST_FAIL_LOAD_MODULE;
   }
 
-  return telemetry_fields_watch_(fields, fields_count);
+  // The watch table passes all the profiling fields the handle watches to each watch.
+  std::lock_guard<std::mutex> lock(watched_mutex_);
+  watched_.clear();
+  for (uint32_t i = 0; i < fields_count; i++) {
+    watched_.insert({fields[i].gpu_index, fields[i].field_id});
+  }
+  if (!watched_.empty()) {
+    if (module_counts_this_handle_) {
+      return RDC_ST_OK;
+    }
+    module_counts_this_handle_ = true;
+    return telemetry_fields_watch_(fields, fields_count);
+  }
+  // A watch of no profiling field ends the handle's watch, as the unwatch of its last one does.
+  if (!module_counts_this_handle_ || telemetry_fields_unwatch_ == nullptr) {
+    return RDC_ST_OK;
+  }
+  module_counts_this_handle_ = false;
+  return telemetry_fields_unwatch_(fields, 0);
 }
 
 rdc_status_t RdcRocpLib::rdc_telemetry_fields_unwatch(rdc_gpu_field_t* fields,
@@ -152,6 +173,14 @@ rdc_status_t RdcRocpLib::rdc_telemetry_fields_unwatch(rdc_gpu_field_t* fields,
     return RDC_ST_FAIL_LOAD_MODULE;
   }
 
+  std::lock_guard<std::mutex> lock(watched_mutex_);
+  for (uint32_t i = 0; i < fields_count; i++) {
+    watched_.erase({fields[i].gpu_index, fields[i].field_id});
+  }
+  if (!watched_.empty() || !module_counts_this_handle_) {
+    return RDC_ST_OK;
+  }
+  module_counts_this_handle_ = false;
   return telemetry_fields_unwatch_(fields, fields_count);
 }
 

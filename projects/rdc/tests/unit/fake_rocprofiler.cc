@@ -21,8 +21,8 @@ THE SOFTWARE.
 */
 
 // A link-time fake of the rocprofiler-sdk and HSA functions the ROCp module calls (controls
-// in fake_rocprofiler.h). Not thread-safe. The tests with threads go through the module's API,
-// which makes every call into it under one lock (rocp_read_mutex).
+// in fake_rocprofiler.h). Not thread-safe: the profiler makes its calls one at a time, as its
+// helper serves one read at a time.
 #include "fake_rocprofiler.h"
 
 #include <hsa/hsa.h>
@@ -45,13 +45,31 @@ struct Counter {
   const char* name;
 };
 
-// Every agent's counters: names the ROCp module maps fields to.
+// Every agent's counters: names the ROCp module maps fields to. The CPC ones give a GPU more
+// fields than the module hands over at once.
 const Counter kCounters[] = {
     {1, "GRBM_COUNT"},
     {2, "SQ_WAVES"},
     {3, "GRBM_GUI_ACTIVE"},
     {4, "TOTAL_32_OPS"},
     {5, "RDC_OPS_32_PER_SIMDCYCLE"},
+    {6, "CPC_CPC_STAT_BUSY"},
+    {7, "CPC_CPC_STAT_IDLE"},
+    {8, "CPC_CPC_STAT_STALL"},
+    {9, "CPC_CPC_TCIU_BUSY"},
+    {10, "CPC_CPC_TCIU_IDLE"},
+    {11, "CPC_CPC_UTCL2IU_BUSY"},
+    {12, "CPC_CPC_UTCL2IU_IDLE"},
+    {13, "CPC_CPC_UTCL2IU_STALL"},
+    {14, "CPC_ME1_BUSY_FOR_PACKET_DECODE"},
+    {15, "CPC_ME1_DC0_SPI_BUSY"},
+    {16, "CPC_UTCL1_STALL_ON_TRANSLATION"},
+    {17, "CPC_ALWAYS_COUNT"},
+    {18, "CPC_ADC_VALID_CHUNK_NOT_AVAIL"},
+    {19, "CPC_ADC_DISPATCH_ALLOC_DONE"},
+    {20, "CPC_ADC_VALID_CHUNK_END"},
+    {21, "CPC_SYNC_FIFO_FULL_LEVEL"},
+    {22, "CPC_SYNC_FIFO_FULL"},
 };
 
 const rocprofiler_counter_record_dimension_info_t kDimension = {"DIMENSION_INSTANCE", 1, 0};
@@ -80,7 +98,10 @@ struct State {
   uint32_t hsa_inits = 0;
   uint32_t hsa_shut_downs = 0;
   bool registered = false;
+  rocprofiler_configure_func_t forced = nullptr;  // what rocprofiler_force_configure() got
+  std::function<void()> on_hsa_init;
   std::function<void()> on_hsa_shut_down;
+  std::function<void(uint32_t, uint32_t)> on_sample;
 };
 
 State& state() {
@@ -123,10 +144,12 @@ rocprofiler_status_t set_config(rocprofiler_context_id_t ctx,
 
 void finalize_client(rocprofiler_client_id_t) {}
 
-// Registers the module as a rocprofiler-sdk tool, which makes its samplers (tool_init).
+// Registers the profiler as a rocprofiler-sdk tool, which makes its samplers (tool_init).
 void register_tool() {
   rocprofiler_client_id_t client = {};
-  rocprofiler_tool_configure_result_t* tool = rocprofiler_configure(10100, "fake", 0, &client);
+  const rocprofiler_configure_func_t configure =
+      state().forced != nullptr ? state().forced : &rocprofiler_configure;
+  rocprofiler_tool_configure_result_t* tool = configure(10100, "fake", 0, &client);
   if (tool != nullptr && tool->initialize != nullptr) {
     tool->initialize(&finalize_client, tool->tool_data);
   }
@@ -167,7 +190,13 @@ uint32_t hsa_shut_downs() { return state().hsa_shut_downs; }
 
 void register_again() { register_tool(); }
 
+void on_hsa_init(std::function<void()> hook) { state().on_hsa_init = std::move(hook); }
+
 void on_hsa_shut_down(std::function<void()> hook) { state().on_hsa_shut_down = std::move(hook); }
+
+void on_sample(std::function<void(uint32_t, uint32_t)> hook) {
+  state().on_sample = std::move(hook);
+}
 
 void start_registered_contexts() {
   std::vector<uint64_t> handles;
@@ -194,6 +223,14 @@ rocprofiler_status_t rocprofiler_is_initialized(int* status) {
 }
 
 const char* rocprofiler_get_status_string(rocprofiler_status_t) { return "fake rocprofiler error"; }
+
+// Like rocprofiler-sdk, registers the tool through this function at the start (hsa_init() here).
+rocprofiler_status_t rocprofiler_force_configure(rocprofiler_configure_func_t configure) {
+  if (configure == nullptr) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+  if (state().registered) return ROCPROFILER_STATUS_ERROR_CONFIGURATION_LOCKED;
+  state().forced = configure;
+  return ROCPROFILER_STATUS_SUCCESS;
+}
 
 rocprofiler_status_t rocprofiler_query_available_agents(rocprofiler_agent_version_t version,
                                                         rocprofiler_query_available_agents_cb_t cb,
@@ -268,6 +305,7 @@ rocprofiler_status_t rocprofiler_sample_device_counting_service(rocprofiler_cont
   if (c == nullptr) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
   if (fails(Call::Sample, c->agent)) return ROCPROFILER_STATUS_ERROR;
   if (!c->active) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_STARTED;
+  if (state().on_sample) state().on_sample(c->agent, state().calls[Call::Sample]);
   const auto config = state().configs.find(c->config);
   if (config == state().configs.end()) return ROCPROFILER_STATUS_ERROR_CONTEXT_INVALID;
   size_t n = 0;
@@ -347,7 +385,7 @@ rocprofiler_status_t rocprofiler_query_record_dimension_position(rocprofiler_cou
 
 // HSA
 
-// The first hsa_init() that succeeds registers the module as a rocprofiler-sdk tool, which
+// The first hsa_init() that succeeds registers the profiler as a rocprofiler-sdk tool, which
 // makes its samplers (tool_init).
 hsa_status_t hsa_init() {
   State& s = state();
@@ -358,6 +396,7 @@ hsa_status_t hsa_init() {
     s.registered = true;
     register_tool();
   }
+  if (s.on_hsa_init) s.on_hsa_init();
   return HSA_STATUS_SUCCESS;
 }
 

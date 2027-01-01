@@ -575,12 +575,10 @@ else()
 endif()
 
 # rdc_rocp_field_tests: the profiler fields RdcRocpBase derives from its counters (the FLOPS
-# percents and OCC_ELAPSED), and the time the telemetry library stamps on them. Compiles
-# RdcRocpBase.cc and RdcTelemetryLib.cc into the test, which defines the counter sampler and the
-# HSA, rocprofiler-sdk and AMD SMI calls those files make, so it links none of them and runs on
-# GPU-less CI; librdc_bootstrap provides the logger and the entity codec, and libdl the dlsym
-# that RdcTelemetryLib.cc calls. It needs the profiler's headers, so it is built with the
-# profiler module.
+# percents and OCC_ELAPSED). Compiles RdcRocpBase.cc and its field table into the test, which
+# defines the counter sampler and the HSA and rocprofiler-sdk calls RdcRocpBase.cc makes, so it
+# links none of them and runs on GPU-less CI; librdc_bootstrap provides the logger. It needs the
+# profiler's headers, so it is built with the profiler module.
 if(BUILD_PROFILER)
     find_package(rocprofiler-sdk 1.1.0 HINTS ${ROCM_DIR}/lib/cmake CONFIG REQUIRED)
     rdc_unit_test(
@@ -588,7 +586,7 @@ if(BUILD_PROFILER)
         SOURCES
             ${SRC_DIR}/test_rocp_fields.cc
             ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc
-            ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc
+            ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpFields.cc
         INCLUDES ${RDC_TEST_INCLUDES}
         LIBS
             rocprofiler-sdk::rocprofiler-sdk-headers
@@ -598,20 +596,24 @@ if(BUILD_PROFILER)
             pthread
             ${CMAKE_DL_LIBS}
     )
+    # Out-of-range container indexes abort the tests also without a sanitizer.
+    target_compile_definitions(rdc_rocp_field_tests PRIVATE _GLIBCXX_ASSERTIONS)
 endif()
 
-# rdc_rocp_tests: the ROCp module (RdcRocpBase, its counter sampler and the module API of
-# RdcTelemetryLib.cc) against a link-time fake of the rocprofiler-sdk and HSA functions it calls
-# (fake_rocprofiler.cc), with the fake AMD SMI for the GPU table, and RdcRocpLib, which loads the
-# module for each RDC handle: the test exports the module's functions (ENABLE_EXPORTS) and fakes
-# the loader to open the test itself. It compiles the module's
-# sources, so it needs neither the profiler nor a GPU and links neither rocprofiler-sdk nor
-# hsa-runtime64; librdc_bootstrap provides the logger and the entity codec. It needs the SDK's
-# headers and HSA's, which are looked for under ROCM_DIR whatever BUILD_PROFILER says: without
-# them the target is not built and a marker is installed in its place, which
-# tests/ci/test_gtest_runner.py skips on. The SDK's headers include HIP's, which need HIP's
-# platform definition: the SDK's no-link target carries the include directories and definitions
-# of HIP, HSA and comgr without linking any of them.
+# rdc_rocp_tests: the ROCp module. Its profiler (RdcRocpBase and its counter sampler) against a
+# link-time fake of the rocprofiler-sdk and HSA functions it calls (fake_rocprofiler.cc); its module
+# API (RdcTelemetryLib.cc) and helper client, with the fake AMD SMI for the GPU table, and
+# RdcRocpLib, which loads the module for each RDC handle: the test exports the module's functions
+# (ENABLE_EXPORTS) and fakes the loader to open the test itself. The module starts
+# rdc_rocp_test_helper, the helper's sources with the same fake, which the tests set up through the
+# environment (fake_rocprofiler_env.cc); it is built and installed next to the test, where the test
+# looks for it. Both compile the module's sources, so they need neither the profiler nor a GPU and
+# link neither rocprofiler-sdk nor hsa-runtime64; librdc_bootstrap provides the logger and the
+# entity codec. They need the SDK's headers and HSA's, which are looked for under ROCM_DIR whatever
+# BUILD_PROFILER says: without them the target is not built and a marker is installed in its place,
+# which tests/ci/test_gtest_runner.py skips on. The SDK's headers include HIP's, which need HIP's
+# platform definition: the SDK's no-link target carries the include directories and definitions of
+# HIP, HSA and comgr without linking any of them.
 find_package(rocprofiler-sdk 1.1.0 HINTS ${ROCM_DIR}/lib/cmake CONFIG QUIET)
 find_path(RDC_ROCP_TEST_HSA_H hsa/hsa.h PATHS ${ROCM_DIR}/include NO_DEFAULT_PATH)
 message(STATUS "rocprofiler-sdk_FOUND=${rocprofiler-sdk_FOUND}")
@@ -623,23 +625,29 @@ if(
     AND TARGET rocprofiler-sdk::rocprofiler-sdk-external-nolink
     AND RDC_ROCP_TEST_HSA_H
 )
+    set(RDC_ROCP_SRC ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp)
+    set(RDC_ROCP_TEST_INCLUDES
+        ${PROJECT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/include
+        ${COMMON_DIR}
+        ${AMD_SMI_INCLUDE_DIR}
+        ${RDC_ROCP_TEST_HSA_H}
+        ${RDC_ROCP_TEST_HSA_H}/hsa
+    )
     rdc_unit_test(
         rdc_rocp_tests
         SOURCES
             ${SRC_DIR}/test_rocp.cc
             ${SRC_DIR}/fake_rocprofiler.cc
-            ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc
-            ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpCounterSampler.cc
-            ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc
+            ${RDC_ROCP_SRC}/RdcRocpBase.cc
+            ${RDC_ROCP_SRC}/RdcRocpCounterSampler.cc
+            ${RDC_ROCP_SRC}/RdcRocpFields.cc
+            ${RDC_ROCP_SRC}/RdcRocpHelperClient.cc
+            ${RDC_ROCP_SRC}/RdcRocpProtocol.cc
+            ${RDC_ROCP_SRC}/RdcTelemetryLib.cc
             ${RDC_SRC}/RdcRocpLib.cc
             ${RDC_SRC}/SmiUtils.cc
-        INCLUDES
-            ${PROJECT_SOURCE_DIR}
-            ${PROJECT_SOURCE_DIR}/include
-            ${COMMON_DIR}
-            ${AMD_SMI_INCLUDE_DIR}
-            ${RDC_ROCP_TEST_HSA_H}
-            ${RDC_ROCP_TEST_HSA_H}/hsa
+        INCLUDES ${RDC_ROCP_TEST_INCLUDES}
         LIBS
             rocprofiler-sdk::rocprofiler-sdk-headers
             rocprofiler-sdk::rocprofiler-sdk-external-nolink
@@ -651,6 +659,40 @@ if(
         RPATH "\$ORIGIN:\$ORIGIN/fake_gpu:\$ORIGIN/../../../lib"
     )
     set_target_properties(rdc_rocp_tests PROPERTIES ENABLE_EXPORTS ON)
+    # Out-of-range container indexes abort the tests also without a sanitizer.
+    target_compile_definitions(rdc_rocp_tests PRIVATE _GLIBCXX_ASSERTIONS)
+    # Not a test: rdc_rocp_tests starts it.
+    add_executable(
+        rdc_rocp_test_helper
+        ${RDC_ROCP_SRC}/rdc_rocp_helper.cc
+        ${RDC_ROCP_SRC}/RdcRocpBase.cc
+        ${RDC_ROCP_SRC}/RdcRocpCounterSampler.cc
+        ${RDC_ROCP_SRC}/RdcRocpFields.cc
+        ${RDC_ROCP_SRC}/RdcRocpProtocol.cc
+        ${SRC_DIR}/fake_rocprofiler.cc
+        ${SRC_DIR}/fake_rocprofiler_env.cc
+    )
+    target_include_directories(rdc_rocp_test_helper PRIVATE ${RDC_ROCP_TEST_INCLUDES})
+    target_compile_definitions(rdc_rocp_test_helper PRIVATE _GLIBCXX_ASSERTIONS)
+    target_link_libraries(
+        rdc_rocp_test_helper
+        PRIVATE
+            rocprofiler-sdk::rocprofiler-sdk-headers
+            rocprofiler-sdk::rocprofiler-sdk-external-nolink
+            rdc_bootstrap
+            pthread
+            ${CMAKE_DL_LIBS}
+    )
+    set_target_properties(
+        rdc_rocp_test_helper
+        PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../../../lib"
+    )
+    add_dependencies(rdc_rocp_tests rdc_rocp_test_helper)
+    install(
+        TARGETS rdc_rocp_test_helper
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
+        COMPONENT ${TESTS_COMPONENT}
+    )
 else()
     # The exact negation of the guard above: the runner test skips the binary
     # only when this marker is installed and the binary is not.

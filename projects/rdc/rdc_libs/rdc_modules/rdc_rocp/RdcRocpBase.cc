@@ -39,76 +39,13 @@ THE SOFTWARE.
 #include <vector>
 
 // #include "hsa.h"
-#include "amd_smi/amdsmi.h"
 #include "rdc/rdc.h"
 #include "rdc_lib/RdcLogger.h"
-#include "rdc_lib/RdcTelemetryLibInterface.h"
-#include "rdc_lib/impl/SmiUtils.h"
 #include "rdc_modules/rdc_rocp/RdcRocpCounterSampler.h"
+#include "rdc_modules/rdc_rocp/RdcRocpFields.h"
 
 namespace amd {
 namespace rdc {
-
-static const std::map<rdc_field_t, const char*> temp_field_map_k = {
-    {RDC_FI_PROF_OCCUPANCY_PERCENT, "OccupancyPercent"},
-    {RDC_FI_PROF_ACTIVE_CYCLES, "GRBM_GUI_ACTIVE"},
-    {RDC_FI_PROF_ACTIVE_WAVES, "SQ_WAVES"},
-    {RDC_FI_PROF_ELAPSED_CYCLES, "GRBM_COUNT"},
-    {RDC_FI_PROF_TENSOR_ACTIVE_PERCENT,
-     "MfmaUtil"},  // same as TENSOR_ACTIVE but available for more GPUs
-    {RDC_FI_PROF_GPU_UTIL_PERCENT, "GPU_UTIL"},  // metric is divided by 100 to get percent
-    // metrics below are divided by time passed
-    {RDC_FI_PROF_EVAL_MEM_R_BW, "FETCH_SIZE"},
-    {RDC_FI_PROF_EVAL_MEM_W_BW, "WRITE_SIZE"},
-    {RDC_FI_PROF_EVAL_FLOPS_16, "TOTAL_16_OPS"},
-    {RDC_FI_PROF_EVAL_FLOPS_32, "TOTAL_32_OPS"},
-    {RDC_FI_PROF_EVAL_FLOPS_64, "TOTAL_64_OPS"},
-    // metrics below are not divided by time passed
-    {RDC_FI_PROF_EVAL_FLOPS_16_PERCENT, "RDC_OPS_16_PER_SIMDCYCLE"},  // already per cycle
-    {RDC_FI_PROF_EVAL_FLOPS_32_PERCENT, "RDC_OPS_32_PER_SIMDCYCLE"},
-    {RDC_FI_PROF_EVAL_FLOPS_64_PERCENT, "RDC_OPS_64_PER_SIMDCYCLE"},
-    {RDC_FI_PROF_VALU_PIPE_ISSUE_UTIL, "ValuPipeIssueUtil"},
-    {RDC_FI_PROF_SM_ACTIVE, "VALUBusy"},
-    {RDC_FI_PROF_OCC_PER_ACTIVE_CU, "MeanOccupancyPerActiveCU"},
-    {RDC_FI_PROF_OCC_ELAPSED,
-     "GRBM_GUI_ACTIVE"},  // derived from OCC_PER_ACTIVE_CU, ACTIVE_CYCLES and ELAPSED_CYCLES
-    {RDC_FI_PROF_CPC_CPC_STAT_BUSY, "CPC_CPC_STAT_BUSY"},
-    {RDC_FI_PROF_CPC_CPC_STAT_IDLE, "CPC_CPC_STAT_IDLE"},
-    {RDC_FI_PROF_CPC_CPC_STAT_STALL, "CPC_CPC_STAT_STALL"},
-    {RDC_FI_PROF_CPC_CPC_TCIU_BUSY, "CPC_CPC_TCIU_BUSY"},
-    {RDC_FI_PROF_CPC_CPC_TCIU_IDLE, "CPC_CPC_TCIU_IDLE"},
-    {RDC_FI_PROF_CPC_CPC_UTCL2IU_BUSY, "CPC_CPC_UTCL2IU_BUSY"},
-    {RDC_FI_PROF_CPC_CPC_UTCL2IU_IDLE, "CPC_CPC_UTCL2IU_IDLE"},
-    {RDC_FI_PROF_CPC_CPC_UTCL2IU_STALL, "CPC_CPC_UTCL2IU_STALL"},
-    {RDC_FI_PROF_CPC_ME1_BUSY_FOR_PACKET_DECODE, "CPC_ME1_BUSY_FOR_PACKET_DECODE"},
-    {RDC_FI_PROF_CPC_ME1_DC0_SPI_BUSY, "CPC_ME1_DC0_SPI_BUSY"},
-    {RDC_FI_PROF_CPC_UTCL1_STALL_ON_TRANSLATION, "CPC_UTCL1_STALL_ON_TRANSLATION"},
-    {RDC_FI_PROF_CPC_ALWAYS_COUNT, "CPC_ALWAYS_COUNT"},
-    {RDC_FI_PROF_CPC_ADC_VALID_CHUNK_NOT_AVAIL, "CPC_ADC_VALID_CHUNK_NOT_AVAIL"},
-    {RDC_FI_PROF_CPC_ADC_DISPATCH_ALLOC_DONE, "CPC_ADC_DISPATCH_ALLOC_DONE"},
-    {RDC_FI_PROF_CPC_ADC_VALID_CHUNK_END, "CPC_ADC_VALID_CHUNK_END"},
-    {RDC_FI_PROF_CPC_SYNC_FIFO_FULL_LEVEL, "CPC_SYNC_FIFO_FULL_LEVEL"},
-    {RDC_FI_PROF_CPC_SYNC_FIFO_FULL, "CPC_SYNC_FIFO_FULL"},
-    {RDC_FI_PROF_CPC_GD_BUSY, "CPC_GD_BUSY"},
-    {RDC_FI_PROF_CPC_TG_SEND, "CPC_TG_SEND"},
-    {RDC_FI_PROF_CPC_WALK_NEXT_CHUNK, "CPC_WALK_NEXT_CHUNK"},
-    {RDC_FI_PROF_CPC_STALLED_BY_SE0_SPI, "CPC_STALLED_BY_SE0_SPI"},
-    {RDC_FI_PROF_CPC_STALLED_BY_SE1_SPI, "CPC_STALLED_BY_SE1_SPI"},
-    {RDC_FI_PROF_CPC_STALLED_BY_SE2_SPI, "CPC_STALLED_BY_SE2_SPI"},
-    {RDC_FI_PROF_CPC_STALLED_BY_SE3_SPI, "CPC_STALLED_BY_SE3_SPI"},
-    {RDC_FI_PROF_CPC_LTE_ALL, "CPC_LTE_ALL"},
-    {RDC_FI_PROF_CPC_SYNC_WRREQ_FIFO_BUSY, "CPC_SYNC_WRREQ_FIFO_BUSY"},
-    {RDC_FI_PROF_CPC_CANE_BUSY, "CPC_CANE_BUSY"},
-    {RDC_FI_PROF_CPC_CANE_STALL, "CPC_CANE_STALL"},
-    {RDC_FI_PROF_CPF_CMP_UTCL1_STALL_ON_TRANSLATION, "CPF_CMP_UTCL1_STALL_ON_TRANSLATION"},
-    {RDC_FI_PROF_CPF_CPF_STAT_BUSY, "CPF_CPF_STAT_BUSY"},
-    {RDC_FI_PROF_CPF_CPF_STAT_IDLE, "CPF_CPF_STAT_IDLE"},
-    {RDC_FI_PROF_CPF_CPF_STAT_STALL, "CPF_CPF_STAT_STALL"},
-    {RDC_FI_PROF_CPF_CPF_TCIU_BUSY, "CPF_CPF_TCIU_BUSY"},
-    {RDC_FI_PROF_CPF_CPF_TCIU_IDLE, "CPF_CPF_TCIU_IDLE"},
-    {RDC_FI_PROF_CPF_CPF_TCIU_STALL, "CPF_CPF_TCIU_STALL"},
-    {RDC_FI_PROF_SIMD_UTILIZATION, "SIMD_UTILIZATION"},
-};
 
 rdc_status_t RdcRocpBase::run_profiler(uint32_t agent_index, rdc_field_t field, double* value) {
   // A local: a read gets its own sample's records only, never an earlier call's, which can
@@ -175,73 +112,18 @@ bool needs_simds(rdc_field_t field) {
 }
 }  // namespace
 
-rdc_status_t RdcRocpBase::map_entity_to_profiler() {
-  typedef uint64_t kfd_id_t;
-  std::map<uint32_t, kfd_id_t> prof_kfd_map;
-
-  for (uint32_t prof_gpu_index = 0; prof_gpu_index < agents.size(); prof_gpu_index++) {
-    prof_kfd_map.insert({prof_gpu_index, agents[prof_gpu_index].gpu_id});
-  }
-
-  std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
-  const GpuHandleTable& flat_table = *table;
-
-  for (uint32_t flat_idx = 0; flat_idx < flat_table.size(); flat_idx++) {
-    if (!flat_table[flat_idx].available) {
-      continue;  // a GPU AMD SMI cannot identify has no profiler agent
-    }
-    auto* processor = flat_table[flat_idx].handle;
-
-    amdsmi_kfd_info_t kfd_info;
-    auto amdsmi_status = amdsmi_get_gpu_kfd_info(processor, &kfd_info);
-    if (amdsmi_status != AMDSMI_STATUS_SUCCESS) {
-      RDC_LOG(RDC_ERROR, "Failed to get KFD info for flat GPU "
-                             << flat_idx << " (socket " << flat_table[flat_idx].socket_index
-                             << ", proc " << flat_table[flat_idx].proc_index
-                             << "): " << amdsmi_status);
-      continue;
-    }
-
-    for (const auto& [prof_index, prof_id] : prof_kfd_map) {
-      if (std::memcmp(&kfd_info.kfd_id, &prof_id, sizeof(kfd_id_t)) == 0) {
-        RDC_LOG(RDC_DEBUG, "Flat[" << flat_idx << "] <-> Profiler[" << prof_index << "] = KFD_ID["
-                                   << prof_id << "]");
-        entity_to_prof_map.insert({flat_idx, prof_index});
-
-        // Downstream telemetry may key lookups by the encoded partition-instance entity
-        // index (gS.P) rather than the bare flat index. Register that key too so CPX
-        // partition entities resolve. In SPX the two coincide and the duplicate insert is
-        // a no-op.
-        rdc_entity_info_t part_info{};
-        part_info.device_index = flat_table[flat_idx].socket_index;
-        part_info.instance_index = flat_table[flat_idx].proc_index;
-        part_info.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
-        uint32_t encoded_idx = rdc_get_entity_index_from_info(part_info);
-        entity_to_prof_map.insert({encoded_idx, prof_index});
-        break;
-      }
-    }
-  }
-  if (entity_to_prof_map.empty()) {
-    // Every read would miss the map: the profiler has no sampler for any GPU.
-    RDC_LOG(RDC_ERROR, "Profiler maps no GPU to a profiler agent");
-    return RDC_ST_FAIL_LOAD_MODULE;
-  }
-  return RDC_ST_OK;
-}
-
 rdc_status_t RdcRocpBase::init_rocp_if_not() {
   if (m_is_initialized) {
     return m_init_status;
   }
 
   // ensure initialization is attempted only once, even if it fails: every later read gets
-  // its status. Nothing between the module and the update thread catches an exception, so
-  // none leaves here.
+  // its status. Nothing in the helper catches an exception, so none leaves here.
   m_is_initialized = true;
   m_init_status = RDC_ST_FAIL_LOAD_MODULE;
 
-  // hsa_init() runs the module's tool_init() when it registers the module with rocprofiler-sdk.
+  // hsa_init() runs tool_init() (RdcRocpCounterSampler.cc), which the helper registered with
+  // rocprofiler_force_configure().
   hsa_status_t status = HSA_STATUS_ERROR;
   try {
     status = hsa_init();
@@ -274,8 +156,8 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
     RDC_LOG(RDC_DEBUG, "Agent count: " << agents.size());
     samplers = CounterSampler::get_samplers();
 
-    // tool_init() made one sampler per GPU agent when hsa_init() registered this module,
-    // and the reads index both by the agent's position.
+    // tool_init() made one sampler per GPU agent when hsa_init() ran it, and the reads index
+    // both by the agent's position.
     if (agents.empty()) {
       RDC_LOG(RDC_ERROR, "Profiler finds no GPU agent");
       m_init_status = RDC_ST_NOT_SUPPORTED;
@@ -285,12 +167,6 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
       RDC_LOG(RDC_ERROR, "Profiler has " << agents.size() << " GPU agents and " << samplers.size()
                                          << " counter samplers");
       m_init_status = RDC_ST_FAIL_LOAD_MODULE;
-      return m_init_status;
-    }
-
-    const rdc_status_t mapped = map_entity_to_profiler();
-    if (mapped != RDC_ST_OK) {
-      m_init_status = mapped;
       return m_init_status;
     }
 
@@ -308,7 +184,7 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
     return m_init_status;
   }
 
-  for (const auto& [k, v] : temp_field_map_k) {
+  for (const auto& [k, v] : rocp_field_metrics()) {
     auto found = std::find(checked_fields.begin(), checked_fields.end(), v);
     if (found != checked_fields.end()) {
       field_to_metric.insert({k, v});
@@ -316,8 +192,8 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
   }
 
   // populate fields
-  all_fields.reserve(temp_field_map_k.size());
-  for (const auto& [k, v] : temp_field_map_k) {
+  all_fields.reserve(rocp_field_metrics().size());
+  for (const auto& [k, v] : rocp_field_metrics()) {
     all_fields.emplace_back(v);
   }
 
@@ -329,10 +205,10 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
 RdcRocpBase::RdcRocpBase() {
   // To verify if a field is actually supported by rocprofiler,
   // initialization and agent querying are required.
-  // This initialization is deferred until the first call to rocp_lookup.
+  // This initialization is deferred until the helper starts the profiler, or the first read.
   // Here, we define the potential fields that rocprofiler may support,
   // allowing get_field_ids() to return them.
-  for (const auto& [k, v] : temp_field_map_k) {
+  for (const auto& [k, v] : rocp_field_metrics()) {
     field_to_metric.insert({k, v});
   }
 
@@ -340,8 +216,7 @@ RdcRocpBase::RdcRocpBase() {
 }
 
 RdcRocpBase::~RdcRocpBase() {
-  // Only the reference that hsa_init() gave: after a failed hsa_init(), the reference
-  // another module took may be ROCr's last.
+  // Only the reference that its hsa_init() gave: a failed hsa_init() gave none.
   if (!m_hsa_initialized) {
     return;
   }
@@ -351,8 +226,8 @@ RdcRocpBase::~RdcRocpBase() {
   }
 }
 
-rdc_status_t RdcRocpBase::rocp_lookup(rdc_gpu_field_t gpu_field, rdc_field_value_data* data,
-                                      rdc_field_type_t* type) {
+rdc_status_t RdcRocpBase::rocp_lookup(uint32_t agent_index, rdc_field_t field,
+                                      rdc_field_value_data* data, rdc_field_type_t* type) {
   // default type
   *type = DOUBLE;
 
@@ -360,20 +235,16 @@ rdc_status_t RdcRocpBase::rocp_lookup(rdc_gpu_field_t gpu_field, rdc_field_value
     return RDC_ST_BAD_PARAMETER;
   }
 
-  // The profiler's start makes the map read below.
+  // The profiler's start lists the agents checked below.
   const rdc_status_t init_status = init_rocp_if_not();
   if (init_status != RDC_ST_OK) {
     return init_status;
   }
 
-  // look up the profiler agent index for the given flat GPU index
-  auto entity_it = entity_to_prof_map.find(gpu_field.gpu_index);
-  if (entity_it == entity_to_prof_map.end()) {
-    RDC_LOG(RDC_ERROR, "gpu_index=" << gpu_field.gpu_index << " not found in entity_to_prof_map");
+  if (agent_index >= agents.size()) {
+    RDC_LOG(RDC_ERROR, "No profiler agent " << agent_index);
     return RDC_ST_BAD_PARAMETER;
   }
-  uint32_t agent_index = entity_it->second;
-  const auto& field = gpu_field.field_id;
   if (needs_simds(field) && agents[agent_index].simd_per_cu == 0) {
     return RDC_ST_NOT_SUPPORTED;  // not sampled: the value would be thrown away
   }
@@ -392,7 +263,7 @@ rdc_status_t RdcRocpBase::rocp_lookup(rdc_gpu_field_t gpu_field, rdc_field_value
 
   // OCC_ELAPSED also needs the occupancy and the elapsed cycles. Unlike rocp_lookup_bulk(), which
   // samples them together, this reads each in its own sample, so the three counters come from
-  // different windows. rocp_lookup() has no production caller: the telemetry module uses
+  // different windows. rocp_lookup() has no production caller: the helper uses
   // rocp_lookup_bulk().
   std::map<std::string, double> sampled_values;
   if (field == RDC_FI_PROF_OCC_ELAPSED) {
@@ -415,7 +286,8 @@ rdc_status_t RdcRocpBase::rocp_lookup(rdc_gpu_field_t gpu_field, rdc_field_value
                                     data, type);
 }
 
-rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& fields,
+rdc_status_t RdcRocpBase::rocp_lookup_bulk(uint32_t agent_index,
+                                           const std::vector<rdc_field_t>& fields,
                                            std::vector<rdc_field_value_data>& values,
                                            std::vector<rdc_field_type_t>& types,
                                            std::vector<rdc_status_t>& statuses) {
@@ -434,14 +306,11 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
     return init_status;
   }
 
-  // All fields share one GPU; look up its profiler agent index (keyed by flat GPU index)
-  auto entity_it = entity_to_prof_map.find(fields[0].gpu_index);
-  if (entity_it == entity_to_prof_map.end()) {
-    RDC_LOG(RDC_ERROR, "gpu_index=" << fields[0].gpu_index << " not found in entity_to_prof_map");
+  if (agent_index >= agents.size()) {
+    RDC_LOG(RDC_ERROR, "No profiler agent " << agent_index);
     statuses.assign(fields.size(), RDC_ST_BAD_PARAMETER);
     return RDC_ST_BAD_PARAMETER;
   }
-  uint32_t agent_index = entity_it->second;
 
   // Collect the metric names to sample, each once, without relying on rocprofiler-sdk to drop a
   // repeated counter: fields can share one (ACTIVE_CYCLES and OCC_ELAPSED both read
@@ -455,7 +324,7 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
   };
 
   for (size_t i = 0; i < fields.size(); i++) {
-    const auto& field = fields[i].field_id;
+    const auto& field = fields[i];
     types[i] = DOUBLE;  // Default type
     statuses[i] = RDC_ST_OK;
 
@@ -504,8 +373,8 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
   // readings. 500ms averages across those cycles for a stable measurement.
   // Only on a GPU that can count it: on one that cannot, such as gfx1250, the
   // longer window would only slow down the batch's other counters.
-  bool needs_simd_window = std::any_of(fields.begin(), fields.end(), [](const rdc_gpu_field_t& f) {
-    return f.field_id == RDC_FI_PROF_SIMD_UTILIZATION;
+  bool needs_simd_window = std::any_of(fields.begin(), fields.end(), [](rdc_field_t f) {
+    return f == RDC_FI_PROF_SIMD_UTILIZATION;
   });
   if (needs_simd_window) {
     auto cached = counts_simd_utilization.find(agent_index);
@@ -546,7 +415,7 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
 
   // Process results for each field
   for (size_t i = 0; i < fields.size(); i++) {
-    const auto& field = fields[i].field_id;
+    const auto& field = fields[i];
 
     // Skip fields that had errors earlier
     if (statuses[i] != RDC_ST_OK) {

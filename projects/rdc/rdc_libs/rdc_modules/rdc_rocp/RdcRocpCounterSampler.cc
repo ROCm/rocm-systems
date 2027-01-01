@@ -30,7 +30,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -274,7 +273,8 @@ std::unordered_map<std::string, rocprofiler_counter_id_t> CounterSampler::get_su
 }
 
 int tool_init(rocprofiler_client_finalize_t, void*) {
-  // rocprofiler-sdk calls this from hsa_init(): an exception must not leave it. On a failure,
+  // rocprofiler-sdk calls this from hsa_init(), as the helper registered the profiler with
+  // rocprofiler_force_configure(): an exception must not leave it. On a failure,
   // no sampler is listed, and the profiler's start reports that it has none.
   //
   // rocprofiler-sdk keeps the context that each sampler registered, with the sampler as its
@@ -308,47 +308,19 @@ int tool_init(rocprofiler_client_finalize_t, void*) {
   return 0;
 }
 
-void tool_fini(void* user_data) {
-  auto* output_stream = static_cast<std::ostream*>(user_data);
-  *output_stream << std::flush;
-  if (output_stream != &std::cout && output_stream != &std::cerr) delete output_stream;
-}
+void tool_fini(void*) {}
 
+// The helper process registers the profiler with rocprofiler_force_configure() before hsa_init().
 extern "C" rocprofiler_tool_configure_result_t* rocprofiler_configure(uint32_t version,
                                                                       const char* runtime_version,
                                                                       uint32_t priority,
                                                                       rocprofiler_client_id_t* id) {
-  // set the client name
-  id->name = "CounterClientSample";
-
-  // compute major/minor/patch version info
-  uint32_t major = version / 10000;
-  uint32_t minor = (version % 10000) / 100;
-  uint32_t patch = version % 100;
-
-  // generate info string
-  auto info = std::stringstream{};
-  info << id->name << " (priority=" << priority << ") is using rocprofiler-sdk v" << major << "."
-       << minor << "." << patch << " (" << runtime_version << ")";
-
-  std::clog << info.str() << std::endl;
-
-  std::ostream* output_stream = nullptr;
-  std::string filename = "counter_collection.log";
-  if (auto* outfile = getenv("ROCPROFILER_SAMPLE_OUTPUT_FILE"); outfile) filename = outfile;
-  if (filename == "stdout")
-    output_stream = &std::cout;
-  else if (filename == "stderr")
-    output_stream = &std::cerr;
-  else
-    output_stream = new std::ofstream{filename};
-
-  // create configure data
-  static auto cfg =
-      rocprofiler_tool_configure_result_t{sizeof(rocprofiler_tool_configure_result_t), &tool_init,
-                                          &tool_fini, static_cast<void*>(output_stream)};
-
-  // return pointer to configure data
+  id->name = "RDC";
+  RDC_LOG(RDC_DEBUG, "RDC (priority=" << priority << ") uses rocprofiler-sdk v" << version / 10000
+                                      << "." << (version % 10000) / 100 << "." << version % 100
+                                      << " (" << runtime_version << ")");
+  static auto cfg = rocprofiler_tool_configure_result_t{sizeof(rocprofiler_tool_configure_result_t),
+                                                        &tool_init, &tool_fini, nullptr};
   return &cfg;
 }
 

@@ -297,6 +297,7 @@ Known issues
   - Missing libraries:
 
     - Verify ``/opt/rocm/lib/rdc/librdc_*.so`` exists.
+    - For profiling fields, verify ``/opt/rocm/libexec/rdc/rdc_rocp_helper`` exists.
     - Ensure all related libraries such as ``rocprofiler``, ``rocruntime``, and others are present.
 
   - Unsupported GPU:
@@ -304,6 +305,36 @@ Known issues
     - Most metrics work on MI300 and newer.
     - Limited metrics on MI200.
     - Consumer GPUs such as RX6800 have fewer supported metrics.
+
+  - Profiling fields at the start of a watch:
+
+    - When no other profiling field is watched, RDC starts its profiling helper for the watch, and
+      the first profiling values come about 0.7 seconds after the watch starts on MI300A GPUs,
+      and later on some other GPUs: ``rdci dmon -c 1 -d 500`` shows N/A for them. Use a longer
+      delay or more than one sample.
+
+  - RDC updated while it runs:
+
+    - The RDC packages stop the RDC service when they update RDC: start it again afterwards
+      (``sudo systemctl start rdc``).
+    - After an update, also restart an ``rdcd`` that you started yourself, and programs that
+      embed RDC: they start the newly installed profiling helper, which may not work with the RDC
+      version they run. Their profiling fields then read N/A, and the log shows ``The profiler
+      helper <pid> sent a bad start message``.
+
+- A compute partition change fails while profiling fields are watched or after ``rdci diag``
+
+  RDC reads profiling fields through a helper program, ``rdc_rocp_helper``, which keeps the GPUs
+  open while it runs, and the driver refuses a partition change while a process that has opened them
+  still runs. The helper runs only while profiling fields are watched: stop those watches (end
+  ``rdci dmon``, or have the monitoring client unwatch its fields), and change the partition mode
+  after the helper has exited (``pgrep -x rdc_rocp_helper`` prints nothing). A client that ends
+  without unwatching, for example one killed with ``kill -9``, leaves its watches until ``rdcd``
+  restarts (for the RDC service, ``sudo systemctl restart rdc``).
+
+  ``rdci diag`` runs its GPU tests inside ``rdcd``, which can then keep the GPUs open until it
+  stops: after a diagnostic run, stop ``rdcd`` (for the RDC service, ``sudo systemctl stop rdc``)
+  before you change the partition mode, and start it again afterwards.
 
 - HSA_STATUS_ERROR_OUT_OF_RESOURCES
 
@@ -326,3 +357,23 @@ Known issues
       sudo usermod -aG video,render $USER
 
   2. Logout and login to apply group changes.
+
+- Profiling fields return N/A and the ``rdcd`` log shows ``/dev/kfd: Permission denied``
+
+  **Log message:**
+
+  .. code-block:: shell
+
+    The profiler helper cannot open /dev/kfd: Permission denied
+
+  **Solution:**
+
+  The profiling helper runs as the user that runs ``rdcd``, which needs the ``video`` and ``render``
+  groups: check with ``id <user>`` and ``ls -l /dev/kfd``. The RDC packages add the ``rdc`` user of
+  the RDC service to ``video``, and to ``render`` where that group exists. Add the groups, then
+  restart ``rdcd``; for the RDC service:
+
+  .. code-block:: shell
+
+    sudo usermod -aG video,render rdc
+    sudo systemctl restart rdc
