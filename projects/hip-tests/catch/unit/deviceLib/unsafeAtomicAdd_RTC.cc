@@ -19,6 +19,7 @@ unsafeAtomicAdd Scenarios with hipRTC:
 #include <hip_test_common.hh>
 #include <hip_test_features.hh>
 #include <hip/hiprtc.h>
+
 #define INCREMENT_VAL 10
 #define INITIAL_VAL 5
 
@@ -52,7 +53,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_CoherentRTCnounsafeatomicflag, float
   HIP_CHECK(hipGetDeviceProperties(&props, device));
   std::string gfxName(props.gcnArchName);
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
+  {
     hiprtcProgram prog;
     if (std::is_same<TestType, float>::value) {
       hiprtcCreateProgram(&prog,        // prog
@@ -109,19 +110,11 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_CoherentRTCnounsafeatomicflag, float
                           &size, HIP_LAUNCH_PARAM_END};
       HIP_CHECK(hipModuleLaunchKernel(f_kernel, 1, 1, 1, 1, 1, 1, 0, nullptr, nullptr, config_d));
       HIP_CHECK(hipDeviceSynchronize());
-      if ((gfxName == "gfx90a" || gfxName.find("gfx90a:")) == 0) {
-        REQUIRE(A_h[0] == INITIAL_VAL);
-        REQUIRE(*result == 0);
-      } else {
-        REQUIRE(A_h[0] == INITIAL_VAL + INCREMENT_VAL);
-        REQUIRE(*result == INITIAL_VAL);
-      }
+      HipTest::CheckFineGrainUnsafeAtomicAdd(A_h[0], *result, INITIAL_VAL, INCREMENT_VAL, gfxName);
       HIP_CHECK(hipHostFree(A_h));
       HIP_CHECK(hipHostFree(result));
     }
     HIP_CHECK(hipModuleUnload(module));
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
   }
 }
 
@@ -140,7 +133,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_CoherentRTCunsafeatomicflag, float, 
   HIP_CHECK(hipGetDeviceProperties(&props, device));
   std::string gfxName(props.gcnArchName);
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
+  {
     hiprtcProgram prog;
     if (std::is_same<TestType, float>::value) {
       hiprtcCreateProgram(&prog,        // prog
@@ -199,19 +192,11 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_CoherentRTCunsafeatomicflag, float, 
                           &size, HIP_LAUNCH_PARAM_END};
       HIP_CHECK(hipModuleLaunchKernel(f_kernel, 1, 1, 1, 1, 1, 1, 0, nullptr, nullptr, config_d));
       HIP_CHECK(hipDeviceSynchronize());
-      if ((gfxName == "gfx90a" || gfxName.find("gfx90a:")) == 0) {
-        REQUIRE(A_h[0] == INITIAL_VAL);
-        REQUIRE(*result == 0);
-      } else {
-        REQUIRE(A_h[0] == INITIAL_VAL + INCREMENT_VAL);
-        REQUIRE(*result == INITIAL_VAL);
-      }
+      HipTest::CheckFineGrainUnsafeAtomicAdd(A_h[0], *result, INITIAL_VAL, INCREMENT_VAL, gfxName);
       HIP_CHECK(hipHostFree(A_h));
       HIP_CHECK(hipHostFree(result));
     }
     HIP_CHECK(hipModuleUnload(module));
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
   }
 }
 
@@ -227,7 +212,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_CoherentRTCwithoutflag, float, doubl
   HIP_CHECK(hipGetDeviceProperties(&props, device));
   std::string gfxName(props.gcnArchName);
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
+  {
     hiprtcProgram prog;
     if (std::is_same<TestType, float>::value) {
       hiprtcCreateProgram(&prog,        // prog
@@ -286,19 +271,11 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_CoherentRTCwithoutflag, float, doubl
                           &size, HIP_LAUNCH_PARAM_END};
       HIP_CHECK(hipModuleLaunchKernel(f_kernel, 1, 1, 1, 1, 1, 1, 0, nullptr, nullptr, config_d));
       HIP_CHECK(hipDeviceSynchronize());
-      if ((gfxName == "gfx90a" || gfxName.find("gfx90a:")) == 0) {
-        REQUIRE(A_h[0] == INITIAL_VAL);
-        REQUIRE(*result == 0);
-      } else {
-        REQUIRE(A_h[0] == INITIAL_VAL + INCREMENT_VAL);
-        REQUIRE(*result == INITIAL_VAL);
-      }
+      HipTest::CheckFineGrainUnsafeAtomicAdd(A_h[0], *result, INITIAL_VAL, INCREMENT_VAL, gfxName);
       HIP_CHECK(hipHostFree(A_h));
       HIP_CHECK(hipHostFree(result));
     }
     HIP_CHECK(hipModuleUnload(module));
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
   }
 }
 
@@ -313,7 +290,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_NonCoherentRTCnounsafeatomicflag, fl
   HIP_CHECK(hipGetDeviceProperties(&props, device));
   std::string gfxName(props.gcnArchName);
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
+  {
     hiprtcProgram prog;
     if (std::is_same<TestType, float>::value) {
       hiprtcCreateProgram(&prog,        // prog
@@ -376,8 +353,6 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_NonCoherentRTCnounsafeatomicflag, fl
       HIP_CHECK(hipHostFree(result));
     }
     HIP_CHECK(hipModuleUnload(module));
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
   }
 }
 
@@ -393,7 +368,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_NonCoherentRTCunsafeatomicflag, floa
   HIP_CHECK(hipGetDeviceProperties(&props, device));
   std::string gfxName(props.gcnArchName);
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
+  {
     hiprtcProgram prog;
     if (std::is_same<TestType, float>::value) {
       hiprtcCreateProgram(&prog,        // prog
@@ -457,8 +432,6 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_NonCoherentRTCunsafeatomicflag, floa
       HIP_CHECK(hipHostFree(result));
     }
     HIP_CHECK(hipModuleUnload(module));
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
   }
 }
 
@@ -474,7 +447,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_NonCoherentRTC, float, double) {
   HIP_CHECK(hipGetDeviceProperties(&props, device));
   std::string gfxName(props.gcnArchName);
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
+  {
     hiprtcProgram prog;
     if (std::is_same<TestType, float>::value) {
       hiprtcCreateProgram(&prog,        // prog
@@ -538,7 +511,5 @@ HIP_TEMPLATE_TEST_CASE(Unit_unsafeAtomicAdd_NonCoherentRTC, float, double) {
       HIP_CHECK(hipHostFree(result));
     }
     HIP_CHECK(hipModuleUnload(module));
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
   }
 }

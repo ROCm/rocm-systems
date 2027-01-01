@@ -133,32 +133,18 @@ static void runAtomicAddNonCoherentUnsafeFlagTest() {
 }
 
 TEST_CASE(Unit_AtomicAdd_NonCoherent) {
-  hipDeviceProp_t prop;
-  int device;
-  HIP_CHECK(hipGetDevice(&device));
-  HIP_CHECK(hipGetDeviceProperties(&prop, device));
-  std::string gfxName(prop.gcnArchName);
+  SECTION("with -mno-unsafe-atomics flag") {
+    SECTION("float") { runAtomicAddNonCoherentNoUnsafeFlagTest<float>(); }
+    SECTION("double") { runAtomicAddNonCoherentNoUnsafeFlagTest<double>(); }
+  }
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
-    if (prop.canMapHostMemory != 1) {
-      HIP_SKIP_TEST(HipTest::SkipReason::kHostPinnedMemoryUnsupported);
-    } else {
-      SECTION("with -mno-unsafe-atomics flag") {
-        SECTION("float") { runAtomicAddNonCoherentNoUnsafeFlagTest<float>(); }
-        SECTION("double") { runAtomicAddNonCoherentNoUnsafeFlagTest<double>(); }
-      }
+  SECTION("without any flag") {
+    SECTION("float") { runAtomicAddNonCoherentWithoutFlagTest<float>(); }
+    SECTION("double") { runAtomicAddNonCoherentWithoutFlagTest<double>(); }
+  }
 
-      SECTION("without any flag") {
-        SECTION("float") { runAtomicAddNonCoherentWithoutFlagTest<float>(); }
-        SECTION("double") { runAtomicAddNonCoherentWithoutFlagTest<double>(); }
-      }
-
-      SECTION("with -munsafe-fp-atomics flag") {
-        SECTION("float") { runAtomicAddNonCoherentUnsafeFlagTest<float>(); }
-        SECTION("double") { runAtomicAddNonCoherentUnsafeFlagTest<double>(); }
-      }
-    }
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
+  SECTION("with -munsafe-fp-atomics flag") {
+    SECTION("float") { runAtomicAddNonCoherentUnsafeFlagTest<float>(); }
+    SECTION("double") { runAtomicAddNonCoherentUnsafeFlagTest<double>(); }
   }
 }
