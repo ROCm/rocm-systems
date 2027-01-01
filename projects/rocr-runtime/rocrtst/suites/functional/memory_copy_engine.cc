@@ -393,6 +393,57 @@ void MemoryCopyEngineTest::AsyncCopyProfilingTest() {
             HSA_STATUS_ERROR_INVALID_ARGUMENT);
 }
 
+void MemoryCopyEngineTest::SameDeviceDefaultCopyTest() {
+  const hsa_agent_t gpu = *gpu_device1();
+  const hsa_agent_t cpu = *cpu_device();
+  const std::vector<hsa_agent_t> agents = {gpu, cpu};
+
+  // This covers the DEFAULT hsa_amd_memory_async_copy same-device route, which had
+  // no coverage: CopyOnEngineTest only reaches same-device through the _on_engine
+  // API, which bypasses DmaCopy's engine selection. kCopyBytes (4 MiB) is above the
+  // default HSA_FORCE_SDMA_SIZE (1 MiB), so the copy is in the regime where DmaCopy
+  // must resolve the blit from the actual src/dst agents and size (ROCM-34659).
+  //
+  // DmaCopy only reaches that size-based selection when DmaPreferredEngine returns no
+  // recommendation (preferred == 0); when the runtime names a preferred engine it
+  // diverts to DmaCopyOnEngine first, so the default same-device copy would not go
+  // through the corrected path. Use the preferred-engine query to confirm which route
+  // this device takes and skip when it is not the one under test. The public API
+  // cannot observe the chosen blit, so on the tested route this is an integrity guard
+  // for the previously-uncovered default same-device copy, not a blit discriminator.
+  uint32_t preferred = 0;
+  uint32_t free_mask = 0;
+  ASSERT_SUCCESS(hsa_amd_memory_get_preferred_copy_engine(gpu, gpu, &preferred));
+  ASSERT_SUCCESS(hsa_amd_memory_copy_engine_status(gpu, gpu, &free_mask));
+  printf("  SameDeviceDefaultCopyTest: same-device preferred=0x%x free=0x%x\n", preferred,
+         free_mask);
+  if (preferred != 0) {
+    printf(
+        "  SameDeviceDefaultCopyTest: runtime names a preferred same-device engine, so the "
+        "default copy diverts to DmaCopyOnEngine and does not exercise the size-based bypass; "
+        "skipping\n");
+    return;
+  }
+
+  SharedBuffer host_src, host_dst, dev_a, dev_b;
+  ASSERT_SUCCESS(host_src.Allocate(cpu_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(host_dst.Allocate(cpu_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(dev_a.Allocate(device_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(dev_b.Allocate(device_pool(), kCopyBytes, agents));
+
+  // Drive the same-device device-to-device copy through the DEFAULT
+  // hsa_amd_memory_async_copy (no explicit engine) - the DmaCopy path corrected by
+  // ROCM-34659.
+  FillPattern(host_src.words(), kCopyWords, 0x5Au);
+  memset(host_dst.get(), 0, kCopyBytes);
+  ASSERT_TRUE(CopyAndWait(dev_a.get(), gpu, host_src.get(), cpu, kCopyBytes, "host to device"));
+  ASSERT_TRUE(
+      CopyAndWait(dev_b.get(), gpu, dev_a.get(), gpu, kCopyBytes, "same-device default copy"));
+  ASSERT_TRUE(CopyAndWait(host_dst.get(), cpu, dev_b.get(), gpu, kCopyBytes, "device to host"));
+  ASSERT_TRUE(CheckPattern(host_dst.words(), kCopyWords, 0x5Au))
+      << "same-device default copy corrupted data";
+}
+
 void MemoryCopyEngineTest::PeerCopyTest() {
   std::vector<hsa_agent_t> gpus;
   ASSERT_SUCCESS(hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus));
