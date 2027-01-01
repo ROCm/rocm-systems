@@ -417,6 +417,9 @@ unset(_rccl_diag_tests)
 unset(_rccl_diag_core_markers)
 unset(_rccl_diag_issue_markers)
 unset(_rccl_diag_info_markers)
+# test/common/InspectorPlugin.hpp links a profiler plugin through /tmp past RCCL's path limit.
+rccl_assert_source_line("${_rccl_src_root}/plugin/plugin_open.cc" "#define MAX_STR_LEN 255"
+  "kProfilerPluginPathLimit in test/common/InspectorPlugin.hpp")
 unset(_rccl_src_root)
 
 # Define the per-target micro-test source lists shared by BOTH build paths.
@@ -1223,6 +1226,8 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroGroup group-test.cc ${_MICRO_ROOT_
     RCCL_RMA_FAKES_OMIT_ncclRmaInitialized         # rma.cc defines it
     RCCL_DEV_RUNTIME_MICRO_FAKES_OMIT_GROUP_STATE  # group.cc defines it
     RCCL_TRANSPORT_STUBS_OMIT_COLLECTIVE_FLOOR)    # collective_stubs.cc defines them
+
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroInspectorPlugin inspector-plugin-test.cc ${_MICRO_ROOT_TEST_ARGS})
 
 rccl_add_unit_micro_binary(rccl-UnitTestsMicroNcclUtility nccl-utility-test.cc ${_MICRO_ROOT_TEST_ARGS})
 

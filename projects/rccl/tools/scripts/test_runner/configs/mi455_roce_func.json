@@ -2401,6 +2401,16 @@
           "test_filter": "InspectorCollAlgo.WritesCollRecords"
         },
         {
+          "name": "InspectorRingDrop.DumpStatsReportDrops",
+          "description": "Inspector dump_stats records count the collectives that overflow a one-entry ring (NCCL 2.32.3)",
+          "test_filter": "InspectorRingDrop.DumpStatsReportDrops"
+        },
+        {
+          "name": "InspectorRingDrop.WritesCollRecords",
+          "description": "Control for DumpStatsReportDrops: the Inspector profiler plugin writes coll_perf records through a one-entry ring",
+          "test_filter": "InspectorRingDrop.WritesCollRecords"
+        },
+        {
           "name": "Nccl4pyVersion.BindingsMatchLibrary",
           "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl",
           "test_filter": "Nccl4pyVersion.BindingsMatchLibrary"

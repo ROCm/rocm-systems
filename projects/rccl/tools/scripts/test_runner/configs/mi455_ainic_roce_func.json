@@ -2999,6 +2999,16 @@
           "test_filter": "InspectorCollAlgo.WritesCollRecords"
         },
         {
+          "name": "InspectorRingDrop.DumpStatsReportDrops",
+          "description": "Inspector dump_stats records count the collectives that overflow a one-entry ring (NCCL 2.32.3)",
+          "test_filter": "InspectorRingDrop.DumpStatsReportDrops"
+        },
+        {
+          "name": "InspectorRingDrop.WritesCollRecords",
+          "description": "Control for DumpStatsReportDrops: the Inspector profiler plugin writes coll_perf records through a one-entry ring",
+          "test_filter": "InspectorRingDrop.WritesCollRecords"
+        },
+        {
           "name": "GinRmaPluginVersion.LoadsGinPluginV15",
           "description": "NCCL 2.32.6 GIN plugin API v15: an external GIN plugin exporting only ncclGinPlugin_v15 is loaded and initialized",
           "test_filter": "GinRmaPluginVersion.LoadsGinPluginV15"
