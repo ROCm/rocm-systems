@@ -49,7 +49,7 @@ If you prefer, configuring with `-DNCCL_EMIT_LLVM_IR=ON -DBITCODE_LIB_ARCH=gfx94
 and building the `llvm_ir` target pre-produces the bitcode, and the harness
 will reuse it. GoogleTest is taken from `GTEST_ROOT` (the RCCL build installs
 it under `build/release/gtest`, or point at a system install such as `/usr`).
-The ROCm LLVM tools (`clang++`, `opt`, `llvm-dis`, `llvm-as`) are taken from
+The ROCm LLVM tools (`clang++`, `opt`, `llvm-dis`; `llvm-as` optional, falling back to `opt`) are taken from
 `$ROCM_PATH/llvm/bin`, `$ROCM_PATH/lib/llvm/bin` or the directory
 `$ROCM_PATH/bin/amdclang++` resolves into.
 

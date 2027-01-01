@@ -19,8 +19,8 @@
 #     make NCCL_EMIT_LLVM_IR=0 NCCL_EMIT_LTO_IR=1 LTO_IR_ARCH=gfx942 ltoir
 #
 # Prerequisites:
-#   - ROCm LLVM toolchain (clang++, opt, llvm-dis, llvm-as) under
-#     $(ROCM_PATH)/llvm/bin (default ROCM_PATH=/opt/rocm).
+#   - ROCm LLVM toolchain (clang++, opt, llvm-dis; llvm-as optional, falls back
+#     to opt) under $(ROCM_PATH)/llvm/bin (default ROCM_PATH=/opt/rocm).
 #   - The RCCL CMake build has populated the hipify staging directory at
 #     $(BUILDDIR)/hipify (same headers librccl.so and CMake llvm_ir use).
 #     Example: cmake --build $(BUILDDIR) --target hipify_all
@@ -65,7 +65,8 @@ ROCM_LLVM ?= $(ROCM_PATH)/llvm
 CLANG    ?= $(ROCM_LLVM)/bin/clang++
 OPT      ?= $(ROCM_LLVM)/bin/opt
 LLVM_DIS ?= $(ROCM_LLVM)/bin/llvm-dis
-LLVM_AS  ?= $(ROCM_LLVM)/bin/llvm-as
+# Some ROCm installs ship no llvm-as; opt with no passes assembles textual IR the same way.
+LLVM_AS  ?= $(or $(wildcard $(ROCM_LLVM)/bin/llvm-as),$(OPT))
 
 ##### Build configuration #####
 # Default GPU architecture; override on the command line, e.g.:

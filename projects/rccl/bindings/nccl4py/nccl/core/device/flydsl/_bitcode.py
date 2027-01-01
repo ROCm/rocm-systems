@@ -168,6 +168,12 @@ def _llvm_tool(name: str) -> str:
             cand = Path(rocm) / sub / name
             if cand.is_file() and os.access(cand, os.X_OK):
                 return str(cand)
+        if name == "llvm-as":
+            # Some ROCm installs ship no llvm-as; opt with no passes assembles textual IR.
+            for sub in ("lib/llvm/bin", "llvm/bin", "bin"):
+                cand = Path(rocm) / sub / "opt"
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    return str(cand)
     found = shutil.which(name)
     if found:
         return found

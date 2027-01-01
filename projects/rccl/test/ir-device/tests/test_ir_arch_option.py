@@ -3,12 +3,16 @@
 #  *
 #  * See LICENSE.txt for license information
 #  ************************************************************************
-"""IR_ARCH alias handling in bindings/ir/CMakeLists.txt.
+"""IR_ARCH alias handling and LLVM tool lookup in bindings/ir/CMakeLists.txt,
+and the llvm-as choice of the standalone bindings/ir/Makefile.
 
 Each case configures bindings/ir on its own (no RCCL build, no ROCm, no GPU;
-`true` stands in for the LLVM tools) and runs a sequence of configures of one
-build directory, checking the --offload-arch= of the generated bitcode and
-LTO IR rules, and the IR_ARCH override message, after every step.
+`true` or stub scripts stand in for the LLVM tools). The IR_ARCH cases run a
+sequence of configures of one build directory, checking the --offload-arch= of
+the generated bitcode and LTO IR rules, and the IR_ARCH override message, after
+every step. The tool lookup cases check which opt, llvm-dis and llvm-as a fake
+ROCm install and a PATH holding other copies of them give. The Makefile cases
+dry-run `make -n llvm_ir` against a fake ROCm LLVM.
 """
 
 import os
@@ -117,3 +121,108 @@ def test_ir_arch_sequence(configure, steps):
         assert said == want_said, (
             f"{what}: override message {said}, want {want_said}:\n{proc.stdout}")
         cached = want
+
+def _stub_tools(bindir, names):
+    """Create executable stubs named names in bindir."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        tool = bindir / name
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+
+
+_TOOL_LINE_RE = re.compile(r"^-- RCCL IR: (clang|opt|llvm-dis|llvm-as) += (.*)$", re.M)
+_ROCM, _PATH = "rocm", "path"
+
+# (tools in ROCm's llvm/bin, {tool: (where it must come from, file name)}). PATH
+# and CMAKE_PREFIX_PATH always hold another LLVM's amdclang++, opt, llvm-dis and
+# llvm-as, standing in for a distribution or custom LLVM.
+_TOOL_CASES = {
+    "rocm_has_all": (("amdclang++", "opt", "llvm-dis", "llvm-as"),
+                     {"clang": (_ROCM, "amdclang++"), "opt": (_ROCM, "opt"),
+                      "llvm-dis": (_ROCM, "llvm-dis"), "llvm-as": (_ROCM, "llvm-as")}),
+    "rocm_has_no_llvm_as": (("amdclang++", "opt", "llvm-dis"),
+                            {"clang": (_ROCM, "amdclang++"), "opt": (_ROCM, "opt"),
+                             "llvm-dis": (_ROCM, "llvm-dis"), "llvm-as": (_ROCM, "opt")}),
+    "rocm_has_none": (("amdclang++",),
+                      {"clang": (_ROCM, "amdclang++"), "opt": (_PATH, "opt"),
+                       "llvm-dis": (_PATH, "llvm-dis"), "llvm-as": (_PATH, "llvm-as")}),
+}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the tool stubs are shell scripts")
+@pytest.mark.parametrize("rocm_subdir", ["llvm/bin", "lib/llvm/bin"],
+                         ids=["llvm_bin", "lib_llvm_bin"])
+@pytest.mark.parametrize("rocm_tools, want", list(_TOOL_CASES.values()), ids=list(_TOOL_CASES))
+def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_subdir, rocm_tools, want):
+    rocm = tmp_path / "rocm"
+    prefix = tmp_path / "prefix"
+    dirs = {_ROCM: rocm / rocm_subdir, _PATH: prefix / "bin"}
+    _stub_tools(dirs[_ROCM], rocm_tools)
+    _stub_tools(dirs[_PATH], ("amdclang++", "opt", "llvm-dis", "llvm-as"))
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\n"
+        "project(rccl_ir_tools LANGUAGES NONE)\n"
+        f'add_subdirectory("{paths.IR_DIR}" ir)\n')
+    env = dict(os.environ, PATH=f"{dirs[_PATH]}{os.pathsep}{os.environ.get('PATH', '')}")
+    proc = subprocess.run(
+        [_CMAKE, "-S", str(src), "-B", str(tmp_path / "build"), "-G", _GENERATOR,
+         "-DNCCL_EMIT_LLVM_IR=ON", f"-DROCM_PATH={rocm}", f"-DCMAKE_PREFIX_PATH={prefix}"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+        timeout=120, env=env)
+    assert proc.returncode == 0, f"configure failed:\n{proc.stdout}"
+    found = dict(_TOOL_LINE_RE.findall(proc.stdout))
+    for tool, (where, name) in want.items():
+        assert found.get(tool) == str(dirs[where] / name), (
+            f"{tool}: {found.get(tool)}, want {dirs[where] / name}:\n{proc.stdout}")
+
+
+def test_conftest_does_not_require_llvm_as(tmp_path, monkeypatch):
+    """conftest._find_llvm_bin and _missing_static_prerequisite accept a ROCm without llvm-as."""
+    import importlib.util
+
+    conftest_path = os.path.join(os.path.dirname(__file__), "conftest.py")
+    spec = importlib.util.spec_from_file_location("_ir_device_conftest", conftest_path)
+    conftest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest)
+
+    rocm = tmp_path / "rocm"
+    llvm_bin = rocm / "llvm" / "bin"
+    _stub_tools(llvm_bin, ("clang++", "opt", "llvm-dis", "llvm-nm"))
+    hipify_inc = tmp_path / "build" / "hipify" / "src" / "include"
+    hipify_inc.mkdir(parents=True)
+    monkeypatch.setattr(conftest, "ROCM_PATH", str(rocm))
+    monkeypatch.setattr(conftest, "AMDCLANGPP", str(rocm / "bin" / "amdclang++"))
+    monkeypatch.setattr(conftest, "HIPIFY_INC", str(hipify_inc))
+    found = conftest._find_llvm_bin()
+    assert found == str(llvm_bin)
+    monkeypatch.setattr(conftest, "LLVM_BIN", found)
+    assert conftest._missing_static_prerequisite() is None
+
+
+_MAKE = shutil.which("make")
+
+
+# The standalone Makefile: the tool its last llvm_ir step (.ll -> librccl_device.bc) runs.
+@pytest.mark.skipif(_MAKE is None or os.name != "posix", reason="needs make and shell-script stubs")
+@pytest.mark.parametrize("rocm_tools, want", [
+    (("clang++", "opt", "llvm-dis", "llvm-as"), "llvm-as"),
+    (("clang++", "opt", "llvm-dis"), "opt"),
+], ids=["rocm_has_llvm_as", "rocm_has_no_llvm_as"])
+def test_makefile_assembles_with_rocm_tool(tmp_path, paths, rocm_tools, want):
+    rocm_llvm = tmp_path / "llvm"
+    _stub_tools(rocm_llvm / "bin", rocm_tools)
+    # A tool variable in the environment would win over the Makefile's ?= default.
+    env = {k: v for k, v in os.environ.items() if k not in ("CLANG", "OPT", "LLVM_DIS", "LLVM_AS")}
+    proc = subprocess.run(
+        [_MAKE, "-n", "-C", paths.IR_DIR, "llvm_ir", f"ROCM_LLVM={rocm_llvm}",
+         f"BUILDDIR={tmp_path / 'build'}", "NCCL_EMIT_LLVM_IR=1"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+        timeout=120, env=env)
+    assert proc.returncode == 0, f"make -n llvm_ir failed:\n{proc.stdout}"
+    final = [line for line in proc.stdout.splitlines()
+             if line.endswith(f"-o {tmp_path / 'build' / 'lib' / 'librccl_device.bc'}")]
+    assert final == [f"{rocm_llvm / 'bin' / want} {tmp_path / 'build' / 'obj' / 'llvm_ir' / 'librccl_device.ll'} "
+                     f"-o {tmp_path / 'build' / 'lib' / 'librccl_device.bc'}"], proc.stdout
