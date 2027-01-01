@@ -70,10 +70,16 @@ int KFDUALinkTest::SetupExporter(int exporterGPU, amdgpu_bo_handle& expBo_handle
 
     /* Alloc and map a zeroed BO for the specified size, so tests can rely on
      * its initial contents.
+     *
+     * Allocate it CPU-visible: the KMD pins the BO into CPU-visible VRAM on
+     * NPA-REQ, and if that moves the BO, this libdrm GPU mapping is not
+     * updated (that only happens on a graphics CS), so the exporter would
+     * read a stale copy.
      */
     ret = amdgpu_bo_alloc_and_map(m_RenderNodes[rn].device_handle,
             size, PAGE_SIZE, AMDGPU_GEM_DOMAIN_VRAM,
-            AMDGPU_GEM_CREATE_VRAM_CLEARED, &expBo_handle,
+            AMDGPU_GEM_CREATE_VRAM_CLEARED |
+            AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED, &expBo_handle,
             &bo_cpu_addr, &expBoAddr, &vahandle);
     if (ret) {
         LOG() << "Failed to alloc buffer of size: " << size << " on exporter "
