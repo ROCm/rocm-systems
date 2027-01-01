@@ -36,6 +36,11 @@ static const int kChildExitNoSuchGpu = 3;
 static const int kChildTimeoutMs = 30000;
 static const int kChildPollMs = 10;
 
+// Grace period to collect the child after SIGKILL. SIGKILL does not
+// interrupt a process stuck in TASK_UNINTERRUPTIBLE state inside the kernel
+// driver, so this wait is bounded too instead of blocking the whole suite.
+static const int kChildKillGraceMs = 5000;
+
 // The faulting dispatch itself; matches trap_handler_test.cc.
 static const int kNumWorkItems = 64;
 
@@ -442,25 +447,39 @@ int TrapHandlerFaultTest::ChildBody(size_t gpu_index, const FaultCase& fault_cas
   return child_result;
 }
 
-int TrapHandlerFaultTest::ReapChild(pid_t child, size_t gpu_index) {
-  int status = 0;
+// Polls waitpid(WNOHANG) for up to timeout_ms. Returns the reaped pid, 0 on
+// timeout, or -1 on a waitpid() error other than EINTR.
+static pid_t WaitForChildExit(pid_t child, int timeout_ms, int* status) {
   int elapsed_ms = 0;
-  pid_t reaped = 0;
-
-  while (elapsed_ms < kChildTimeoutMs) {
-    reaped = waitpid(child, &status, WNOHANG);
-    if (reaped == child) break;
-    if (reaped < 0 && errno != EINTR) {
-      ADD_FAILURE() << "waitpid() failed: " << strerror(errno);
-      return -1;
-    }
+  while (elapsed_ms < timeout_ms) {
+    pid_t reaped = waitpid(child, status, WNOHANG);
+    if (reaped == child) return reaped;
+    if (reaped < 0 && errno != EINTR) return -1;
     usleep(kChildPollMs * 1000);
     elapsed_ms += kChildPollMs;
+  }
+  return 0;
+}
+
+int TrapHandlerFaultTest::ReapChild(pid_t child, size_t gpu_index) {
+  int status = 0;
+  pid_t reaped = WaitForChildExit(child, kChildTimeoutMs, &status);
+
+  if (reaped < 0) {
+    ADD_FAILURE() << "waitpid() failed: " << strerror(errno);
+    return -1;
   }
 
   if (reaped != child) {
     kill(child, SIGKILL);
-    waitpid(child, &status, 0);
+    reaped = WaitForChildExit(child, kChildKillGraceMs, &status);
+    if (reaped != child) {
+      ADD_FAILURE() << "Child for GPU " << gpu_index << " did not exit within "
+                    << kChildKillGraceMs << " ms of SIGKILL after a " << kChildTimeoutMs
+                    << " ms timeout; it is likely wedged in the kernel driver and the "
+                       "device may need a reset";
+      return -1;
+    }
     ADD_FAILURE() << "Child for GPU " << gpu_index << " timed out after " << kChildTimeoutMs
                   << " ms waiting for the memory fault event";
     return -1;
