@@ -298,11 +298,8 @@ HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefSetAddress_ModuleTexRef_A
 // set value on the AMD backend by design. The contract is the documented stub
 // behavior, not a CUDA-style round-trip.
 //
-// hipTexRefSetBorderColor/hipTexRefGetBorderColor are intentionally NOT tested:
-// the AMD runtime implements both with an unconditional assert(false) after the
-// image-support check (clr/hipamd/src/hip_texture.cpp), so calling them aborts
-// the whole test binary in assert-enabled builds. There is no defined contract
-// to assert until the runtime stores border-color state on the reference.
+// hipTexRefSetBorderColor/hipTexRefGetBorderColor are covered in the
+// texture_reference domain on a stack textureReference.
 // ---------------------------------------------------------------------------
 
 // The mipmap-parameter getters are stubbed to report hipErrorInvalidValue on this

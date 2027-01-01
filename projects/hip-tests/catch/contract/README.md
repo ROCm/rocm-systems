@@ -99,7 +99,7 @@ The first domains are:
 - `array3d`: 3D array allocation and 3D copy-to/from-array contracts
 - `texture`: texture and surface object creation and descriptor-introspection contracts
 - `driver_texture_object`: driver-style texture object creation and descriptor-introspection contracts
-- `texture_reference`: image-gated deprecated texture-reference scalar set/get contracts (address mode, filter mode, flags, format, max anisotropy)
+- `texture_reference`: image-gated deprecated texture-reference scalar set/get contracts (address mode, filter mode, flags, format, max anisotropy), plus border-color set/get accept/reject contracts
 - `texture_reference_symbol`: image-gated symbol-backed texture-reference bind, module-texref address/array round-trip, and deprecated mipmap-parameter setter/getter contracts
 - `context`: driver-style device and context query contracts
 - `context_mutation`: driver-style context create, set-current, push/pop, synchronize, and API-version contracts
