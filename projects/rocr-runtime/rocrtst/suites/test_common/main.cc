@@ -63,6 +63,7 @@
 #include "suites/functional/memory_copy_engine.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/concurrent_first_copy.h"
+#include "suites/functional/batch_copy_broadcast.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/self_modifying_code.h"
@@ -268,6 +269,13 @@ TEST(rocrtstFunc, MemoryFillTest) {
   if (!RunCustomTestProlog(&mf)) return;
   mf.MemoryFillTest();
   RunCustomTestEpilog(&mf);
+}
+
+TEST(rocrtstFunc, BatchCopyBroadcast_MisalignedDst) {
+  BatchCopyBroadcastTest bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.MisalignedDstFallsBackTest();
+  RunCustomTestEpilog(&bc);
 }
 
 TEST(rocrtstFunc, Concurrent_Init_Test) {
