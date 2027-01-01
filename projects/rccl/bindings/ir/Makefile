@@ -24,6 +24,9 @@
 #   - The RCCL CMake build has populated the hipify staging directory at
 #     $(BUILDDIR)/hipify (same headers librccl.so and CMake llvm_ir use).
 #     Example: cmake --build $(BUILDDIR) --target hipify_all
+#   - With ENABLE_ROCSHMEM_GIN=ON, also the rocSHMEM sdma/ headers the Anvil
+#     SDMA GIN backend compiles against:
+#     cmake --build $(BUILDDIR) --target copy_sdma_device_headers
 #
 
 # EMIT_LLVM_IR is the name before NCCL 2.32.6; it still applies when
@@ -70,6 +73,11 @@ LLVM_AS  ?= $(ROCM_LLVM)/bin/llvm-as
 # IR_ARCH (NCCL's unified IR architecture option) is accepted as an alias.
 IR_ARCH          ?= gfx950
 BITCODE_LIB_ARCH ?= $(IR_ARCH)
+# Additional architectures, as in CMakeLists.txt: every arch here, plus
+# BITCODE_LIB_ARCH, is emitted as $(LIBDIR)/librccl_device.<arch>.bc, e.g.
+#     make BITCODE_LIB_ARCH=gfx950 BITCODE_LIB_ARCHS="gfx942 gfx1250"
+BITCODE_LIB_ARCHS ?=
+RCCL_IR_BITCODE_ARCHS := $(BITCODE_LIB_ARCH) $(filter-out $(BITCODE_LIB_ARCH),$(BITCODE_LIB_ARCHS))
 
 # RCCL device APIs are C++17.
 BITCODE_CXX_STD  ?= gnu++17
@@ -78,6 +86,7 @@ BITCODE_CXX_STD  ?= gnu++17
 # Defined unconditionally so `clean` removes them whatever the knobs are
 # set to. The intermediates live under OBJDIR, which clean removes wholesale.
 FINAL_BC       := $(LIBDIR)/librccl_device.bc
+FINAL_BC_PER_ARCH := $(foreach a,$(RCCL_IR_BITCODE_ARCHS),$(LIBDIR)/librccl_device.$(a).bc)
 FINAL_LTO_IR   := $(LIBDIR)/librccl_device.ltoir
 
 WRAPPER_HEADER := $(INCDIR)/nccl_device_wrapper.h
@@ -85,6 +94,25 @@ WRAPPER_HEADER := $(INCDIR)/nccl_device_wrapper.h
 ##### Device API defines #####
 # Enable all ReduceCopy type and block-size combinations in generated IR.
 NCCL_DEVICE_DEFINES := -DNCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1
+
+##### GIN backends compiled into the device library #####
+# As in CMakeLists.txt: proxy always, Anvil SDMA when the RCCL build has
+# ENABLE_ROCSHMEM_GIN=ON, rocSHMEM GDA never (its QP code has no bitcode form).
+# That build's answer is NCCL_GIN_ANVIL_SDMA_AVAILABLE in its generated
+# rccl_gin_config.h. hipify_all does not stage the rocSHMEM sdma/ headers SDMA
+# needs, so check_hipify fails when they are missing rather than emit a
+# proxy-only bitcode for a library whose communicators run SDMA. A build tree
+# without that header falls back to whether the sdma/ headers are staged.
+# Override with RCCL_IR_GIN_ANVIL_SDMA=0|1.
+GIN_CONFIG_H    := $(HIPIFY_INC)/nccl_device/gin/rccl_gin_config.h
+SDMA_DEVICE_INC := $(INCDIR)/nccl_device/gin/anvil_sdma
+SDMA_DEVICE_HDR := $(SDMA_DEVICE_INC)/sdma/anvil_device.hpp
+RCCL_GIN_ANVIL_SDMA_AVAILABLE := $(lastword $(shell grep -s 'define NCCL_GIN_ANVIL_SDMA_AVAILABLE' '$(GIN_CONFIG_H)'))
+RCCL_IR_GIN_ANVIL_SDMA ?= $(or $(RCCL_GIN_ANVIL_SDMA_AVAILABLE),$(if $(wildcard $(SDMA_DEVICE_HDR)),1,0))
+NCCL_DEVICE_DEFINES += \
+	-DNCCL_GIN_PROXY_ENABLE=1 \
+	-DNCCL_GIN_ANVIL_SDMA_ENABLE=$(RCCL_IR_GIN_ANVIL_SDMA) \
+	-DNCCL_GIN_ROCSHMEM_GDA_ENABLE=0
 
 ##### Include paths #####
 # Match bindings/ir/CMakeLists.txt: compile against the hipify-staged
@@ -94,6 +122,9 @@ RCCL_INCLUDES := \
 	-I$(HIPIFY_INC) \
 	-I$(HIPIFY_INC)/nccl_device \
 	-I$(HIPIFY_DIR)/src/device
+ifeq ($(RCCL_IR_GIN_ANVIL_SDMA),1)
+RCCL_INCLUDES += -I$(SDMA_DEVICE_INC)
+endif
 
 ROCM_INCLUDES := \
 	-I$(ROCM_PATH)/include
@@ -106,6 +137,15 @@ check_hipify:
 		echo "Run the RCCL CMake build first to populate it, e.g.:" >&2; \
 		echo "  cmake -B $(BUILDDIR) -DNCCL_EMIT_LLVM_IR=ON $(RCCL_ROOT)" >&2; \
 		echo "  cmake --build $(BUILDDIR) --target hipify_all" >&2; \
+		exit 1; \
+	fi
+	@if [ "$(RCCL_IR_GIN_ANVIL_SDMA)" = 1 ] && [ ! -f "$(SDMA_DEVICE_HDR)" ]; then \
+		echo "ERROR: the Anvil SDMA GIN backend is on (RCCL_IR_GIN_ANVIL_SDMA=1;" \
+			"NCCL_GIN_ANVIL_SDMA_AVAILABLE=$(or $(RCCL_GIN_ANVIL_SDMA_AVAILABLE),?) in $(GIN_CONFIG_H))," \
+			"but rocSHMEM's sdma/ headers are not staged: $(SDMA_DEVICE_HDR)" >&2; \
+		echo "Stage them with the RCCL CMake build, e.g.:" >&2; \
+		echo "  cmake --build $(BUILDDIR) --target copy_sdma_device_headers" >&2; \
+		echo "or build the proxy backend only with RCCL_IR_GIN_ANVIL_SDMA=0." >&2; \
 		exit 1; \
 	fi
 
@@ -136,14 +176,15 @@ COMMON_CLANG_FLAGS := \
 	-x hip \
 	--rocm-path=$(ROCM_PATH) \
 	--offload-device-only \
-	--offload-arch=$(BITCODE_LIB_ARCH) \
 	$(RCCL_INCLUDES) $(ROCM_INCLUDES) \
 	-D__clang_llvm_bitcode_lib__ \
 	-D__CUDACC_EXTENDED_LAMBDA__ \
 	$(NCCL_DEVICE_DEFINES) \
 	-D__HIP_PLATFORM_AMD__=1
 
-CLANG_FLAGS := -c -emit-llvm -O1 $(COMMON_CLANG_FLAGS)
+# -funroll-loops: without it -O1 stamps every loop llvm.loop.unroll.disable, which binds the
+# consumer's (FlyDSL's) link, so constant-trip loops such as the SDMA packet writes stay rolled.
+CLANG_FLAGS := -c -emit-llvm -O1 -funroll-loops $(COMMON_CLANG_FLAGS)
 
 ##### opt passes #####
 # Internalize everything outside the public surface, then inline and drop
@@ -259,35 +300,47 @@ OPT_PASSES := --passes=internalize,inline,globaldce \
 	-internalize-public-api-list=$(RCCL_DEVICE_BC_PUBLIC_API)
 
 ##### Rules #####
-$(UNOPTIMIZED_BC): $(LLVM_SRC) $(LLVM_IMPL_HEADERS) $(WRAPPER_HEADER) check_hipify
-	@mkdir -p $(OBJDIR)
-	@echo "Generating unoptimized LLVM bitcode for $(BITCODE_LIB_ARCH)..."
-	$(CLANG) $(CLANG_FLAGS) $(LLVM_SRC) -o $@
+# One bitcode per architecture: $(1) = arch, $(2) = object dir, $(3) = final .bc.
+# The .ll round-trip keeps the inspection artifact; AMDGPU has no equivalent of
+# NCCL's 'nvvm-reflect-ftz' metadata cleanup, so it is emitted verbatim.
+define RCCL_IR_BITCODE_RULES
+$(2)/librccl_device.bc.unoptimized: $(LLVM_SRC) $(LLVM_IMPL_HEADERS) $(WRAPPER_HEADER) check_hipify
+	@mkdir -p $(2)
+	@echo "Generating unoptimized LLVM bitcode for $(1)..."
+	$$(CLANG) $$(CLANG_FLAGS) --offload-arch=$(1) $(LLVM_SRC) -o $$@
 
-$(OPTIMIZED_BC): $(UNOPTIMIZED_BC)
-	@echo "Optimizing LLVM bitcode (internalize/inline/globaldce)..."
-	$(OPT) $(OPT_PASSES) $< -o $@
+$(2)/librccl_device.bc.optimized: $(2)/librccl_device.bc.unoptimized
+	@echo "Optimizing LLVM bitcode for $(1) (internalize/inline/globaldce)..."
+	$$(OPT) $$(OPT_PASSES) $$< -o $$@
 
-# Round-trip through textual IR to keep the inspection artifact (.ll).
-# AMDGPU has no equivalent of NCCL's 'nvvm-reflect-ftz' metadata cleanup,
-# so the disassembled IR is emitted verbatim.
-$(LLVM_IR_FILE): $(OPTIMIZED_BC)
-	@echo "Disassembling bitcode -> textual LLVM IR..."
-	$(LLVM_DIS) $< -o $@
+$(2)/librccl_device.ll: $(2)/librccl_device.bc.optimized
+	@echo "Disassembling $(1) bitcode -> textual LLVM IR..."
+	$$(LLVM_DIS) $$< -o $$@
 
-$(FINAL_BC): $(LLVM_IR_FILE)
+$(3): $(2)/librccl_device.ll
 	@mkdir -p $(LIBDIR)
-	@echo "Assembling final bitcode -> $@"
-	$(LLVM_AS) $< -o $@
+	@echo "Assembling final bitcode -> $$@"
+	$$(LLVM_AS) $$< -o $$@
+endef
 
-llvm_ir: $(FINAL_BC) $(OPTIMIZED_BC) $(WRAPPER_HEADER)
+# BITCODE_LIB_ARCH keeps the historical paths; its per-arch name is a copy.
+$(eval $(call RCCL_IR_BITCODE_RULES,$(BITCODE_LIB_ARCH),$(OBJDIR),$(FINAL_BC)))
+$(foreach a,$(filter-out $(BITCODE_LIB_ARCH),$(RCCL_IR_BITCODE_ARCHS)),\
+  $(eval $(call RCCL_IR_BITCODE_RULES,$(a),$(OBJDIR)/$(a),$(LIBDIR)/librccl_device.$(a).bc)))
+
+$(LIBDIR)/librccl_device.$(BITCODE_LIB_ARCH).bc: $(FINAL_BC)
+	cp -f $< $@
+
+llvm_ir: $(FINAL_BC) $(OPTIMIZED_BC) $(FINAL_BC_PER_ARCH) $(WRAPPER_HEADER)
 	@echo "RCCL LLVM IR and bitcode generated successfully:"
 	@echo "  C++ Standard:      $(BITCODE_CXX_STD)"
 	@echo "  GPU Architecture:  $(BITCODE_LIB_ARCH)"
+	@echo "  GIN anvil_sdma:    $(RCCL_IR_GIN_ANVIL_SDMA)"
 	@echo "  Unoptimized BC:    $(UNOPTIMIZED_BC)"
 	@echo "  Optimized BC:      $(OPTIMIZED_BC)"
 	@echo "  LLVM IR (textual): $(LLVM_IR_FILE)"
 	@echo "  Final BC:          $(FINAL_BC)"
+	@echo "  Per-arch BC:       $(FINAL_BC_PER_ARCH)"
 	@echo "  Wrapper Header:    $(WRAPPER_HEADER)"
 
 else  # NCCL_EMIT_LLVM_IR == 0
@@ -364,8 +417,11 @@ endif
 
 build: llvm_ir ltoir
 
+# llvm_ir leaves per-arch files for archs not in its list: the ir-device suite
+# runs it once per ARCH against a CMake build's lib/, so such a file may be one
+# another build still serves. clean removes them all.
 clean:
-	rm -rf $(OBJDIR) $(FINAL_BC) $(FINAL_LTO_IR) $(WRAPPER_HEADER)
+	rm -rf $(OBJDIR) $(FINAL_BC) $(LIBDIR)/librccl_device.gfx*.bc $(FINAL_LTO_IR) $(WRAPPER_HEADER)
 
 .PHONY: llvm_ir ltoir build clean
 
