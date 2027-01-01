@@ -1750,8 +1750,8 @@ fence_all_queue_gates()
     }
 }
 
-void
-drain_all_queues_hw(uint64_t deadline_ns)
+bool
+drain_all_queues_hw(uint64_t soft_deadline_ns, uint64_t hard_deadline_ns)
 {
     // Teardown drain, race-free against concurrent hsa_queue_destroy. Snapshot
     // the states under the registry lock, release it, then per state take drain_mu
@@ -1764,23 +1764,40 @@ drain_all_queues_hw(uint64_t deadline_ns)
             if(itr.second) _states.emplace_back(itr.second);
     });
 
+    bool _retired = true;
     for(const auto& _state : _states)
     {
         auto _lk = std::unique_lock<std::mutex>{_state->drain_mu};
         if(!_state->rdid_valid) continue;  // destroyed under the same lock; skip
         const uint64_t _P = close_admission_and_snapshot_locked(*_state);
-        if(wait_queue_hw_drained_locked(*_state, _P, deadline_ns)) continue;
+        if(wait_queue_hw_drained_locked(*_state, _P, soft_deadline_ns)) continue;
 
-        // The shared budget ran out with packets still in flight on this queue. Not
-        // a loss by itself -- drain_for_teardown() reports any dispatch it strands --
-        // but it is where teardown spent the close budget.
-        ROCP_INFO << fmt::format(
-            "KFD dispatch-log: teardown HW drain of hsa_queue_t{{.id={}}} reached its deadline "
-            "before packets up to {} retired (read index {})",
-            _state->hsa_queue ? _state->hsa_queue->id : 0,
+        const uint64_t _id = _state->hsa_queue ? _state->hsa_queue->id : 0;
+        if(hard_deadline_ns > soft_deadline_ns)
+        {
+            // Tearing the stream down under a live kernel strands it and can fault the CP.
+            ROCP_WARNING << fmt::format(
+                "KFD dispatch-log: teardown HW drain of hsa_queue_t{{.id={}}} passed the close "
+                "budget before packets up to {} retired (read index {}); waiting up to {} ms "
+                "more",
+                _id,
+                _P,
+                __atomic_load_n(_state->real_rdid, __ATOMIC_ACQUIRE),
+                (hard_deadline_ns - soft_deadline_ns) / 1'000'000);
+            if(wait_queue_hw_drained_locked(*_state, _P, hard_deadline_ns)) continue;
+        }
+
+        _retired = false;
+        ROCP_WARNING << fmt::format(
+            "KFD dispatch-log: teardown HW drain of hsa_queue_t{{.id={}}} gave up before packets "
+            "up to {} retired (read index {}); the queue may be faulted or evicted. Its "
+            "unfinished dispatches emit no record, and the dispatch-log streams stay open until "
+            "process exit",
+            _id,
             _P,
             __atomic_load_n(_state->real_rdid, __ATOMIC_ACQUIRE));
     }
+    return _retired;
 }
 
 void
@@ -2563,9 +2580,10 @@ drain_signal_less_interceptor()
 }
 
 void
-drain_signal_less_queues_hw(uint64_t deadline_ns)
+drain_signal_less_queues_hw(uint64_t soft_deadline_ns, uint64_t hard_deadline_ns)
 {
-    hsa::queue_interposition::drain_all_queues_hw(deadline_ns);
+    if(!hsa::queue_interposition::drain_all_queues_hw(soft_deadline_ns, hard_deadline_ns))
+        retain_kfd_reader_streams();
 }
 
 // Waits on the completion monitor's in-flight counter, which counts signal-less completions

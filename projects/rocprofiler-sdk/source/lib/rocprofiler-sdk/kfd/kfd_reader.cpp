@@ -336,10 +336,15 @@ state()
     return *_v;
 }
 
+// Latched by retain_kfd_reader_streams(); constant-initialized, so it outlives
+// every static destructor that could reach stop_reader().
+std::atomic<bool> g_retain_streams = {false};
+
 // Tear a session down: unmap the RAW_MMAP mapping and close the stream fd. The
 // KFD owns the GTT backing, so there is nothing else to release from the SDK.
+// retain_stream abandons both to process exit instead (see retain_kfd_reader_streams).
 void
-teardown_session(dlog_session* s);
+teardown_session(dlog_session* s, bool retain_stream = false);
 
 // One-call, KFD-owned stream setup: OPEN_STREAM against the target process + GPU
 // with the requested ring size and RAW_MMAP, then validate the returned geometry
@@ -498,7 +503,7 @@ setup_session(int kfd, uint32_t gpu_id, dlog_session* s, bool* permanent = nullp
 }
 
 void
-teardown_session(dlog_session* s)
+teardown_session(dlog_session* s, bool retain_stream)
 {
     // Reset every per-session drain cursor so a slot reused after stop/restart
     // starts from a clean state. Leaving cursors set would carry rptr_init=true and
@@ -519,6 +524,13 @@ teardown_session(dlog_session* s)
     s->pollerr_active         = false;
     s->notify_read_err_logged = false;
 
+    if(retain_stream)
+    {
+        // Deliberate leak: the kernel releases both at process exit, never under live work.
+        s->smap      = MAP_FAILED;
+        s->stream_fd = -1;
+        return;
+    }
     if(s->smap != MAP_FAILED)
     {
         munmap(s->smap, s->smap_len);
@@ -776,11 +788,12 @@ stop_reader()
     // only shrink. The processor then drains what is left and exits.
     if(st.processor_thread.joinable()) st.processor_thread.join();
 
-    const size_t _n = st.session_count.load(std::memory_order_acquire);
+    const size_t _n      = st.session_count.load(std::memory_order_acquire);
+    const bool   _retain = g_retain_streams.load(std::memory_order_acquire);
     for(size_t i = 0; i < _n; ++i)
     {
         st.sessions[i].ready.store(false, std::memory_order_release);
-        teardown_session(&st.sessions[i]);
+        teardown_session(&st.sessions[i], _retain);
     }
     st.session_count.store(0, std::memory_order_release);
     st.any_session_ready.store(false, std::memory_order_release);
@@ -1516,6 +1529,18 @@ void
 stop_kfd_reader()
 {
     stop_reader();
+}
+
+void
+retain_kfd_reader_streams()
+{
+    g_retain_streams.store(true, std::memory_order_release);
+}
+
+bool
+kfd_reader_streams_retained()
+{
+    return g_retain_streams.load(std::memory_order_acquire);
 }
 
 bool
