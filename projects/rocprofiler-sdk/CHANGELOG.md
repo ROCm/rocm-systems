@@ -23,6 +23,11 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 **API:**
 
+  - Dispatch replacement for kernel replay (beta):
+    - New `app_dispatch` and `replay_set_dispatch` members of `rocprofiler_callback_tracing_kernel_replay_data_t`, with the new `rocprofiler_kernel_replay_dispatch_t` struct and `rocprofiler_kernel_replay_dispatch_cb_t` typedef. `app_dispatch` describes the dispatch the application submitted, including its kernel argument address. During PASS `PHASE_ENTER`, `replay_set_dispatch` makes the current pass submit a different kernel object, kernel argument buffer, grid, workgroup, cluster and segment sizes.
+    - Tools can set `ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER` to finish each restore before the next PASS callback writes device buffers or starts tracing.
+    - The pass's packet keeps the application's packet type, header and fences, including gfx1250 cluster dispatches. Snapshot and restore, injected profiling packets, the dispatch id and the deferred completion are unchanged.
+
 - Added `pipe_id` to the kernel dispatch completion records, `rocprofiler_callback_tracing_kernel_dispatch_data_t` and `rocprofiler_buffer_tracing_kernel_dispatch_record_t`: the hardware pipe the kernel ran on (the pipe its completion was reported on), counted from 0. It is reported for dispatches that complete through KFD dispatch-log signal-less completion (`ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS=1`), and is `ROCPROFILER_KERNEL_DISPATCH_PIPE_ID_NONE` (-1) otherwise, including on every `ROCPROFILER_KERNEL_DISPATCH_ENQUEUE` callback.
 - `rocprofiler_synchronize_context` (experimental) waits until records have been written for
     already-submitted GPU operations and then flushes the context's buffers, so it replaces a
@@ -33,6 +38,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 **rocprofv3 (CLI):**
 
+  - Multi-SIMD thread trace on gfx1250 (beta): `--att-remap`, with `--replay-mode kernel`, hands each traced dispatch to the remapper (`projects/remapper`), which rewrites the kernel so the traced WGP runs the same work on every replay pass, traces SIMD 0 to 3 of it, and ends the loop with the application's own dispatch. `--att-remap-options`, `--att-remap-library` and `--att-remap-merge` configure it; the per-pass traces are merged after the run.
 - rocpd schema bumped to 3.1.1 with a `pipe_id` column on `rocpd_kernel_dispatch` and the `kernels` data view (-1 if unknown). The rocpd CSV, Perfetto, and OTF2 conversions report it for databases of schema 3.1.1 or later; Perfetto and OTF2 leave it out when the pipe is unknown.
 
 ### Changed

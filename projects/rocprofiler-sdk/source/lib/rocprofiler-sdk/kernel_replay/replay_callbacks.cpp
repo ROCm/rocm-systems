@@ -30,6 +30,7 @@
 #include "lib/rocprofiler-sdk/context/context.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue.hpp"
 #include "lib/rocprofiler-sdk/hsa/rocprofiler_packet.hpp"
+#include "lib/rocprofiler-sdk/kernel_replay/dispatch_override.hpp"
 #include "lib/rocprofiler-sdk/kernel_replay/local_context.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/tracing/tracing.hpp"
@@ -38,7 +39,6 @@
 
 #include <atomic>
 #include <cstddef>
-#include <type_traits>
 
 namespace rocprofiler
 {
@@ -56,20 +56,15 @@ replay_service_configured_flag()
     return *_v;
 }
 
-// Extract bits [last:first] from x. Mirrors the helper in hsa/queue.cpp, including its guard for a
-// mask spanning the full width of Integral, where the shift below would otherwise be undefined.
-template <typename Integral>
-constexpr Integral
-bit_extract(Integral x, int first, int last)
+// The pass a tool may currently replace the dispatch of: set only while that pass's PASS
+// PHASE_ENTER callbacks run, so replay_set_dispatch fails outside that window.
+struct pass_dispatch_slot
 {
-    static_assert(std::is_integral<Integral>::value, "Integral type required");
+    const replay_plan_t*                    plan     = nullptr;
+    std::optional<hsa::rocprofiler_packet>* override = nullptr;
+};
 
-    const auto num_bits = static_cast<size_t>(last - first + 1);
-    const auto mask     = (num_bits >= sizeof(Integral) * 8)
-                              ? ~Integral{0}
-                              : static_cast<Integral>((Integral{1} << num_bits) - 1);
-    return (x >> first) & mask;
-}
+thread_local pass_dispatch_slot* tl_pass_dispatch = nullptr;
 
 bool
 context_has_kernel_replay(const tracing::context_t* ctx)
@@ -136,9 +131,9 @@ has_registered_replay_context()
 }
 
 rocprofiler_kernel_dispatch_info_t
-make_dispatch_info(const hsa::Queue&              queue,
-                   const hsa::rocprofiler_packet& pkt,
-                   rocprofiler_dispatch_id_t      dispatch_id)
+make_dispatch_info(const hsa::Queue&                           queue,
+                   const rocprofiler_kernel_replay_dispatch_t& dispatch,
+                   rocprofiler_dispatch_id_t                   dispatch_id)
 {
     constexpr auto kernel_dispatch_info_rt_size =
         common::compute_runtime_sizeof<rocprofiler_kernel_dispatch_info_t>();
@@ -150,49 +145,11 @@ make_dispatch_info(const hsa::Queue&              queue,
 
     info.agent_id = CHECK_NOTNULL(queue.get_agent().get_rocp_agent())->id;
 
-    const auto& original_packet = pkt.kernel_dispatch;
-    const auto  packet_type     = bit_extract(original_packet.header,
-                                         HSA_PACKET_HEADER_TYPE,
-                                         HSA_PACKET_HEADER_TYPE + HSA_PACKET_HEADER_WIDTH_TYPE - 1);
-
-#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
-    if(packet_type == HSA_PACKET_TYPE_VENDOR_SPECIFIC)
-    {
-        const auto& ext_packet = pkt.ext_kernel_dispatch;
-        if(ext_packet.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH
-#    if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
-           || ext_packet.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD
-#    endif
-        )
-        {
-            info.kernel_id            = code_object::get_kernel_id(ext_packet.kernel_object);
-            info.private_segment_size = ext_packet.private_segment_size;
-            info.group_segment_size   = ext_packet.group_segment_size;
-            info.workgroup_size       = {ext_packet.workgroup_size_x,
-                                   ext_packet.workgroup_size_y,
-                                   ext_packet.workgroup_size_z};
-            info.grid_size            = {static_cast<uint32_t>(ext_packet.cluster_count_x) *
-                                  static_cast<uint32_t>(ext_packet.cluster_size_x) *
-                                  static_cast<uint32_t>(ext_packet.workgroup_size_x),
-                              static_cast<uint32_t>(ext_packet.cluster_count_y) *
-                                  static_cast<uint32_t>(ext_packet.cluster_size_y) *
-                                  static_cast<uint32_t>(ext_packet.workgroup_size_y),
-                              static_cast<uint32_t>(ext_packet.cluster_count_z) *
-                                  static_cast<uint32_t>(ext_packet.cluster_size_z) *
-                                  static_cast<uint32_t>(ext_packet.workgroup_size_z)};
-            return info;
-        }
-    }
-#else
-    (void) packet_type;
-#endif
-
-    const auto& s             = pkt.kernel_dispatch;
-    info.kernel_id            = code_object::get_kernel_id(s.kernel_object);
-    info.private_segment_size = s.private_segment_size;
-    info.group_segment_size   = s.group_segment_size;
-    info.workgroup_size       = {s.workgroup_size_x, s.workgroup_size_y, s.workgroup_size_z};
-    info.grid_size            = {s.grid_size_x, s.grid_size_y, s.grid_size_z};
+    info.kernel_id            = code_object::get_kernel_id(dispatch.kernel_object);
+    info.private_segment_size = dispatch.private_segment_size;
+    info.group_segment_size   = dispatch.group_segment_size;
+    info.workgroup_size       = dispatch.workgroup_size;
+    info.grid_size            = dispatch.grid_size;
     return info;
 }
 
@@ -201,7 +158,8 @@ options_rejection(const rocprofiler_kernel_replay_options_t* options)
 {
     if(options == nullptr) return nullptr;
 
-    constexpr auto known_flags = device_flag | pinned_flag | pageable_flag | disk_flag;
+    constexpr auto known_flags = device_flag | pinned_flag | pageable_flag | disk_flag |
+                                 ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER;
     if((options->flags & ~known_flags) != 0) return "it has an unknown flag";
     if((options->flags & (pageable_flag | disk_flag)) != 0)
         return "this SDK cannot keep a snapshot in pageable host memory or on disk yet";
@@ -214,9 +172,10 @@ capture_mode_for(const rocprofiler_kernel_replay_options_t* options)
     using memory_snapshot::capture_mode;
     if(options_rejection(options) != nullptr) return std::nullopt;
     if(options == nullptr) return capture_mode::automatic;
-    if(options->flags == device_flag) return capture_mode::force_gpu;
-    if(options->flags == pinned_flag) return capture_mode::force_pinned;
-    if(options->flags == (device_flag | pinned_flag)) return capture_mode::gpu_then_pinned;
+    const auto placement = options->flags & (device_flag | pinned_flag);
+    if(placement == device_flag) return capture_mode::force_gpu;
+    if(placement == pinned_flag) return capture_mode::force_pinned;
+    if(placement == (device_flag | pinned_flag)) return capture_mode::gpu_then_pinned;
     return capture_mode::automatic;
 }
 
@@ -242,11 +201,21 @@ execute_config_phase_enter(const hsa::Queue&              queue,
         return plan;
     }
 
+    const auto app_dispatch = describe_dispatch(pkt);
+    if(!app_dispatch)
+    {
+        ROCP_WARNING << "kernel replay: dispatch " << dispatch_id
+                     << " has an unsupported packet or unrepresentable grid, skipping replay";
+        return plan;
+    }
+    plan.app_dispatch = *app_dispatch;
     plan.config_data =
         common::init_public_api_struct(rocprofiler_callback_tracing_kernel_replay_data_t{});
-    plan.config_data.dispatch_info = make_dispatch_info(queue, pkt, dispatch_id);
+    plan.config_data.dispatch_info = make_dispatch_info(queue, plan.app_dispatch, dispatch_id);
     common::init_public_api_struct(plan.options);
     plan.config_data.replay_options = &plan.options;
+    plan.app_packet                 = pkt;
+    plan.config_data.app_dispatch   = &plan.app_dispatch;
 
     tracing::execute_phase_enter_callbacks(config_contexts,
                                            thr_id,
@@ -321,9 +290,10 @@ execute_config_phase_exit(const replay_plan_t& plan,
 {
     if(plan.config_contexts.empty()) return;
 
-    auto config_contexts = plan.config_contexts;
-    auto extern_corr_ids = plan.external_correlation_ids;
-    auto config_data     = plan.config_data;
+    auto config_contexts     = plan.config_contexts;
+    auto extern_corr_ids     = plan.external_correlation_ids;
+    auto config_data         = plan.config_data;
+    config_data.app_dispatch = &plan.app_dispatch;
 
     tracing::execute_phase_exit_callbacks(config_contexts,
                                           extern_corr_ids,
@@ -368,13 +338,20 @@ execute_pass_phase_enter(const replay_plan_t&    plan,
     // They are only legal while armed, so bracket the tool callback with the arm window.
     pass_data.replay_start_context = &replay_local_enable_context;
     pass_data.replay_stop_context  = &replay_local_disable_context;
+    pass_data.app_dispatch         = &plan.app_dispatch;
+    pass_data.replay_set_dispatch  = &replay_set_dispatch;
 
     // Disarm through a scope guard: execute_phase_enter_callbacks can throw (std::out_of_range from
     // an .at() lookup, or a throwing tool callback), and the armed flag must not leak past this
     // call.
     {
+        auto slot = pass_dispatch_slot{&plan, &out_pass_state.dispatch_override};
         set_toggles_armed(true);
-        const auto _disarm = common::scope_destructor{[]() { set_toggles_armed(false); }};
+        tl_pass_dispatch   = &slot;
+        const auto _disarm = common::scope_destructor{[]() {
+            set_toggles_armed(false);
+            tl_pass_dispatch = nullptr;
+        }};
         tracing::execute_phase_enter_callbacks(out_pass_state.contexts,
                                                thr_id,
                                                internal_corr_id,
@@ -398,6 +375,7 @@ execute_pass_phase_exit(const replay_plan_t&  plan,
     pass_data.dispatch_info = plan.config_data.dispatch_info;
     pass_data.current_pass  = current_pass;
     pass_data.total_passes  = plan.indefinite ? 0 : plan.total_passes;
+    pass_data.app_dispatch  = &plan.app_dispatch;
 
     // Carry the replay_continue chosen so far (config default or a PASS PHASE_ENTER override) so
     // the tool sees the current value and may replace it here
@@ -414,6 +392,34 @@ execute_pass_phase_exit(const replay_plan_t&  plan,
     pass_state.replay_continue = pass_data.replay_continue;
     pass_state.user_data =
         pass_state.contexts.empty() ? plan.user_data : pass_state.contexts.front().user_data;
+}
+
+rocprofiler_status_t
+replay_set_dispatch(const rocprofiler_kernel_replay_dispatch_t* dispatch)
+{
+    auto* slot = tl_pass_dispatch;
+    if(slot == nullptr) return ROCPROFILER_STATUS_ERROR_CONTEXT_ERROR;
+
+    if(dispatch == nullptr)
+    {
+        slot->override->reset();
+        return ROCPROFILER_STATUS_SUCCESS;
+    }
+
+    // Validate the size prefix before reading any fields of an older tool's record.
+    auto packet = hsa::rocprofiler_packet{};
+    auto status = build_dispatch_packet(slot->plan->app_packet, *dispatch, packet);
+    if(status != ROCPROFILER_STATUS_SUCCESS) return status;
+
+    // The loader indexes these by descriptor and removes them when the executable unloads.
+    const auto kernel = code_object::locate_kernel(dispatch->kernel_object);
+    if(!kernel || kernel->agent != slot->plan->config_data.dispatch_info.agent_id)
+        return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    if(kernel->segment_size > 0 && dispatch->kernarg_address == nullptr)
+        return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+
+    *slot->override = packet;
+    return ROCPROFILER_STATUS_SUCCESS;
 }
 
 bool

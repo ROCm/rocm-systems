@@ -15,7 +15,8 @@ narrower slice of it through its own command-line option.
 Decoupling replay from counter collection is the point of the design: a tool can use replay for
 hardware counters, kernel timing statistics, PC sampling, thread trace, SPM, or anything else, and
 it decides per pass which of its services are active. ``rocprofv3`` wires replay to dispatch counter
-collection only; SPM, PC sampling, and thread trace require a custom tool (see
+collection, and, with ``--att-remap``, to the remapper's per-pass dispatch and thread trace; SPM, PC
+sampling, and mixing services across passes require a custom tool (see
 :ref:`kernel-replay-sdk-api` and the ``samples/kernel_replay/`` examples).
 
 Replay is **not** a dedicated counting service mutually exclusive with ordinary dispatch counting.
@@ -60,17 +61,25 @@ typedef struct rocprofiler_callback_tracing_kernel_replay_data_t
     uint64_t                           size;
     rocprofiler_kernel_dispatch_info_t dispatch_info;   // always populated by the SDK
 
-    // [CONFIG] tool-provided; the tool sets these during CONFIG PHASE_ENTER
-    rocprofiler_kernel_replay_pass_count_cb_t replay_pass_count;
-    rocprofiler_kernel_replay_continue_cb_t   replay_continue;
-
     // [PASS] read-only, populated by the SDK
     uint64_t current_pass;    // 0-indexed
     uint64_t total_passes;    // 0 for an indefinite loop
 
+    // [CONFIG] tool-provided; the tool sets these during CONFIG PHASE_ENTER
+    rocprofiler_kernel_replay_pass_count_cb_t replay_pass_count;
+    rocprofiler_kernel_replay_continue_cb_t   replay_continue;
+
     // [PASS] SDK-provided; the tool calls these during PASS PHASE_ENTER
     rocprofiler_kernel_replay_context_cb_t replay_start_context;
     rocprofiler_kernel_replay_context_cb_t replay_stop_context;
+
+    // [CONFIG] SDK-owned snapshot options, writable during CONFIG PHASE_ENTER
+    rocprofiler_kernel_replay_options_t* replay_options;
+
+    // [CONFIG/PASS] read-only, populated by the SDK: the dispatch the application submitted
+    const rocprofiler_kernel_replay_dispatch_t* app_dispatch;
+    // [PASS] SDK-provided; the tool calls it during PASS PHASE_ENTER
+    rocprofiler_kernel_replay_dispatch_cb_t     replay_set_dispatch;
 } rocprofiler_callback_tracing_kernel_replay_data_t;
 ```
 
@@ -203,6 +212,45 @@ own callback on each submit; a tool that increments it blindly will emit a diffe
 pass. Use `current_pass` (or `replay_pass` on counter records) as the reliable per-pass
 discriminator, not the external correlation ID.
 
+### Replacing a pass's dispatch
+
+A pass normally resubmits the application's packet. A tool that needs a pass to run something
+else, for example a rewritten copy of the kernel that reads extra kernel arguments or runs on a
+padded grid, calls `replay_set_dispatch` during `PASS` `PHASE_ENTER`:
+
+```c
+rocprofiler_kernel_replay_dispatch_t dispatch = *payload->app_dispatch;
+dispatch.kernel_object   = rewritten_kernel_object;   // loaded through HSA by the tool
+dispatch.kernarg_address = tool_kernargs;             // valid until PASS PHASE_EXIT
+dispatch.grid_size.x    *= 2;
+payload->replay_set_dispatch(&dispatch);
+```
+
+- **One pass at a time.** A pass that does not call it submits the application's dispatch; `NULL`
+  clears a replacement made earlier in the same callback.
+- **Same packet type.** The SDK builds the pass's packet from the application's, keeping its type,
+  header, fences and dependency signal. An ordinary dispatch packet takes `cluster_size`
+  {0, 0, 0}; a gfx1250 extended dispatch packet takes a nonzero `cluster_size` and a grid that is a
+  whole number of clusters, and its cluster counts are recomputed. HIP on gfx1250 submits ordinary
+  launches as extended packets with `cluster_size` {1, 1, 1}, so start from `app_dispatch`.
+- **Validated.** The kernel object must belong to a code object loaded through HSA on the replayed
+  agent, so the SDK knows its kernel id; sizes must be nonzero and fit the packet; a kernel with
+  kernel arguments needs a `kernarg_address`. A rejected call returns
+  `ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT`.
+- **Nothing else changes.** Snapshot and restore, the profiling packets injected around the
+  kernel, the dispatch id and the deferred application completion all behave as for any pass.
+  Services observing the pass see the replacement's kernel id and geometry; the payload's
+  `dispatch_info` keeps describing the application's dispatch.
+- **The application keeps the last pass's output**, so let the final pass submit the application's
+  dispatch.
+
+`app_dispatch` describes what the application submitted, including its `kernarg_address`, which
+stays unchanged until the loop ends. A tool copies the application's kernel arguments from there
+when its replacement extends them. Inside the replay callbacks, move memory with host writes or
+`hsa_memory_copy`, as the snapshot does: launching work on an application queue from a callback
+deadlocks against the replay lock. `tests/kernel-replay-dispatch/` loads a substitute kernel,
+replaces one pass with its own kernel arguments and a doubled grid, and checks the result.
+
 ## Configuring the service
 
 Configuring the service is an ordinary callback tracing subscription. Doing so also switches on the
@@ -288,18 +336,29 @@ separate kernel replay Doxygen group. A walkthrough for tool authors is
 
 ```bash
 rocprofv3 --pmc <counters...> --replay-mode kernel --kernel-replay-beta-enabled -- <app>
+rocprofv3 --att --att-remap --replay-mode kernel --kernel-replay-beta-enabled -- <app>
 ```
 
-- `--replay-mode kernel` requires `--pmc` and `--kernel-replay-beta-enabled`, and the CLI fails with a diagnostic if either is missing. `--kernel-replay-beta-enabled` on its own fails the same way, because it acknowledges the beta rather than selecting replay.
+- Kernel replay requires `--kernel-replay-beta-enabled` and either `--pmc` or `--att` with
+  `--att-remap`. The CLI rejects combining counters and thread trace under replay.
+  Passing `--kernel-replay-beta-enabled` alone fails unless an input-file job selects kernel replay.
 - The tool library creates the kernel replay context when the flag is given, and not otherwise.
-- There is no pass-count knob. The tool derives the pass count from the number of counter groups
-  collectable on the dispatch's agent and returns it from `replay_pass_count`.
-- The flag does not wire `replay_continue` or the localized start/stop context callbacks.
+- There is no pass-count knob. With `--pmc` the tool derives the pass count from the number of
+  counter groups collectable on the dispatch's agent. With `--att-remap` the remapper runs an
+  indefinite loop: at every `PASS` `PHASE_ENTER` the tool submits the plan's dispatch through
+  `replay_set_dispatch`, and `replay_continue` follows the plan. A traced pass runs between the
+  start and stop of a device thread trace context configured for its SIMD: the tool starts it at
+  `PASS` `PHASE_ENTER` and stops it at `PASS` `PHASE_EXIT`. Only dispatches the thread trace
+  kernel filters select are remapped.
+- With `--pmc` the flag does not wire `replay_continue` or the localized start/stop context
+  callbacks.
 - Without the flag, multiple `--pmc` groups continue to use application replay, where the whole
   application is re-run once per group.
 
 JSON counter records include a `replay_pass` field. CSV `counter_collection.csv` does **not** add a
-`Replay_Pass` column. See {ref}`using-kernel-replay-rocprofv3`.
+`Replay_Pass` column. With `--att-remap`, thread trace output is written and decoded once per pass, into
+`ui_output_agent_<agent>_dispatch_<dispatch>_pass_<pass>/`, which also holds a
+`replay_target.json` naming the pass's target. See {ref}`using-kernel-replay-rocprofv3`.
 
 ## Source reference
 
@@ -317,6 +376,8 @@ All paths are relative to `projects/rocprofiler-sdk/`.
 | Dispatch info population | `source/lib/rocprofiler-sdk/kernel_replay/replay_callbacks.cpp` | `make_dispatch_info()` |
 | Operation name/id queries | `source/lib/rocprofiler-sdk/kernel_replay/kernel_replay.cpp` | `name_by_id()`, `id_by_name()` |
 | Localized context callbacks | `source/lib/rocprofiler-sdk/kernel_replay/local_context.cpp` | `replay_local_enable_context()`, `replay_local_disable_context()` |
+| Dispatch replacement | `source/lib/rocprofiler-sdk/kernel_replay/dispatch_override.cpp` | `describe_dispatch()`, `build_dispatch_packet()`; setter `replay_set_dispatch()` in `replay_callbacks.cpp` |
+
 | Replay loop and dispatch-id reservation | `source/lib/rocprofiler-sdk/hsa/queue.cpp` | `WriteInterceptor` |
 | Tool-side subscription | `source/lib/rocprofiler-sdk-tool/tool.cpp` | `kernel_replay_callback()`, `kernel_replay_pass_count_callback()` |
 | Tool-side flag | `source/lib/rocprofiler-sdk-tool/config.hpp` | `kernel_replay` |

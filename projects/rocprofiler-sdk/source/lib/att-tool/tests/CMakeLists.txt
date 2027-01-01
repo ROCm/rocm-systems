@@ -5,7 +5,7 @@ rocprofiler_deactivate_clang_tidy()
 
 include(GoogleTest)
 
-set(ROCPROFILER_ATT_TOOL_TEST_SOURCES "code.cpp")
+set(ROCPROFILER_ATT_TOOL_TEST_SOURCES "code.cpp" "att_code_object.cpp")
 
 add_executable(att-tool-tests)
 

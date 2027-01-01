@@ -83,9 +83,21 @@ TEST(kernel_replay_options, honored_options_have_no_rejection)
     }
 }
 
+TEST(kernel_replay_options, restore_order_is_independent_of_snapshot_placement)
+{
+    for(auto placement : {uint64_t{0}, device_flag, pinned_flag, device_flag | pinned_flag})
+    {
+        const auto normal = options(placement);
+        const auto early =
+            options(placement | ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER);
+        EXPECT_EQ(kr::options_rejection(&early), nullptr);
+        EXPECT_EQ(kr::capture_mode_for(&early), kr::capture_mode_for(&normal));
+    }
+}
+
 TEST(kernel_replay_options, an_unknown_flag_is_rejected)
 {
-    const auto unknown = options(uint64_t{1} << 4);
+    const auto unknown = options(uint64_t{1} << 5);
     const auto mixed   = options(pinned_flag | (uint64_t{1} << 40));
     EXPECT_FALSE(kr::capture_mode_for(&unknown).has_value());
     EXPECT_FALSE(kr::capture_mode_for(&mixed).has_value());
@@ -94,7 +106,7 @@ TEST(kernel_replay_options, an_unknown_flag_is_rejected)
 
 TEST(kernel_replay_options, pageable_and_disk_are_not_supported_yet)
 {
-    const auto unknown = options(uint64_t{1} << 4);
+    const auto unknown = options(uint64_t{1} << 5);
     for(auto flags :
         {pageable_flag, disk_flag, device_flag | disk_flag, pinned_flag | pageable_flag})
     {

@@ -85,7 +85,8 @@ Cast ``record.payload`` to ``rocprofiler_callback_tracing_kernel_replay_data_t*`
    * - ``ROCPROFILER_KERNEL_REPLAY_PASS``
      - ``PHASE_ENTER``
      - Read ``current_pass`` / ``total_passes``. Optionally call
-       ``replay_start_context`` / ``replay_stop_context``.
+       ``replay_start_context`` / ``replay_stop_context``, and
+       ``replay_set_dispatch`` to submit a different dispatch on this pass.
    * - ``ROCPROFILER_KERNEL_REPLAY_PASS``
      - ``PHASE_EXIT``
      - Pass complete; ``replay_continue`` (if set) runs after this.
@@ -141,6 +142,26 @@ collecting them together hits the documented clock-gating conflict. ``rocprofv3`
 SPM or PC sampling together with kernel replay — that requires a custom tool. Do not call the global
 ``rocprofiler_start_context`` / ``rocprofiler_stop_context`` from inside the replay loop: that would
 leak into non-replayed dispatches.
+
+Replacing a pass's dispatch
+---------------------------
+
+``app_dispatch`` (CONFIG and PASS) describes the dispatch the application submitted, including its
+kernel argument address. During PASS ``PHASE_ENTER``, ``replay_set_dispatch`` makes the current pass
+submit a different dispatch: another kernel object, kernel argument buffer, grid, workgroup, cluster
+and segment sizes.
+
+* It applies to the current pass only; ``NULL`` clears it.
+* The packet keeps the application's type, header and fences. A gfx1250 cluster dispatch stays a
+  cluster dispatch, with its cluster counts recomputed from the new grid.
+* The kernel object must come from a code object loaded through HSA on the replayed agent, and the
+  kernel argument memory must stay valid until PASS ``PHASE_EXIT``.
+* Snapshot and restore, injected profiling packets, the dispatch id and the deferred completion
+  signal are unchanged. Services see the replacement's kernel id and geometry.
+* Set ``ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER`` in
+  ``replay_options->flags`` during CONFIG ``PHASE_ENTER`` to complete each restore before
+  PASS ``PHASE_ENTER``. This lets the callback update device buffers for the replacement.
+* Both members were appended to the payload; check that ``size`` covers them before use.
 
 Doxygen
 -------
