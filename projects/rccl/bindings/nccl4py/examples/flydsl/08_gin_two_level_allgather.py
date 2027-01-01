@@ -48,9 +48,10 @@ default (``auto``) does that up to ``ONE_STEP_RANKS`` ranks over SDMA.
 In one step ``--copy store`` leaves GIN out: CTAs store each chunk into the
 peer's window through its LSA pointer, then raise a flag there. That skips the
 copy engine's start-up and the signal's atomic, so it is faster until the copy
-itself dominates. ``auto`` does it on gfx950 below ``STORE_BELOW``, as RCCL's
-own all-gather does on one node. Puts take one CTA in one step, unless
-``--max-blocks`` allows more: more CTAs were slower on MI355X and MI450.
+itself dominates, which is at a larger size on gfx950 than on gfx1250.
+``auto`` stores below ``STORE_BELOW`` on those two. Puts take one CTA in one
+step, and in two on gfx1250, unless ``--max-blocks`` allows more: more CTAs
+were slower there. In two steps on gfx950 they were faster.
 
 Every CTA finishes an all-gather before any starts the next, so the time is
 that of whole all-gathers and not of CTAs working on several at once. The
@@ -106,12 +107,12 @@ PUT_THREADS = 32
 MANY_HOSTS = 4
 # Up to this many ranks over SDMA, --steps auto puts to every rank directly.
 ONE_STEP_RANKS = 8
-# Where --copy auto stores rather than puts (measured on MI355X).
-STORE_ARCH = "gfx950"
-STORE_BELOW = 8 * MIB
+# Where --copy auto stores rather than puts: the GPU, and the contributions below this size
+# (measured with 8 ranks on one MI355X node and on two MI450 nodes).
+STORE_BELOW = {"gfx950": 8 * MIB, "gfx1250": MIB // 2}
 STORE_THREADS = 256
 STORE_MAX_BLOCKS = 64
-STORE_UNROLL = 8
+STORE_UNROLLS = (8, 4, 2, 1)
 # Kernel parameter block, int64 each. BASES: per CTA, the rail signal count
 # before this launch, then the host one. TIMES: per CTA, end tick, then start;
 # then the CTAs done with an all-gather, summed over this launch's.
@@ -139,19 +140,21 @@ def copy_for(copy, size, steps, arch, lsa_all):
     """``copy``, or what ``auto`` picks: stores need one step and every rank in the LSA team."""
     if copy != "auto":
         return copy
-    store = steps == 1 and lsa_all and arch.startswith(STORE_ARCH) and size < STORE_BELOW
-    return "store" if store else "sdma"
+    below = max((b for a, b in STORE_BELOW.items() if arch.startswith(a)), default=0)
+    return "store" if steps == 1 and lsa_all and size < below else "sdma"
 
 
 def store_shape(size, nranks):
     """(chunks, vector bytes, unroll) for a contribution of ``size`` bytes; each chunk has a CTA
-    per peer. The unrolled loop needs whole rounds of STORE_THREADS * STORE_UNROLL vectors."""
-    chunks = 1 if size < 8 * 1024 else 2 if size < 64 * 1024 else 4
+    per peer. A chunk is a whole number of rounds of STORE_THREADS * unroll vectors, or the loop
+    is not unrolled. Unrolling is worth more than CTAs, so small contributions stay whole."""
+    chunks = 1 if size < 64 * 1024 else 2 if size < 256 * 1024 else 4
     while chunks > 1 and chunks * (nranks - 1) > STORE_MAX_BLOCKS:
         chunks //= 2
-    vec = 16 if size // chunks % 16 == 0 else 8
-    whole = size // chunks % (STORE_THREADS * STORE_UNROLL * vec) == 0
-    return chunks, vec, STORE_UNROLL if whole else 1
+    chunk = size // chunks
+    vec = 16 if chunk % 16 == 0 else 8
+    return chunks, vec, next(u for u in STORE_UNROLLS
+                             if u == 1 or chunk % (STORE_THREADS * u * vec) == 0)
 
 
 @flyc.kernel
@@ -296,7 +299,7 @@ def _make_store(vec, unroll):
 
 
 _STORE = {(vec, unroll): _make_store(vec, unroll) for vec in (8, 16)
-          for unroll in (1, STORE_UNROLL)}
+          for unroll in STORE_UNROLLS}
 
 
 class TwoLevelRank:
@@ -425,7 +428,7 @@ def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_bloc
               copy):
     arch = torch.cuda.get_device_properties(rank % torch.cuda.device_count()).gcnArchName
     if max_blocks is None:
-        max_blocks = 1 if steps == 1 else MAX_BLOCKS
+        max_blocks = 1 if steps == 1 or arch.startswith("gfx1250") else MAX_BLOCKS
     g = TwoLevelRank(rank, nranks, local, uid, nranks * max(sizes), cross, max_blocks, steps)
     if copy == "store" and not g.lsa_all:
         g.close()
@@ -516,15 +519,16 @@ def main():
                          f"then inside each; auto: 1 up to {ONE_STEP_RANKS} ranks over sdma")
     ap.add_argument("--copy", choices=["auto", "sdma", "store"], default="auto",
                     help=f"sdma: GIN puts; store: CTAs store into the peers, without GIN, in one "
-                         f"step only; auto: store in one step on {STORE_ARCH} below "
-                         f"{human(STORE_BELOW)}, else sdma")
+                         "step only; auto: store in one step for small contributions ("
+                         + ", ".join(f"{a}: below {human(b)}" for a, b in STORE_BELOW.items())
+                         + "), else sdma")
     ap.add_argument("--min", type=int, default=8, help="smallest contribution per rank, bytes")
     ap.add_argument("--max", type=int, default=16 * MIB, help="largest contribution per rank")
     ap.add_argument("--sizes", help="comma-separated contributions (powers of two); overrides "
                     "--min and --max")
     ap.add_argument("--max-blocks", type=int, default=None,
                     help=f"most CTAs per contribution with puts, up to {MAX_BLOCKS} (default: "
-                         f"{MAX_BLOCKS}, or 1 in one step)")
+                         f"{MAX_BLOCKS}, or 1 in one step and on gfx1250)")
     ap.add_argument("--budget", type=int, default=2048 * MIB,
                     help="output bytes per size; sets the iteration count")
     ap.add_argument("--require", action="store_true",

@@ -333,7 +333,8 @@ def test_two_level_allgather_store_shape(monkeypatch):
         for size in (1 << i for i in range(3, 31)):
             chunks, vec, unroll = ag.store_shape(size, nranks)
             assert size % chunks == 0 and size // chunks % vec == 0
-            assert unroll == 1 or size // chunks % (ag.STORE_THREADS * unroll * vec) == 0
+            assert size // chunks % (ag.STORE_THREADS * unroll * vec) == 0 or unroll == 1
+            assert unroll == max(ag.STORE_UNROLLS) or size // chunks < 32 * 1024
             assert chunks * (nranks - 1) <= ag.STORE_MAX_BLOCKS
 
 
