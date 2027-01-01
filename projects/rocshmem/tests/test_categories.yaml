@@ -264,6 +264,7 @@ test_categories:
       - "qp_putnbi.*"
       - "sdma_pingpong_.*"
       - "sdma_putnbi.*"
+      - "sdma_single_producer_.*"
 
     labels:
       - "weekly"

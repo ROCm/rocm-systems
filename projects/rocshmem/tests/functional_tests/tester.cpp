@@ -95,6 +95,7 @@
 #if defined(USE_SDMA)
 #include "sdma_ping_pong_tester.hpp"
 #include "sdma_put_nbi_tester.hpp"
+#include "sdma_single_producer_tester.hpp"
 #endif
 
 #include "backend_bc.hpp"
@@ -1254,6 +1255,10 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
   case SdmaPutNbiPollTestType:
     test_name = "SDMA-Direct Put NBI Poll";
     testers.push_back(new SdmaPutNbiTester(args));
+    break;
+  case SdmaSingleProducerTestType:
+    test_name = "SDMA-Direct Single Producer";
+    testers.push_back(new SdmaSingleProducerTester(args));
     break;
 #endif
   default:
