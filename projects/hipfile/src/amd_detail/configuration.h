@@ -59,6 +59,10 @@ public:
     /// @brief Gets the size of the device stream pool
     /// @return the size of the device stream pool in bytes
     virtual size_t deviceStreamPoolSize() const noexcept;
+
+    /// @brief Checks if fallback I/O runs its device copies on hipFile's per-GPU bounce streams
+    /// @return true if the bounce streams are used (default), false if the copies run on the default stream
+    virtual bool fallbackBounceStreams() const noexcept;
 };
 
 }

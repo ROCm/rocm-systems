@@ -28,6 +28,11 @@ stream and then issues synchronous fallback I/O.
 To work around this issue, don't block a greatest-priority stream while hipFile
 I/O that may use the fallback path is in progress.
 
+Setting the ``HIPFILE_FALLBACK_BOUNCE_STREAMS`` environment variable to
+``false`` also avoids this issue: the fallback path then copies on the GPU's
+default stream, and hipFile neither creates nor reserves greatest-priority
+streams (see :doc:`/reference/hipFile-environment-variables`).
+
 Poor performance with GPU Virtual Functions
 ===========================================
 
