@@ -9,7 +9,9 @@
 Ranks are H hosts of L ranks each; world rank ``h * L + l``. Two communicators:
 
 * the world communicator, whose device communicator requires GIN proxy
-  (Anvil SDMA does not reach across hosts);
+  (``--cross proxy``; Anvil SDMA does not reach across hosts), or Anvil SDMA
+  on an MI450 fabric pod (``--cross sdma``; needs
+  ``RCCL_GIN_ANVIL_FABRIC_POD=1 RCCL_GIN_ANVIL_FABRIC_MEM=1``);
 * a per-host split (``color=h``), whose device communicator requires Anvil
   SDMA.
 
@@ -21,9 +23,9 @@ chunk, with its own signals and flags:
    peer's input, or overwrites its output, before the peer is ready;
 1. reduce-scatter inside the host: load chunk ``l`` of every local rank's
    input over LSA and sum it on the CUs;
-2. exchange that partial with rank ``l`` of every other host (proxy put +
-   signal on the world device communicator) and sum the H partials in host
-   order, so every host gets the same bits;
+2. exchange that partial with rank ``l`` of every other host (put + signal
+   on the world device communicator) and sum the H partials in host order,
+   so every host gets the same bits;
 3. share the final chunk with the other local ranks, either with Anvil SDMA
    put + signal on the per-host device communicator (``--share sdma``) or
    with LSA stores and flags (``--share lsa``).
@@ -40,10 +42,12 @@ the world communicator crosses "hosts" over the NIC):
 
     python 04_gin_two_level_allreduce.py --nranks 8 --fake-hosts 2
 
-Two real nodes, one launcher per node:
+Real nodes, one launcher per node, the same arguments on each:
 
     python 04_gin_two_level_allreduce.py --nranks 16 --nodes 2 --node-rank $N \\
-        --uid-file /shared/uid-$JOB
+        --rendezvous node0:29500
+
+Set GIN_HOST_OPS=1 on GPUs that torch has no kernels for (see gin_harness).
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import os
 import sys
 import time
 
@@ -67,14 +72,15 @@ from nccl.core.device import flydsl as rccl_fly
 from gin_harness import (BACKENDS, COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, MO_RELAXED, NET_BYTES,
                          GinRank, GinUnavailable, _clock, _halves, _launch_probe, _load_u64,
                          _put, _read_flag, _setup, _store_lsa_time, _u64, _wait, _write_flag,
-                         ops, run_ranks)
+                         add_node_args, node_kwargs, on_host, ops, run_ranks, work_device,
+                         zero_, zeros)
 
 KIB, MIB = 1 << 10, 1 << 20
 THREADS = 256
 VEC = 16                        # bytes per vector: 4 floats
 BLOCK_BYTES = 64 * KIB          # one CTA per this much of a chunk, up to MAX_BLOCKS
 MAX_LOCAL = 8
-MAX_HOSTS = 8
+MAX_HOSTS = 18                  # the fabric pod cap of 72 ranks at 4 per host
 FLAG_SET = MAX_BLOCKS * MAX_LOCAL * 8          # one flag per CTA and source rank
 FLAG_BYTES = 2 * FLAG_SET                       # stage 3 flags, then entry flags
 # One signal (or LSA flag) per CTA and source rank, so a peer already on the
@@ -85,9 +91,11 @@ SIZES = [4 * KIB, 64 * KIB, MIB, 16 * MIB, 64 * MIB]
 SKEW_TICKS = 200_000            # per step; 2 ms at the 100 MHz counter
 BENCH_WARM = 20                 # untimed iterations that absorb launch skew
 PIPELINED = 8                   # iterations per launch in the pipelined checks
+PERIOD = 17                     # every rank's input repeats with this period
 PROXY = nccl.NcclGinType(BACKENDS["proxy"])
 SDMA = nccl.NcclGinType(BACKENDS["sdma"])
 SHARES = ("sdma", "lsa")
+CROSS = {"proxy": PROXY, "sdma": SDMA}
 
 # Device-resident state, int64, advanced by the kernel (no host round trip).
 # Per CTA, iterations so far, which is the count each source's signal or flag
@@ -343,8 +351,9 @@ def blocks_for(chunk_bytes):
 
 
 def reference(nranks, n, device):
-    """Sum over ranks of ``inputs(r)``, exact in fp32 (as is every scale of it the kernel uses)."""
-    return sum(inputs(r, n, device) for r in range(nranks))
+    """Sum over ranks of ``inputs(r)``, exact in fp32: one PERIOD summed, then tiled."""
+    period = sum(inputs(r, PERIOD, device) for r in range(nranks))
+    return period[torch.arange(n, device=device) % PERIOD]
 
 
 def scale(step):
@@ -354,24 +363,27 @@ def scale(step):
 
 def inputs(rank, n, device):
     i = torch.arange(n, dtype=torch.int64, device=device)
-    return (((i * 7 + rank * 13) % 17) - 8).to(torch.float32)
+    return (((i * 7 + rank * 13) % PERIOD) - 8).to(torch.float32)
 
 
 class TwoLevelRank:
-    """World communicator (GIN proxy) plus a per-host split (GIN Anvil SDMA)."""
+    """World communicator (GIN proxy or SDMA) plus a per-host split (GIN Anvil SDMA)."""
 
     calibrate_clock = GinRank.calibrate_clock
 
-    def __init__(self, rank, nranks, local, uid, max_bytes, say=lambda msg: None):
+    def __init__(self, rank, nranks, local, uid, max_bytes, barrier, cross="proxy",
+                 say=lambda msg: None):
         if nranks % local or not 2 <= local <= MAX_LOCAL or nranks // local > MAX_HOSTS:
             raise ValueError(f"{nranks} ranks in hosts of {local}")
+        cross_type = CROSS[cross]
         # Before any communicator, so every rank stops here and none waits on a peer.
-        for gin_type in (PROXY, SDMA):
+        for gin_type in dict.fromkeys((cross_type, SDMA)):
             rccl_fly.check_gin_backend(gin_type)
         self.rank, self.nranks, self.local = rank, nranks, local
         self.hosts = nranks // local
         self.h, self.l = divmod(rank, local)
         self.max_bytes = max_bytes
+        self.world_barrier = barrier
         self.device = torch.device("cuda", rank % torch.cuda.device_count())
         torch.cuda.set_device(self.device)
         self.world = nccl.Communicator.init(nranks=nranks, rank=rank, unique_id=uid)
@@ -380,24 +392,27 @@ class TwoLevelRank:
         say("host communicator up")
         self.types = dict(world=sorted(t.name for t in self.world.properties.available_gin_types),
                           host=sorted(t.name for t in self.host.properties.available_gin_types))
-        for comm, want, name in ((self.world, PROXY, "world"), (self.host, SDMA, "host")):
+        for comm, want, name in ((self.world, cross_type, "world"), (self.host, SDMA, "host")):
             if not comm.device_api_support or want not in comm.properties.available_gin_types:
                 types = self.types[name]
                 self.host.destroy()
                 self.world.destroy()
+                hint = (" (SDMA across hosts needs an MI450 fabric pod and"
+                        " RCCL_GIN_ANVIL_FABRIC_POD=1 RCCL_GIN_ANVIL_FABRIC_MEM=1)"
+                        if name == "world" and want == SDMA else "")
                 raise GinUnavailable(f"rank {rank}: {name} communicator has GIN {types}, "
-                                     f"needs {want.name}")
+                                     f"needs {want.name}{hint}")
 
         chunk_max = max_bytes // local
         self.hbuf = nccl.torch.empty(2 * max_bytes + FLAG_BYTES, dtype=torch.uint8,
                                      device=self.device)
-        self.hbuf.zero_()
+        zero_(self.hbuf)
         self.wbuf = nccl.torch.empty(2 * self.hosts * chunk_max, dtype=torch.uint8,
                                      device=self.device)
         self.hwin = self.host.register_window(self.hbuf)
         self.wwin = self.world.register_window(self.wbuf)
         say("windows registered")
-        self.wdev = self.world.create_dev_comm(requirements=self._reqs(PROXY, WORLD_SIGNALS))
+        self.wdev = self.world.create_dev_comm(requirements=self._reqs(cross_type, WORLD_SIGNALS))
         say("world device communicator up")
         self.hdev = self.host.create_dev_comm(requirements=self._reqs(SDMA, HOST_SIGNALS))
         say("host device communicator up")
@@ -405,15 +420,14 @@ class TwoLevelRank:
         nbytes = _nccl_bindings.dev_comm_dtype.itemsize
         self.wdc = self._device_copy(self.wdev, nbytes)
         self.hdc = self._device_copy(self.hdev, nbytes)
-        self.wnet = torch.zeros(MAX_BLOCKS * NET_BYTES, dtype=torch.uint8, device=self.device)
-        self.hnet = torch.zeros(MAX_BLOCKS * NET_BYTES, dtype=torch.uint8, device=self.device)
-        self.coop = torch.zeros(MAX_BLOCKS * COOP_BYTES, dtype=torch.uint8, device=self.device)
-        self.times = torch.zeros(MAX_BLOCKS * NTIMES, dtype=torch.int64, device=self.device)
-        self.state = torch.zeros(STATE_LEN, dtype=torch.int64, device=self.device)
-        self.ref = torch.zeros(max_bytes // 4, dtype=torch.float32, device=self.device)
-        self.out = torch.zeros(max(WORLD_SIGNALS, HOST_SIGNALS, 64), dtype=torch.int64,
-                               device=self.device)
-        self.bar = torch.zeros(1, dtype=torch.int32, device=self.device)
+        self.wnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
+        self.hnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
+        self.coop = zeros(MAX_BLOCKS * COOP_BYTES, torch.uint8, self.device)
+        self.times = zeros(MAX_BLOCKS * NTIMES, torch.int64, self.device)
+        self.state = zeros(STATE_LEN, torch.int64, self.device)
+        self.ref = zeros(max_bytes // 4, torch.float32, self.device)
+        self.out = zeros(max(WORLD_SIGNALS, HOST_SIGNALS, 64), torch.int64, self.device)
+        self.filled = None
         params = [0] * NPARAMS
         params[P_WDC], params[P_WNET] = self.wdc.data_ptr(), self.wnet.data_ptr()
         params[P_HDC], params[P_HNET] = self.hdc.data_ptr(), self.hnet.data_ptr()
@@ -459,22 +473,26 @@ class TwoLevelRank:
         return dict(rank=rank, nranks=nranks, lsa_size=lsa_size)
 
     def _check_layout(self):
-        """Both devcomms see the ranks and LSA teams this example assumes."""
-        want = dict(world=(self.rank, self.nranks, self.local),
-                    host=(self.l, self.local, self.local))
-        for name, (rank, nranks, lsa) in want.items():
+        """Ranks as expected; world LSA whole hosts, and one host when NCCL_HOSTID splits it."""
+        split = bool(os.environ.get("NCCL_HOSTID"))
+        for name, rank, nranks in (("world", self.rank, self.nranks),
+                                   ("host", self.l, self.local)):
             got = self.probe[name]
-            if (got["rank"], got["nranks"], got["lsa_size"]) != (rank, nranks, lsa):
+            lsa = got["lsa_size"]
+            if name == "host" or split:
+                lsa_ok, want = lsa == self.local, f"{self.local}"
+            else:
+                lsa_ok, want = lsa > 0 and lsa % self.local == 0, f"whole hosts of {self.local}"
+            if (got["rank"], got["nranks"]) != (rank, nranks) or not lsa_ok:
                 raise RuntimeError(f"{name} devcomm reads rank {got['rank']}/{got['nranks']} "
-                                   f"LSA {got['lsa_size']}, expected {rank}/{nranks} LSA {lsa}")
+                                   f"LSA {lsa}, expected {rank}/{nranks} and LSA {want}")
 
     # -- host steps ---------------------------------------------------------
 
     def barrier(self):
-        """Every rank of every host; the launcher's barrier spans one node only."""
+        """Every rank of every node, once this rank's GPU work is done."""
         torch.cuda.synchronize()
-        self.world.allreduce(self.bar, self.bar, nccl.NcclRedOp.SUM)
-        torch.cuda.synchronize()
+        self.world_barrier.wait()
 
     def shape(self, nbytes):
         chunk = nbytes // self.local
@@ -485,10 +503,14 @@ class TwoLevelRank:
 
     def prepare(self, nbytes):
         n = nbytes // 4
-        self.hbuf[:nbytes].view(torch.float32).copy_(inputs(self.rank, n, self.device))
-        self.hbuf[self.max_bytes:self.max_bytes + nbytes].zero_()
-        self.ref[:n].copy_(reference(self.nranks, n, self.device))
-        self.state[WRONG] = 0
+        if self.filled != nbytes:
+            work = work_device(self.device)
+            self.inputs = inputs(self.rank, n, work)
+            self.ref[:n].copy_(reference(self.nranks, n, work))
+            self.filled = nbytes
+        self.hbuf[:nbytes].view(torch.float32).copy_(self.inputs)
+        zero_(self.hbuf[self.max_bytes:self.max_bytes + nbytes])
+        zero_(self.state[WRONG:WRONG + 1])
 
     def launch(self, nbytes, share, skew=0, iters=1, warm=0, verify=False):
         chunk_vecs, sub_vecs, nb = self.shape(nbytes)
@@ -511,8 +533,8 @@ class TwoLevelRank:
 
     def mismatches(self, nbytes):
         """Wrong elements in the last iteration's output."""
-        want = self.ref[:nbytes // 4] * scale(self.iterations - 1)
-        return int((self.output(nbytes) != want).sum())
+        want = on_host(self.ref[:nbytes // 4]) * scale(self.iterations - 1)
+        return int((on_host(self.output(nbytes)) != want).sum())
 
     def wrong_in_kernel(self):
         """Wrong elements the in-kernel check saw, over every verified iteration."""
@@ -530,7 +552,7 @@ class TwoLevelRank:
 
     def stage_us(self, nb, iters):
         """Per stage, the slowest CTA's mean over ``iters`` iterations, in us."""
-        t = self.times.view(MAX_BLOCKS, NTIMES)[:nb].max(dim=0).values.tolist()
+        t = on_host(self.times).view(MAX_BLOCKS, NTIMES)[:nb].max(dim=0).values.tolist()
         return [v / iters / self.tick_hz * 1e6 for v in t]
 
     def close(self):
@@ -543,14 +565,14 @@ class TwoLevelRank:
         self.world.destroy()
 
 
-def rank_main(rank, nranks, uid, backend, barrier, local, sizes, shares, soak_rounds,
+def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, shares, soak_rounds,
               bench_iters, verbose):
     def say(msg):
         if verbose:
             print(f"[rank {rank} {time.strftime('%H:%M:%S')}] {msg}", file=sys.stderr, flush=True)
 
     say("init")
-    g = TwoLevelRank(rank, nranks, local, uid, max(sizes), say)
+    g = TwoLevelRank(rank, nranks, local, uid, max(sizes), barrier, cross, say)
     failures = []
 
     def expect(name, ok):
@@ -566,7 +588,8 @@ def rank_main(rank, nranks, uid, backend, barrier, local, sizes, shares, soak_ro
         """
         g.prepare(nbytes)
         if corrupt_input and rank == 0:
-            g.hbuf[:nbytes].view(torch.float32)[-1] += 1
+            last = g.hbuf[:nbytes].view(torch.float32)[-1:]
+            last.copy_(last.cpu() + 1)
         g.barrier()
         g.launch(nbytes, share, skew, iters=iters, verify=True)
         g.barrier()
@@ -599,7 +622,8 @@ def rank_main(rank, nranks, uid, backend, barrier, local, sizes, shares, soak_ro
                f"and {every} in the kernel over {PIPELINED} iterations",
                final == 1 and every == PIPELINED)
     final, _ = run(nbytes, shares[0])
-    g.output(nbytes)[(rank * 131) % (nbytes // 4)] += 1
+    elem = g.output(nbytes)[(rank * 131) % (nbytes // 4):][:1]
+    elem.copy_(elem.cpu() + 1)
     expect(f"control: one corrupted element counted as {g.mismatches(nbytes) - final}",
            g.mismatches(nbytes) == final + 1)
 
@@ -621,7 +645,7 @@ def rank_main(rank, nranks, uid, backend, barrier, local, sizes, shares, soak_ro
             for share in shares:
                 g.prepare(nbytes)
                 g.barrier()
-                g.times.zero_()
+                zero_(g.times)
                 nb = g.launch(nbytes, share, iters=BENCH_WARM + bench_iters, warm=BENCH_WARM)
                 g.barrier()
                 bad = g.mismatches(nbytes)
@@ -651,11 +675,9 @@ def main():
                     help="ranks per host (default: nranks / fake-hosts / nodes)")
     ap.add_argument("--fake-hosts", type=int, default=1,
                     help="split each node into this many hosts by setting NCCL_HOSTID per rank")
-    ap.add_argument("--nodes", type=int, default=1)
-    ap.add_argument("--node-rank", type=int, default=0)
-    ap.add_argument("--uid-file", default=None,
-                    help="shared-filesystem path for the unique id when --nodes > 1; it must "
-                         "not exist yet, and node 0 removes it at the end")
+    add_node_args(ap)
+    ap.add_argument("--cross", choices=sorted(CROSS), default="proxy",
+                    help="GIN backend of stage 2, across hosts (sdma: MI450 fabric pod only)")
     ap.add_argument("--share", default=",".join(SHARES), help="stage 3 modes: sdma,lsa")
     ap.add_argument("--sizes", default=",".join(str(s) for s in SIZES), help="bytes")
     ap.add_argument("--soak-rounds", type=int, default=200)
@@ -686,15 +708,17 @@ def main():
             return {}
         return {"NCCL_HOSTID": f"two-level-host-{r // local}"}
 
-    # Communicators get every listed backend that reaches all their ranks (the
-    # world: proxy; each host: SDMA and proxy); each devcomm pins the one it uses.
-    env = {"RCCL_GIN_TYPE_LIST": "{},{}".format(BACKENDS["proxy"], BACKENDS["sdma"])}
+    # List only the backends this run uses: --cross and SDMA. If a listed backend
+    # cannot connect (proxy on a node whose NICs cannot reach the GPUs), RCCL turns
+    # GIN off for the whole communicator. Each devcomm pins the one it uses.
+    gin_types = dict.fromkeys((CROSS[args.cross], SDMA))
+    env = {"RCCL_GIN_TYPE_LIST": ",".join(str(int(t)) for t in gin_types)}
     print(f"===== two-level allreduce: {args.nranks} ranks, {args.nranks // local} hosts of "
-          f"{local}, stage 3 over {', '.join(shares)} =====", flush=True)
+          f"{local}, stage 2 over {args.cross}, stage 3 over {', '.join(shares)} =====", flush=True)
     res = run_ranks(rank_main, args.nranks, None, timeout=args.timeout, env=env,
-                    nodes=args.nodes, node_rank=args.node_rank, uid_file=args.uid_file,
-                    rank_env=rank_env, local=local, sizes=sizes, shares=shares,
-                    soak_rounds=args.soak_rounds, bench_iters=args.bench, verbose=args.verbose)
+                    rank_env=rank_env, local=local, cross=args.cross, sizes=sizes, shares=shares,
+                    soak_rounds=args.soak_rounds, bench_iters=args.bench, verbose=args.verbose,
+                    **node_kwargs(args))
     statuses = {s for s, _ in res.values()}
     if statuses == {"unavailable"} and not args.require:
         print(f"SKIP: {next(iter(res.values()))[1]}")
