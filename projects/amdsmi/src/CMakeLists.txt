@@ -218,7 +218,7 @@ if(BUILD_BOTH_LIBS OR BUILD_SHARED_LIBS)
 else()
     set(AMDSMI_PACKAGE_HAS_SHARED FALSE CACHE INTERNAL "amd_smi package installs the shared library")
 endif()
-if(BUILD_BOTH_LIBS OR NOT BUILD_SHARED_LIBS)
+if(_AMD_SMI_INSTALL_STATIC)
     set(AMDSMI_PACKAGE_HAS_STATIC TRUE CACHE INTERNAL "amd_smi package installs the static library")
 else()
     set(AMDSMI_PACKAGE_HAS_STATIC FALSE CACHE INTERNAL "amd_smi package installs the static library")
@@ -447,7 +447,9 @@ if(BUILD_PYTHON_WHEEL)
 endif()
 ## Add the install directives for the runtime library.
 set(_INSTALL_TARGETS ${AMD_SMI} amdsminic)
-if(BUILD_BOTH_LIBS)
+# Install the static archive only when it is a shipped library, not when it is
+# built only to link tests or examples (see _AMD_SMI_INSTALL_STATIC above).
+if(_AMD_SMI_INSTALL_STATIC)
     list(APPEND _INSTALL_TARGETS ${AMD_SMI}_static)
 endif()
 install(
