@@ -12,6 +12,7 @@
 #include <hsa/hsa_ext_amd.h>  // hsa_amd_portable_export_dmabuf (DMA-BUF export)
 #include <unistd.h>
 #include "checks.h"
+#include "ipcsocket.h"  // ncclIpcFd
 
 #ifndef CU_STREAM_WRITE_VALUE_DEFAULT
 #define CU_STREAM_WRITE_VALUE_DEFAULT 0
@@ -249,6 +250,18 @@ extern int64_t ncclParamDmaBufEnable();
 
 // Handle type used for cuMemCreate()
 extern CUmemAllocationHandleType ncclCuMemHandleType;
+
+// Exports a POSIX fd the caller owns and must close, dup'ing a runtime-cached fd.
+// ncclIpcFd, not int: callers hold ncclIpcFd, which is intptr_t on Windows.
+ncclResult_t ncclCuMemExportPosixFd(ncclIpcFd* fd, CUmemGenericAllocationHandle handle);
+// As above, but a failed export returns an error without a warning, for handles expected to fail.
+ncclResult_t ncclCuMemExportPosixFdQuiet(ncclIpcFd* fd, CUmemGenericAllocationHandle handle);
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+// Whether ptr lies in a cuMem (VMM) allocation rather than in hipMalloc memory.
+bool ncclIsCuMemPtr(CUdeviceptr ptr);
+// cuMemGetHandleForAddressRange for a DMA-BUF fd the caller owns and must close, dup'ing a runtime-cached fd.
+CUresult ncclCuMemGetDmaBufFd(int* fd, CUdeviceptr ptr, size_t size, unsigned long long flags);
+#endif
 
 ncclResult_t rocmLibraryInit(void);
 

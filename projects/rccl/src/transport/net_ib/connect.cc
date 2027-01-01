@@ -1980,9 +1980,8 @@ ib_recv:
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
         if (ncclCuMemEnable()) {
           NCCLCHECKGOTO(ncclMemAlloc((void**)&rCommDev->gpuFlush.gpuFlushGpuMem, sizeof(int)), ret, cumem_flush_hsa);
-          CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&rCommDev->gpuFlush.dmabuf_fd,
-                                                    (CUdeviceptr)rCommDev->gpuFlush.gpuFlushGpuMem, sizeof(int),
-                                                    CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0),
+          CUCHECKGOTO(ncclCuMemGetDmaBufFd(&rCommDev->gpuFlush.dmabuf_fd,
+                                           (CUdeviceptr)rCommDev->gpuFlush.gpuFlushGpuMem, sizeof(int), 0),
                       ret, cumem_flush_hsa);
           NCCLCHECKGOTO(
             wrap_ibv_reg_dmabuf_mr(&rCommDev->gpuFlush.gpuMr, rCommDev->base.pd, 0, sizeof(int),

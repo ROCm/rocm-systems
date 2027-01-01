@@ -81,6 +81,13 @@ struct ProxyShmFakes {
 extern ProxyShmFakes g_shm;
 
 extern int g_cuMemEnabled, g_cuMemHostEnabled;
+// Counts ncclCuMemExportPosixFd calls. Without it a direct cuMemExportToShareableHandle
+// at the call site would land on the same hip hook and no test could tell.
+extern int g_cuMemExportPosixFdCalls;
+// Non-success makes ncclCuMemExportPosixFd fail as the wrapper's own checks do, before any hip call.
+extern ncclResult_t g_cuMemExportPosixFdResult;
+// g_ipc.inits as seen by the last ncclCuMemExportPosixFd call, so a test can order the export after a socket init.
+extern int g_ipcInitsAtExport;
 extern int g_threadNames;
 extern bool g_proxyDiagEnabled;
 extern int g_profOpStarts, g_profCtrlStarts, g_profCtrlStops;

@@ -133,8 +133,7 @@ static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool forceNo
   // [RCCL] Direct call: hipified to hipMemGetHandleForAddressRange on HIP at build time.
   // Same pattern as transport/net.cc and transport/coll_net.cc; the pfn_* driver
   // pointers used on the NVIDIA path are not populated on ROCm (cudawrap.cc excluded).
-  CUresult status =
-    cuMemGetHandleForAddressRange((void*)fd, (CUdeviceptr)addr, alignedSize, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0);
+  CUresult status = ncclCuMemGetDmaBufFd(fd, (CUdeviceptr)addr, alignedSize, 0);
 #else
   CUresult status = pfn_cuMemGetHandleForAddressRange((void*)fd, (CUdeviceptr)addr, alignedSize,
                                                       CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0);

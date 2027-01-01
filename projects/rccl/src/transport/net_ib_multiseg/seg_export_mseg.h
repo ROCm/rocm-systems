@@ -66,8 +66,7 @@ static inline ncclResult_t rcclIbSegExportNext(const struct rcclIbSegWalkState* 
   int fd = rcclHostSegmentFdLookup(exportBase, exportLen, &e->fdOffset);
   if (fd == RCCL_HOST_SEGMENT_FD_DUP_FAILED) return ncclSystemError;
   if (fd < 0) {
-    CUCHECK(cuMemGetHandleForAddressRange((void*)&fd, (CUdeviceptr)exportBase, exportLen,
-                                          CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0));
+    CUCHECK(ncclCuMemGetDmaBufFd(&fd, (CUdeviceptr)exportBase, exportLen, 0));
     e->exported = true;
   }
   e->fd = fd;

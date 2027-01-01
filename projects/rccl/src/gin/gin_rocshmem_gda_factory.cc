@@ -1529,8 +1529,12 @@ int rocshmem_gin_reg_mr_vmm(rocshmem_gin_qp_set_t qp_set, void* addr, size_t siz
     static size_t page_size = sysconf(_SC_PAGESIZE);
     size_t aligned_size = (size + page_size - 1) & ~(page_size - 1);
 
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+    hipError_t err = ncclCuMemGetDmaBufFd(&fd, (hipDeviceptr_t)addr, aligned_size, 0);
+#else
     hipError_t err =
       hipMemGetHandleForAddressRange((void*)&fd, (hipDeviceptr_t)addr, aligned_size, hipMemRangeHandleTypeDmaBufFd, 0);
+#endif
     if (err == hipSuccess && fd >= 0) {
 #if 0
       // iova=0: offset-based addressing, no baseAddr needed on device side.
