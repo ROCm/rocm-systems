@@ -813,15 +813,20 @@ class GpuAgent : public GpuAgentInt {
 
   double historical_clock_ratio_;
 
-  // @brief Offset (in GPU ticks) between the packet timestamp clock and the
-  // GPUClockCounter from GetClockCounters.  Non-zero on Windows and WSL (DXG),
-  // where the two GPU clock domains share frequency but differ in epoch (AQL
-  // ahead of the calibration on Windows, behind it on WSL).  Detected from the
-  // first translated timestamp that proves a mismatch (on Linux builds, by
-  // Driver::GetTimestampEpochOffset); zero on native Linux / KFD (clocks match).
-  // Sign follows the mismatch direction: positive on Windows (AQL leads the
-  // calibration), negative on WSL/DXG (AQL lags it).
+  // @brief Offset (in GPU ticks) between the packet timestamp clock and
+  // GetClockCounters' GPUClockCounter; zero when they share an epoch.  Positive
+  // on Windows (AQL leads the calibration), negative where AQL lags it: WSL/DXG,
+  // and native KFD after s2idle (the SDMA/CP counter resets, GOLDEN_TSC does
+  // not).  Detected via Driver::GetTimestampEpochOffset from the first
+  // translated timestamp that proves a mismatch.
   int64_t gpu_clock_offset_;
+
+  // @brief os::SuspendedTimeNanos() when gpu_clock_offset_ was last derived, seeded
+  // at construction so it means "since this agent existed".  Each s2idle restarts
+  // the packet clock from a later zero, so an offset derived before a suspend
+  // under-states the real lag by the wall gap between the two resumes and has to be
+  // re-derived.  Written with gpu_clock_offset_ under t1_lock_.
+  uint64_t gpu_clock_offset_suspend_ns_;
 
   // @brief s_memrealtime nominal clock frequency
   uint64_t wallclock_frequency_;

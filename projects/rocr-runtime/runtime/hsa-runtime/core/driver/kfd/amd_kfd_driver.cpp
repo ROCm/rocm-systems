@@ -1062,13 +1062,12 @@ hsa_status_t KfdDriver::GetClockCounters(uint32_t node_id, HsaClockCounters* clo
   return HSA_STATUS_SUCCESS;
 }
 
-// Native Linux (KFD): packet timestamps and GetClockCounters share an epoch, so
-// there is no offset.
-//
-// WSL (DXG): the AQL timestamp clock can lag D3DKMT's GPUClockCounter by hours, so
-// every completed packet looks older than t0 and was reported as invalid (zero
-// duration).  A tick that predates t0 by more than the time elapsed since t0 is an
-// epoch offset, not an early timestamp; take the just-completed tick as "now".
+// The packet clock can lag GetClockCounters' GPUClockCounter by an epoch: on WSL
+// (DXG) always, on native KFD after s2idle resets the SDMA/CP counter while
+// GOLDEN_TSC runs through suspend.  Every completed packet then looks older than
+// t0 and is reported as invalid (zero duration).  A tick that predates t0 by more
+// than the time elapsed since t0 is an epoch offset, not an early timestamp; take
+// the just-completed tick as "now".
 //
 // With lag L, a packet completing at Tc (since t0) and first translated at Tq has
 // t0 - raw_tick = L - Tc and t1 - t0 = Tq, so detection needs Tc + Tq < L:
@@ -1085,19 +1084,59 @@ hsa_status_t KfdDriver::GetClockCounters(uint32_t node_id, HsaClockCounters* clo
 // calibration clock, and sampling the CP clock would need a GPU timestamp packet
 // plus a blocking wait at profiling-enable on the DXG path.  The robust fix -
 // reporting a GPUClockCounter in the CP epoch (as PAL does on native Windows) -
-// belongs in librocdxg/KMD, where the epoch is known.
+// belongs in librocdxg/KMD, where the epoch is known.  On native KFD the equivalent
+// fix belongs in amdgpu: carry the SDMA/CP counter across resume, or report a
+// GPUClockCounter in its epoch.
+//
+// L is fixed on WSL but not on native KFD, where it is the GPU uptime at the most
+// recent resume: every s2idle restarts the packet clock from a later zero, so L
+// grows with each cycle.  For an agent that lives through a suspend the window above
+// is much tighter than it looks.  Just after the resume Tc and Tq are both measured
+// from t0 and both are about the age of the agent, L - t0.GPUClockCounter, so
+// Tc + Tq < L collapses to L < 2 * t0.GPUClockCounter: detection only succeeds while
+// uptime at resume is under twice the uptime at agent creation.  A process started
+// soon after boot never satisfies that, and a process started after the resume (the
+// shape #18330 reports) always does, since then Tc and Tq are seconds and L is the
+// whole uptime.
+//
+// @p resumed cuts through this.  The window test is only a proxy for "the packet
+// clock restarted"; a suspend observed on the host (os::SuspendedTimeNanos) is direct
+// evidence of the same thing, so when it is set the heuristic is skipped and the
+// just-completed tick anchors the new epoch against a fresh calibration.  The
+// raw_tick < t0 guard does not apply on that path, deliberately: a tick at or after
+// t0 is precisely the case the window test cannot reach, and after a resume the new
+// epoch's ticks cross t0 within the agent's own age.  The caller only sets @p resumed
+// for such a tick once it has latched an offset (see ClockEpochOffsetLocked), so the
+// tick was already being shifted - by a stale offset - and re-anchoring replaces a
+// wrong correction with a current one rather than moving a tick that was right.
+//
+// Two costs come with that.  A suspend that did not restart the packet clock turns an
+// offset that was exact into one biased by Tq - Tc, the delay from packet completion
+// to translation, since *offset below measures the lag against a calibration taken
+// now; microseconds for a prompt read, seconds for a deferred batch, against the
+// whole inter-resume gap if the stale offset were kept instead.  And the blind spot:
+// a deferred packet that completed before the suspend is stamped in the old epoch yet
+// looks like any other tick, so anchoring on it places the new epoch against the old
+// one.  Nothing on the host distinguishes the two.
 hsa_status_t KfdDriver::GetTimestampEpochOffset(uint32_t node_id, uint64_t raw_tick,
                                                 const HsaClockCounters& t0,
-                                                HsaClockCounters* t1,
+                                                HsaClockCounters* t1, bool resumed,
                                                 int64_t* offset) const {
   assert(t1 && offset);
   *offset = 0;
-  if (!core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg() || raw_tick == 0 ||
-      raw_tick >= t0.GPUClockCounter)
+  if (raw_tick == 0) return HSA_STATUS_SUCCESS;
+  if (resumed) {
+    // The epochs are known to differ; only the size of the gap is in question, and a
+    // fresh pair is what measures it.
+    if (GetClockCounters(node_id, t1) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
+    *offset = int64_t(raw_tick) - int64_t(t1->GPUClockCounter);
     return HSA_STATUS_SUCCESS;
+  }
+  // Below here only the heuristic runs, and only a tick that predates t0 can feed it.
+  if (raw_tick >= t0.GPUClockCounter) return HSA_STATUS_SUCCESS;
   // t1 only advances, so if the check below already fails against the current t1, a
-  // fresh sample (a D3DKMT round trip) cannot make it pass.  Skip it so callers that
-  // keep asking in the not-found window do not pay a calibration per timestamp.
+  // fresh sample cannot make it pass.  Skip it so callers that keep asking in the
+  // not-found window do not pay a calibration per timestamp.
   if (t0.GPUClockCounter - raw_tick <= t1->GPUClockCounter - t0.GPUClockCounter)
     return HSA_STATUS_SUCCESS;
   if (GetClockCounters(node_id, t1) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;

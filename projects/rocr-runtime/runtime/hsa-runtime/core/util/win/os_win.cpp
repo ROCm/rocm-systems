@@ -372,6 +372,14 @@ uint64_t TimeNanos() {
   return (uint64_t)((double)current.QuadPart / PerformanceFrequency * 1e9);
 }
 
+uint64_t SuspendedTimeNanos() {
+  // Not reported here.  The only caller is the KFD epoch-offset path; on Windows the
+  // offset is detected from the translated time instead (the _WIN32 block in
+  // GpuAgent::TranslateTimeLocked), which needs no suspend signal.  Returning zero
+  // keeps that path at "no suspend observed", i.e. detect once as before.
+  return 0;
+}
+
 static inline int memProtToOsProt(MemProt prot) {
   switch (prot) {
     case MEM_PROT_NONE:
