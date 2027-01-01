@@ -210,7 +210,17 @@ int ReadSysfsStr(std::string path, std::string* retStr) {
     LOG_ERROR(oss);
     return ret;
   }
+  errno = 0;
   ss << fs.rdbuf();
+  // An empty file sets failbit too, but leaves errno at 0.
+  if (ss.fail() && errno != 0) {
+    ret = errno;
+    errno = 0;
+    oss << __PRETTY_FUNCTION__ << " | Fail | Cause: file opened but could not be read"
+        << " | SYSFS file: " << path << " | Returning: " << std::strerror(ret) << " |";
+    LOG_ERROR(oss);
+    return ret;
+  }
   fs.close();
 
   *retStr = ss.str();

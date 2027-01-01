@@ -40,6 +40,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
 
+- **Fixed `amdsmi_get_temp_metric()` returning `AMDSMI_STATUS_UNEXPECTED_DATA` for a temperature sensor the GPU does not support**.  
+  - Reading a temperature, fan, power or voltage sensor that the driver lists but can't read now returns the status of the read error, such as `AMDSMI_STATUS_NOT_SUPPORTED`.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
