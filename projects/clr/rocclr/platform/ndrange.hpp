@@ -146,6 +146,10 @@ struct LaunchParams {
       grid_[2] = global_[2] / local_[2];
     }
 
+    if (!CheckWorkGroupCount(device)) {
+      validConfig_ = false;
+    }
+
     // If cluster parameters is set, then check if it is divisble by grid (total blocks).
     if (clusterX > 1 || clusterY > 1 || clusterZ > 1) {
       if (!CheckClusterDivisibility(clusterX, clusterY, clusterZ)) {
@@ -178,6 +182,10 @@ struct LaunchParams {
     }
     return true;
   }
+
+  //! Check the number of work-groups against the device's maxWorkGroupCount_. Defined in
+  //! device.cpp, where Device is a complete type.
+  bool CheckWorkGroupCount(const Device& device) const;
 
   bool IsValidConfig() const { return validConfig_; }
 };

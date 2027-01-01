@@ -10,6 +10,27 @@
 #include <resource_guards.hh>
 #include <utils.hh>
 
+namespace {
+__global__ void mark_last_block(int* flag) {
+  if (blockIdx.x == gridDim.x - 1 && blockIdx.y == gridDim.y - 1 && blockIdx.z == gridDim.z - 1) {
+    *flag = 1;
+  }
+}
+
+// Launches a grid and checks that its last workgroup ran.
+void LaunchAndCheckLastBlock(const dim3 grid) {
+  LinearAllocGuard<int> flag_dev(LinearAllocs::hipMalloc, sizeof(int));
+  HIP_CHECK(hipMemset(flag_dev.ptr(), 0, sizeof(int)));
+  int* flag_ptr = flag_dev.ptr();
+  void* kernel_args[1] = {&flag_ptr};
+  HIP_CHECK(hipLaunchKernel(reinterpret_cast<void*>(mark_last_block), grid, dim3{1, 1, 1},
+                            kernel_args, 0, nullptr));
+  int flag = 0;
+  HIP_CHECK(hipMemcpy(&flag, flag_dev.ptr(), sizeof(flag), hipMemcpyDefault));
+  REQUIRE(flag == 1);
+}
+}  // namespace
+
 HIP_TEST_CASE(Unit_hipLaunchKernel_Positive_Basic) {
   SECTION("Kernel with no arguments") {
     HIP_CHECK(hipLaunchKernel(reinterpret_cast<void*>(kernel), dim3{1, 1, 1}, dim3{1, 1, 1},
@@ -73,6 +94,12 @@ HIP_TEST_CASE(Unit_hipLaunchKernel_Positive_Parameters) {
     HIP_CHECK(hipLaunchKernel(reinterpret_cast<void*>(kernel), dim3{1, 1, 1}, dim3{z, 1, 1},
                               nullptr, 0, nullptr));
   }
+
+  // gfx12 has 16 bits for the workgroup id in Y/Z: 65536 workgroups is the largest valid grid.
+  if (IsGfx12()) {
+    SECTION("gfx12: gridDim.y == 65536") { LaunchAndCheckLastBlock(dim3{1, 65536, 1}); }
+    SECTION("gfx12: gridDim.z == 65536") { LaunchAndCheckLastBlock(dim3{1, 1, 65536}); }
+  }
 }
 
 HIP_TEST_CASE(Unit_hipLaunchKernel_Negative_Parameters) {
@@ -104,6 +131,22 @@ HIP_TEST_CASE(Unit_hipLaunchKernel_Negative_Parameters) {
     HIP_CHECK_ERROR(hipLaunchKernel(reinterpret_cast<void*>(kernel), dim3{1, 1, 0}, dim3{1, 1, 1},
                                     nullptr, 0, nullptr),
                     hipErrorInvalidConfiguration);
+  }
+
+  // gfx12 has 16 bits for the workgroup id in Y/Z; larger grids must not launch silently truncated.
+  if (IsGfx12()) {
+    SECTION("gfx12: gridDim.y == 65537") {
+      HIP_CHECK_ERROR(hipLaunchKernel(reinterpret_cast<void*>(kernel), dim3{1, 65537, 1},
+                                      dim3{1, 1, 1}, nullptr, 0, nullptr),
+                      hipErrorInvalidConfiguration);
+      (void)hipGetLastError();
+    }
+    SECTION("gfx12: gridDim.z == 65537") {
+      HIP_CHECK_ERROR(hipLaunchKernel(reinterpret_cast<void*>(kernel), dim3{1, 1, 65537},
+                                      dim3{1, 1, 1}, nullptr, 0, nullptr),
+                      hipErrorInvalidConfiguration);
+      (void)hipGetLastError();
+    }
   }
 
   SECTION("blockDim.x == 0") {

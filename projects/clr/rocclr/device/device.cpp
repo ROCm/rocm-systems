@@ -73,6 +73,20 @@ static_assert(static_cast<uint32_t>(device::Memory::MemAccess::kMemAccessReadWri
 
 namespace amd {
 
+bool LaunchParams::CheckWorkGroupCount(const Device& device) const {
+  for (uint32_t dim = 0; dim < 3; ++dim) {
+    const uint32_t maxCount = device.info().maxWorkGroupCount_[dim];
+    // grid_ does not count a partial last work-group (global size not a multiple of the local
+    // size), which is launched as well.
+    const uint64_t numGroups = static_cast<uint64_t>(grid_[dim]) +
+        ((global_[dim] > static_cast<uint64_t>(grid_[dim]) * local_[dim]) ? 1 : 0);
+    if ((maxCount != 0) && (numGroups > maxCount)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::recursive_mutex Device::lockP2P_;
 std::pair<const Isa*, const Isa*> Isa::supportedIsas() {
   constexpr amd::Isa::Feature NONE = amd::Isa::Feature::Unsupported;
