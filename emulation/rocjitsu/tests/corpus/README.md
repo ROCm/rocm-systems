@@ -213,10 +213,10 @@ For example, budget 64 with sixteen workers gives each simulator four execution
 threads. Budget three with two workers leaves one execution thread unused.
 The wrapper selects the system RADV ICD, avoiding SDK library overrides.
 CTS verifies the requested device and driver in each result. Logs
-and JUnit reports go to `.pytest-artifacts/vulkan-<target>` in the corpus and
-are uploaded even after test failures. Set `VULKAN_CTS_ARTIFACT_ROOT` to a
-different repo-local prefix to retain separate configurations and logs when
-comparing runs. See the corpus's
+and JUnit reports go to `.pytest-artifacts/vulkan-<target>` in the corpus. CI
+selects the JUnit reports on success and full diagnostics on failure or
+cancellation. Set `VULKAN_CTS_ARTIFACT_ROOT` to a different repo-local prefix
+to retain separate configurations and logs when comparing runs. See the corpus's
 `corpus/vulkan/README.md` for dependencies, individual case selection and
 existing CTS binary overrides. That guide also documents direct hardware runs;
 the corpus adapter has no simulator dependency. Simulator configuration,
