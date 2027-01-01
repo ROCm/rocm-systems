@@ -2561,6 +2561,43 @@ TEST_F(InitMicrotest, FillInfo_IbGdrFlushFlagOnIbMsegUsesTheForksLocalSupport) {
   }
 }
 
+TEST_F(InitMicrotest, FillInfo_SimpleFifoDefaultsAndWriterCapabilityFollowArchAndFence) {
+  FillInfoComm c;
+  auto run = [&](const char* arch, int cudaArch, int64_t cheapFenceParam) {
+    c.get()->cudaArch = cudaArch;
+    SetParams({{"RCCL_CHEAP_POST_SEND_FENCE_OFF", cheapFenceParam}});
+    g_hipGetDeviceProperties = [arch](hipDeviceProp_t* prop, int) { return FakeDevicePropsWithArch(prop, arch); };
+    ncclPeerInfo info{};
+    EXPECT_EQ(ncclSuccess, fillInfo(c.get(), &info, 0));
+    return info;
+  };
+
+  {
+    const ncclPeerInfo info = run("gfx1201", 1201, /*cheapFenceParam=*/0);
+    EXPECT_EQ(8 << 20, info.defaultSimpleBuffSize);
+    EXPECT_TRUE(info.cachedSimpleFifoWriter);
+  }
+  {
+    const ncclPeerInfo info = run("gfx1200", 1200, /*cheapFenceParam=*/0);
+    EXPECT_EQ(8 << 20, info.defaultSimpleBuffSize);
+    EXPECT_TRUE(info.cachedSimpleFifoWriter);
+  }
+  {
+    const ncclPeerInfo info = run("gfx1100", 1100, /*cheapFenceParam=*/0);
+    EXPECT_EQ(4 << 20, info.defaultSimpleBuffSize);
+    EXPECT_FALSE(info.cachedSimpleFifoWriter);
+  }
+  {
+    const ncclPeerInfo info = run("gfx1201", 1201, /*cheapFenceParam=*/2);
+    EXPECT_EQ(8 << 20, info.defaultSimpleBuffSize);
+#ifdef HIP_UNCACHED_MEMORY
+    EXPECT_FALSE(info.cachedSimpleFifoWriter);
+#else
+    EXPECT_TRUE(info.cachedSimpleFifoWriter);
+#endif
+  }
+}
+
 namespace {
 // A comm on `net` whose ranks reported `capable` in AllGather1, as rcclSetIbGdrFlushFlag sees it.
 struct IbGdrFlushFlagComm {
@@ -2674,6 +2711,7 @@ TEST_F(InitMicrotest, FillSharedParentInfo_SharingRankVotesTheParentsDecision) {
   FillInfoComm parent;
   parent.get()->buffSizes[NCCL_PROTO_LL128] = 4 << 20;
   parent.get()->p2pLl128BuffSize = 1 << 20;
+  parent.get()->buffSizes[NCCL_PROTO_SIMPLE] = 8 << 20;
   for (bool share : {false, true}) {
     for (bool parentOn : {false, true}) {
       parent.get()->shareResources = share;
@@ -2684,6 +2722,7 @@ TEST_F(InitMicrotest, FillSharedParentInfo_SharingRankVotesTheParentsDecision) {
       EXPECT_EQ(!share || parentOn, info.ibGdrFlushFlag) << "share " << share << " parent " << parentOn;
       EXPECT_EQ(share ? 4 << 20 : 0, info.sharedLl128BuffSize) << "share " << share;
       EXPECT_EQ(share ? 1 << 20 : 0, info.sharedP2pLl128BuffSize) << "share " << share;
+      EXPECT_EQ(share ? 8 << 20 : 0, info.sharedSimpleBuffSize) << "share " << share;
     }
   }
   {
@@ -6916,6 +6955,84 @@ TEST_F(InitMicrotest, ComputeBuffSizes_OwnSharedSizeWinsOverLowerRanks) {
   EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
   EXPECT_EQ(4 * (448 << 10), s.comm()->buffSizes[NCCL_PROTO_LL128]) << "this rank's own proxy sizes";
 }
+TEST_F(InitMicrotest, ComputeBuffSizes_MixedArchSimpleBuffSize_AgreesOnMinimum) {
+  char gfx1201[] = "gfx1201";
+  char gfx1100[] = "gfx1100";
+
+  // Homogeneous gfx1201 comm keeps 8 MiB.
+  {
+    BuffSizes_Scene s;
+    s.comm()->archName = gfx1201;
+    s.comm()->nRanks = 2;
+    s.comm()->rank = 0;
+    std::vector<ncclPeerInfo> peers(3);
+    peers[0].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1201);
+    peers[1].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1201);
+    s.comm()->peerInfo = peers.data();
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(1 << 23, s.comm()->buffSizes[NCCL_PROTO_SIMPLE]);
+  }
+
+  // Mixed gfx1201 + gfx1100 comm reconciles both ranks down to 4 MiB so Simple step strides match.
+  for (int rank : {0, 1}) {
+    BuffSizes_Scene s;
+    s.comm()->archName = (rank == 0) ? gfx1201 : gfx1100;
+    s.comm()->nRanks = 2;
+    s.comm()->rank = rank;
+    std::vector<ncclPeerInfo> peers(3);
+    peers[0].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1201);
+    peers[1].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1100);
+    s.comm()->peerInfo = peers.data();
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(1 << 22, s.comm()->buffSizes[NCCL_PROTO_SIMPLE]) << "rank=" << rank;
+  }
+}
+
+TEST_F(InitMicrotest, ComputeBuffSizes_MixedArchExplicitBuffSize_PreservesUserOverride) {
+  char gfx1201[] = "gfx1201";
+  char gfx1100[] = "gfx1100";
+  SetParams({{"BUFFSIZE", 16 << 20}});
+  for (int rank : {0, 1}) {
+    BuffSizes_Scene s;
+    s.comm()->archName = (rank == 0) ? gfx1201 : gfx1100;
+    s.comm()->nRanks = 2;
+    s.comm()->rank = rank;
+    std::vector<ncclPeerInfo> peers(3);
+    peers[0].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1201);
+    peers[1].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1100);
+    s.comm()->peerInfo = peers.data();
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(16 << 20, s.comm()->buffSizes[NCCL_PROTO_SIMPLE]) << "rank=" << rank;
+  }
+}
+
+TEST_F(InitMicrotest, ComputeBuffSizes_GrowNewRank_AdoptsTheSharedSimpleSize) {
+  // Ranks 0 and 1 share a parent proxy with one Simple size; new rank 2 has no parent and another default.
+  char gfx1201[] = "gfx1201";
+  char gfx1100[] = "gfx1100";
+  struct {
+    int shared;
+    char* newArch;
+  } const cases[] = {{8 << 20, gfx1100}, {4 << 20, gfx1201}};
+  for (const auto& c : cases) {
+    for (int rank : {0, 1, 2}) {
+      BuffSizes_Scene s;
+      s.comm()->archName = rank == 2 ? c.newArch : gfx1201;
+      s.comm()->nRanks = 3;
+      s.comm()->rank = rank;
+      std::vector<ncclPeerInfo> peers(4);
+      for (int r : {0, 1}) {
+        peers[r].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1201);
+        peers[r].sharedSimpleBuffSize = c.shared;
+      }
+      peers[2].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(c.newArch);
+      s.comm()->peerInfo = peers.data();
+      EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+      EXPECT_EQ(c.shared, s.comm()->buffSizes[NCCL_PROTO_SIMPLE]) << "shared " << c.shared << " rank " << rank;
+    }
+  }
+}
+
 TEST_F(InitMicrotest, ComputeBuffSizes_NoRankShares_KeepsItsOwnLl128Sizes) {
   ScopedLl128ScaleFake scale(4);
   BuffSizes_Scene s;

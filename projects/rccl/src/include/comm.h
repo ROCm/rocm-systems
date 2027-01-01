@@ -680,6 +680,14 @@ struct ncclPeerInfo {
   bool cuMemHostSupport;
   uint32_t cftUnicastCliqueId;
   uint32_t cftMulticastCliqueId;
+  // [RCCL] Default Simple FIFO size requested by this rank's arch (0 when unset in test fixtures).
+  // When NCCL_BUFFSIZE is unset, ncclComputeBuffSizes takes the minimum positive value across
+  // peerInfo so mixed-arch communicators stay on a common Simple step stride.
+  int defaultSimpleBuffSize;
+  // [RCCL] Simple FIFO size of the proxy this rank shares with its parent, 0 if it shares none. Every rank adopts it.
+  int sharedSimpleBuffSize;
+  // [RCCL] This rank can write a cached P2P Simple FIFO: gfx1200/gfx1201 with the full post-send fence.
+  bool cachedSimpleFifoWriter;
 };
 
 static inline bool rcclListsNoPeerAccess(const struct ncclPeerInfo* info, int64_t busId) {

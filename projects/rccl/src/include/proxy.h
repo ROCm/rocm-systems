@@ -464,6 +464,7 @@ struct ncclProxyConnection {
   int send, transport, shared;
   int tpLocalRank, sameProcess;
   int p2pForceLegacyIpc;
+  int p2pSplitSimple;
   struct ncclSocket* sock;
   uint64_t peerId; // Initialized with peer->id, used for connection checks
   struct ncclTransportComm* tcomm;

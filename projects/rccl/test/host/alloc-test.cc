@@ -281,6 +281,7 @@ class AllocMicrotest : public ::testing::Test {
   ncclMemUntrackInfo untrackInfo_{};
   ncclResult_t untrackResult_ = ncclSuccess;
   std::vector<std::pair<void*, size_t>> untrackedPersist_;
+  std::vector<std::pair<ncclMemManager*, void*>> markedCached_;
   int cuMem_ = 0;
   ncclResult_t busIdResult_ = ncclSuccess;
   ScopedHook<decltype(ncclMemTrack)> track_{
@@ -289,6 +290,8 @@ class AllocMicrotest : public ::testing::Test {
         tracked_.push_back({p, n, type, memType});
         return trackResult_;
       }};
+  ScopedHook<decltype(ncclMemMarkCached)> markCached_{
+      g_memMarkCached, [this](ncclMemManager* m, void* p) { markedCached_.push_back({m, p}); }};
   ScopedHook<decltype(ncclMemUntrackDynamic)> untrack_{g_memUntrackDynamic,
                                                        [this](ncclMemManager*, void*, ncclMemUntrackInfo* info) {
                                                          *info = untrackInfo_;
@@ -817,6 +820,20 @@ TEST_F(AllocMicrotest, CuMemAlloc_UsesTheSideStreamAndTracksWithTheManager) {
   EXPECT_EQ(tracked_[0].size, kGran);
   EXPECT_EQ(tracked_[0].type, hipMemHandleTypePosixFileDescriptor);
   EXPECT_EQ(tracked_[0].memType, ncclMemScratch);
+  EXPECT_TRUE(markedCached_.empty());
+}
+
+TEST_F(AllocMicrotest, CuMemAlloc_CachedTrue_UsesPinnedTypeAndMarksManager) {
+  ncclMemManager mgr{};
+  ncclSideStreamScope scope(kDev);
+  void* p = nullptr;
+  ASSERT_EQ(ncclCuMemAlloc(&p, nullptr, hipMemHandleTypePosixFileDescriptor, kGran, &mgr, ncclMemScratch,
+                           /*cached=*/true),
+            ncclSuccess);
+  EXPECT_EQ(createProp_.type, hipMemAllocationTypePinned);
+  ASSERT_EQ(tracked_.size(), 1u);
+  EXPECT_EQ(tracked_[0].ptr, Va());
+  EXPECT_EQ(markedCached_, (std::vector<std::pair<ncclMemManager*, void*>>{{&mgr, Va()}}));
 }
 
 TEST_F(AllocMicrotest, CuMemAlloc_FailuresUnwindTheAllocation) {

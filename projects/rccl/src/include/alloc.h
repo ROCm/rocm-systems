@@ -663,7 +663,8 @@ fail:
 static inline ncclResult_t ncclCuMemAlloc(void** ptr, CUmemGenericAllocationHandle* handlep,
                                           CUmemAllocationHandleType type, size_t size,
                                           struct ncclMemManager* manager = nullptr,
-                                          ncclMemType_t memType = ncclMemPersist) {
+                                          ncclMemType_t memType = ncclMemPersist,
+                                          bool cached = false) {
   ncclResult_t result = ncclSuccess;
   size_t granularity = 0;
   CUdevice currentDev;
@@ -678,7 +679,7 @@ static inline ncclResult_t ncclCuMemAlloc(void** ptr, CUmemGenericAllocationHand
   CUDACHECK(cudaGetDevice(&cudaDev));
   CUCHECK(cuDeviceGet(&currentDev, cudaDev));
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-  prop.type = hipMemAllocationTypeUncached;
+  prop.type = cached ? CU_MEM_ALLOCATION_TYPE_PINNED : hipMemAllocationTypeUncached;
 #else
   prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif
@@ -748,6 +749,7 @@ static inline ncclResult_t ncclCuMemAlloc(void** ptr, CUmemGenericAllocationHand
   /* Track allocation in memory manager */
   if (manager != nullptr) {
     NCCLCHECKGOTO(ncclMemTrack(manager, *ptr, size, handle, type, memType), result, fail);
+    if (cached) ncclMemMarkCached(manager, *ptr);
   }
 
   ncclAllocTrack(cudaDev, size, "ncclCuMemAlloc");
@@ -898,7 +900,8 @@ static inline ncclResult_t ncclCuMemGetAddressRange(CUdeviceptr userBuff, size_t
 extern int ncclCuMemEnable();
 
 static inline ncclResult_t ncclCuMemAlloc(void** ptr, void* handlep, int type, size_t size,
-                                          struct ncclMemManager* manager, ncclMemType_t memType = ncclMemPersist) {
+                                          struct ncclMemManager* manager, ncclMemType_t memType = ncclMemPersist,
+                                          bool cached = false) {
   WARN("CUMEM requires ROCM_VERSION >= 7.0.0");
   return ncclInternalError;
 }
