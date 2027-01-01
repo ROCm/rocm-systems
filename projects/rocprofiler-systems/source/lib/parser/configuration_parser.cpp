@@ -24,6 +24,7 @@
 #include <stdlib.h>  // POSIX ::setenv
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <exception>
 #include <iterator>
@@ -226,6 +227,36 @@ resolve_collected(const collected_input& collected)
     });
 }
 
+/// Target id to text: what @p param, on with @p value, writes through assigns,
+/// forwards, and choice_flags.
+value_map_t
+assigned_values(const schema_param& param, const config_value_t& value)
+{
+    auto       writes = param.assigns;
+    const auto text   = format_value(value);
+    if(!text.empty())
+    {
+        for(const auto& target_id : param.forwards)
+        {
+            writes.insert_or_assign(target_id, text);
+        }
+    }
+    const auto* listed = std::get_if<std::vector<std::string>>(&value);
+    if(listed == nullptr || listed->empty())
+    {
+        return writes;
+    }
+    for(const auto& [target_id, choices] : param.choice_flags)
+    {
+        const bool named =
+            std::ranges::any_of(choices, [listed](const std::string& item) {
+                return std::ranges::find(*listed, item) != listed->end();
+            });
+        writes.insert_or_assign(target_id, named ? "true" : "false");
+    }
+    return writes;
+}
+
 /// Write what @p param assigns, under @p source, to each target whose value comes from a
 /// lower source: gpu set in a config file leaves --use-process-sampling=false alone. A
 /// value from @p source that the assign contradicts, as in --debug --log-level quiet,
@@ -234,9 +265,10 @@ resolve_collected(const collected_input& collected)
 /// but it could not ask a backend registered after it.
 void
 assign_targets(resolved_config& resolved, const parse_request& request,
-               const schema_param& param, config_source source)
+               const schema_param& param, const resolved_value& origin)
 {
-    for(const auto& [target_id, text] : param.assigns)
+    const auto source = origin.source;
+    for(const auto& [target_id, text] : assigned_values(param, origin.value))
     {
         const auto* target = request.config_schema.find_param(target_id);
         const auto parsed = target == nullptr ? std::nullopt : parse_value(*target, text);
@@ -272,24 +304,72 @@ assign_targets(resolved_config& resolved, const parse_request& request,
     }
 }
 
-/// Ex, --gpu sets use_amd_smi and use_process_sampling to true through its assigns.
+bool
+is_false(const config_value_t& value)
+{
+    const auto* flag = std::get_if<bool>(&value);
+    return flag != nullptr && !*flag;
+}
+
+/// Ex, --gpu sets use_amd_smi and use_process_sampling to true through its assigns. A
+/// parameter is on when a source other than the default set it to anything but false,
+/// so a bare --gpu, whose implicit value is the empty list, assigns too.
 void
 apply_assigns(resolved_config& resolved, const parse_request& request)
 {
-    std::vector<std::pair<const schema_param*, config_source>> origins;
+    std::vector<std::pair<const schema_param*, resolved_value>> origins;
     for(const auto& param : request.config_schema.params())
     {
         const auto found = resolved.find(param.id);
         if(found != resolved.end() &&
            found->second.source != config_source::default_value &&
-           is_enabled(found->second.value))
+           !is_false(found->second.value))
         {
-            origins.emplace_back(&param, found->second.source);
+            origins.emplace_back(&param, found->second);
         }
     }
-    for(const auto& [param, source] : origins)
+    for(const auto& [param, origin] : origins)
     {
-        assign_targets(resolved, request, *param, source);
+        assign_targets(resolved, request, *param, origin);
+    }
+}
+
+using source_values_t = std::array<std::pair<config_source, const typed_values_t*>, 4>;
+
+/// A warning for each of @p sources below @p winner that gave @p param_id another value.
+void
+append_param_overrides(std::vector<std::string>& warnings, const std::string& param_id,
+                       const resolved_value& winner, const source_values_t& sources)
+{
+    for(const auto& [source, values] : sources)
+    {
+        const auto given = values->find(param_id);
+        if(source < winner.source && given != values->end() &&
+           given->second != winner.value)
+        {
+            warnings.push_back(fmt::format(
+                "'{}': the {} value '{}' overrides '{}' from the {}", param_id,
+                source_label(winner.source), format_value(winner.value),
+                format_value(given->second), source_label(source)));
+        }
+    }
+}
+
+/// One warning for each value a source gave that a higher source replaced with a
+/// different one, such as a preset's trace=true under --output-format json.
+void
+append_overrides(std::vector<std::string>& warnings, const collected_input& collected,
+                 const resolved_config& resolved)
+{
+    const auto lower_sources = source_values_t{ {
+        { config_source::file, &collected.file.values },
+        { config_source::environment, &collected.environment.values },
+        { config_source::preset, &collected.preset.values },
+        { config_source::implicit_command_line, &collected.command_line.implicit_values },
+    } };
+    for(const auto& [param_id, winner] : resolved)
+    {
+        append_param_overrides(warnings, param_id, winner, lower_sources);
     }
 }
 
@@ -376,6 +456,7 @@ configuration_parser::initialize(schema catalog)
         m_failure.clear();
         m_errors.clear();
         m_warnings.clear();
+        m_unmapped.clear();
         m_command.clear();
         m_unparsed.clear();
         return true;
@@ -427,9 +508,11 @@ configuration_parser::parse(const std::vector<std::string>& arguments)
     m_command             = std::move(collected.command_line.command);
     m_unparsed            = std::move(collected.command_line.unparsed);
     m_warnings            = std::move(collected.command_line.warnings);
+    m_unmapped            = std::move(collected.preset.unmapped);
 
     auto resolved = resolve_collected(collected);
     apply_assigns(resolved, request);
+    append_overrides(m_warnings, collected, resolved);
     append_violations(m_errors, request.config_schema, resolved);
     m_store->clear();
     apply_resolved(*m_store, resolved);
@@ -459,6 +542,7 @@ configuration_parser::export_as_environment() const
             exported.emplace(*param->env, format_value(slot.value));
         }
     }
+    exported.insert(m_unmapped.begin(), m_unmapped.end());
     return exported;
 }
 

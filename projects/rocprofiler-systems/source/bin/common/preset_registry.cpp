@@ -389,7 +389,7 @@ preset_registry::is_rocpd_output_enabled(std::string_view preset_name,
 }
 
 void
-preset_registry::list(std::string_view tool_name, std::ostream& os)
+preset_registry::list(std::string_view command, std::ostream& os)
 {
     const auto& presets = all();
     if(presets.empty())
@@ -424,13 +424,12 @@ preset_registry::list(std::string_view tool_name, std::ostream& os)
         os << "\n";
     }
 
-    os << "Usage: rocprof-sys-" << tool_name << " --preset=<name> -- ./app\n";
-    os << "       rocprof-sys-" << tool_name
-       << " --explain=<name>  # Show preset details\n";
+    os << "Usage: " << command << " --preset=<name> -- ./app\n";
+    os << "       " << command << " --explain=<name>  # Show preset details\n";
 }
 
 bool
-preset_registry::explain(std::string_view preset_name, std::string_view tool_name,
+preset_registry::explain(std::string_view preset_name, std::string_view command,
                          std::ostream& os)
 {
     auto info = find(std::string{ preset_name });
@@ -462,8 +461,7 @@ preset_registry::explain(std::string_view preset_name, std::string_view tool_nam
         os << "  " << key << " = " << val << "\n";
     }
 
-    os << "\nUsage: rocprof-sys-" << tool_name << " --preset=" << preset_name
-       << " -- ./app\n";
+    os << "\nUsage: " << command << " --preset=" << preset_name << " -- ./app\n";
     return true;
 }
 

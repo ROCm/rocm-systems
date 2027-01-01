@@ -252,7 +252,10 @@ append_details(std::ostream& out, const schema_param& param,
     }
     if(param.default_value)
     {
-        out << "      default: " << *param.default_value << '\n';
+        const auto shown = param.default_value->empty()
+                               ? std::string_view{ R"("")" }
+                               : std::string_view{ *param.default_value };
+        out << "      default: " << shown << '\n';
     }
     out << '\n';
 }
