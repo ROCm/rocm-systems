@@ -36,6 +36,7 @@
 #endif
 
 #include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_addc.h"
 #include "amd_smi/impl/amd_smi_common.h"
 #include "amd_smi/impl/amd_smi_cper.h"
 #include "amd_smi/impl/amd_smi_gpu_device.h"
@@ -6414,6 +6415,13 @@ amdsmi_status_t amdsmi_get_afids_from_cper(char* cper_buffer, uint32_t buf_size,
   *num_afids = i;
 
   return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_cper_json(char* cper_buffer, uint32_t buf_size, char* json_buffer,
+                                     uint32_t* json_buffer_size) {
+  AMDSMI_CHECK_INIT();
+
+  return cper_get_report_json(cper_buffer, buf_size, json_buffer, json_buffer_size);
 }
 
 amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_handle,

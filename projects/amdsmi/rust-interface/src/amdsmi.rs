@@ -1368,6 +1368,70 @@ pub fn amdsmi_get_gpu_ras_feature_info(
     Ok(ras_info)
 }
 
+/// Decodes one CPER record into its event report, as JSON text.
+///
+/// The report holds the record's events with their AFIDs and FRUs. Its schema belongs to the
+/// addc-base decoder inside AMD SMI and is named by the document's own `schema_version` field.
+/// No GPU is involved: the record may come from a file captured on another system.
+///
+/// # Arguments
+///
+/// * `cper_data` - The bytes of one whole CPER record.
+///
+/// # Returns
+///
+/// * `AmdsmiResult<String>` - Returns `Ok(String)` containing the JSON report if successful, or an error if it fails.
+///
+/// # Example
+///
+/// ```rust,no_run
+/// # use amdsmi::*;
+/// #
+/// # fn main() {
+/// #   // Initialize the AMD SMI library
+/// #   amdsmi_init(AmdsmiInitFlagsT::AmdsmiInitAmdGpus).expect("Failed to initialize AMD SMI");
+/// #
+///     let record = std::fs::read("record.cper").expect("Failed to read the CPER record");
+///     match amdsmi_get_cper_json(&record) {
+///         Ok(report) => println!("CPER report: {}", report),
+///         Err(e) => panic!("Failed to decode the CPER record: {}", e),
+///     }
+/// #
+/// #   // Shut down the AMD SMI library
+/// #   amdsmi_shut_down().expect("Failed to shut down AMD SMI");
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_cper_json` call fails,
+/// or [`AmdsmiStatusT::AmdsmiStatusInval`] if `cper_data` is longer than `u32::MAX` bytes.
+pub fn amdsmi_get_cper_json(cper_data: &[u8]) -> AmdsmiResult<String> {
+    let buf_size = u32::try_from(cper_data.len()).map_err(|_| AmdsmiStatusT::AmdsmiStatusInval)?;
+    // The C function takes a mutable pointer but only reads the record.
+    let mut record = cper_data.to_vec();
+    let record_ptr = record.as_mut_ptr().cast::<std::os::raw::c_char>();
+
+    // A NULL buffer asks for the size the report needs, terminating NUL included.
+    let mut json_size: u32 = 0;
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_cper_json(
+        record_ptr,
+        buf_size,
+        null_mut(),
+        &mut json_size
+    ));
+
+    let (mut json, json_len) = define_cstr!(json_size.max(1));
+    json_size = json_len as u32;
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_cper_json(
+        record_ptr,
+        buf_size,
+        json.as_mut_ptr(),
+        &mut json_size
+    ));
+    Ok(cstr_to_string!(json))
+}
+
 /// Retrieves the RAS (Reliability, Availability, and Serviceability) block status for a given GPU handle.
 ///
 /// This function returns if RAS features are enabled or disabled for given block.

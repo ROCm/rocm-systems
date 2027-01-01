@@ -6746,6 +6746,44 @@ amdsmi_status_t amdsmi_get_afids_from_cper(char* cper_buffer, uint32_t buf_size,
                                            uint32_t* num_afids);
 
 /**
+ *  @brief Get the decoded event report of a CPER record as JSON
+ *
+ *  @ingroup tagRasInfo
+ *
+ *  @platform{gpu_bm_linux} @platform{host} @platform{guest_1vf}
+ *  @platform{guest_mvf}
+ *
+ *  @details Decodes one CPER record into the addc-base event report: a single JSON document
+ *  with the events, their AF IDs and FRUs. The schema belongs to addc-base and is identified by
+ *  the document's own @c schema_version field; it is returned unchanged.
+ *
+ *  @param[in] cper_buffer a pointer to the buffer with one CPER record.
+ *  The caller must make sure the whole CPER record is loaded into the buffer.
+ *
+ *  @param[in] buf_size Size of @p cper_buffer in bytes.
+ *
+ *  @param[out] json_buffer a pointer to the buffer that receives the NUL-terminated JSON text.
+ *  It may be NULL to query the size.
+ *
+ *  @param[in,out] json_buffer_size As input, the capacity of @p json_buffer in bytes; ignored
+ *  when @p json_buffer is NULL, so a size query needs no initialized value. On return, the number
+ *  of bytes the report needs when @p json_buffer is NULL or too small; the number of bytes
+ *  written otherwise. Both counts include the terminating NUL.
+ *
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ *  @retval ::AMDSMI_STATUS_INVAL @p cper_buffer or @p json_buffer_size is NULL, or @p buf_size
+ *  is zero
+ *  @retval ::AMDSMI_STATUS_UNEXPECTED_SIZE @p buf_size is smaller than a CPER header, or the
+ *  record's own length field is smaller than a CPER header or larger than @p buf_size
+ *  @retval ::AMDSMI_STATUS_UNEXPECTED_DATA @p cper_buffer does not start with a CPER signature, or
+ *  the record cannot be parsed
+ *  @retval ::AMDSMI_STATUS_INSUFFICIENT_SIZE @p json_buffer is too small; @p json_buffer_size
+ *  holds the size needed
+ */
+amdsmi_status_t amdsmi_get_cper_json(char* cper_buffer, uint32_t buf_size, char* json_buffer,
+                                     uint32_t* json_buffer_size);
+
+/**
  *  @brief Returns RAS features info.
  *
  *  @ingroup tagRasInfo

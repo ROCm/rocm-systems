@@ -27,6 +27,11 @@ superbuild that supplies nlohmann/json to every component) sets
 `-DAMDSMI_ADDC_USE_PARENT_NLOHMANN_JSON=ON`; the configure then prints the include directories
 that target brings.
 
+`libamd_smi.so` exports none of addc-base's symbols. A static `libamd_smi` instead installs
+`libamd_smi_addc.a` beside it, and the `addc_*` functions in that archive are global: the name
+only avoids a file-name collision. An application that links another addc-base should link the
+shared library (see "Link AMD SMI statically" in `docs/install/build.md`).
+
 `-DAMDSMI_ADDC_BUILD_TESTS=ON` also builds upstream's own tests and the C smoke test; run them with
 `ctest` in `<build>/src/addc-base`.
 
