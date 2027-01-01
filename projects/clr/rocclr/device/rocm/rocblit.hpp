@@ -586,6 +586,15 @@ class KernelBlitManager : public DmaBlitManager {
     bool attach_signal;
   };
 
+  //! Requests system scope for the next blit kernel if it writes host memory. With agent scope,
+  //! the data can still be in L2 when the kernel completes, and later work on the stream (a
+  //! kernel, or hipStreamWriteValue storing to mapped memory) can signal the host first.
+  void AddSystemScopeForHostDestination(const device::Memory& dstMemory) const {
+    if (dstMemory.isHostMemDirectAccess()) {
+      gpu().addSystemScope();
+    }
+  }
+
   //! Copies a buffer object to an image object
   bool copyBufferToImageKernel(
       device::Memory& srcMemory,                            //!< Source memory object
