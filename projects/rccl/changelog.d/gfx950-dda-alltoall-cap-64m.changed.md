@@ -1,0 +1,1 @@
+* gfx950 single-node 8-rank `ncclAlltoAll` takes DDA IPC up to 64 MiB total (was 4 MiB) under the default CTA policy, on the same DDA IPC grid. `NCCL_CTA_POLICY_ZERO` retains the 4 MiB DDA IPC cap so larger messages can use Copy Engine AlltoAll when eligible. An explicit `RCCL_DDA_THRESHOLD` keeps its existing override behavior. gfx942 keeps its 4 MiB cap.
