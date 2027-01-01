@@ -82,7 +82,8 @@ _METRIC_ALIASES: dict[str, set[str]] = {
 }
 _TFLOPS_METRICS = {"TFLOPS_per_gpu_avg"}
 
-# Applied to the candidate/baseline ratio of one same-node A/B pair.
+# Applied to the candidate/baseline ratio of one same-node A/B pair, unless the
+# workload sets its own for that precision (regression_thresholds).
 REGRESSION_THRESHOLD_TRAINING = 0.03  # 3%
 REGRESSION_THRESHOLD_INFERENCE = 0.05  # 5%
 
@@ -191,15 +192,44 @@ WORKLOAD_CONFIGS = {
         "gpu_target": "gfx950",
         "metric_key": "tokens_per_second_per_gpu",
         "multiple_results": "perf_primus-megatron-GPT-OSS-120B.csv",
+        # BF16 moved by up to 3.9% between two phases of the same build at this
+        # layout (4 pairs), and the iteration median moved with the mean, so the
+        # common 3% would fail runs with no change. FP8 stayed within 1%.
+        "regression_thresholds": {"BF16": 0.07},
         "precisions": ["BF16", "FP8"],  # what MAD's run.sh trains on gfx950
         # The shipped config profiles iterations 6-7, which at 2 nodes cost
         # 3.2x (BF16) and 3.7x (FP8) a steady iteration and leave the next two
         # elevated. Primus averages from iteration 3, so 15 iterations give 13
-        # measured ones at ~65 s (BF16) and ~116 s (FP8) each.
+        # measured ones. At the layout below that is ~113 s (BF16) and ~138 s
+        # (FP8) each, after two slow warm-up iterations (~330 s and ~220 s).
+        #
+        # Layout TP1 x PP1 x EP16 on 16 GPUs. The shipped TP1 x PP2 x EP8 keeps
+        # every EP group (ranks 0-7, 8-15) inside one node, so the MoE
+        # all-to-all never leaves XGMI and only the pipeline P2P crosses the
+        # fabric. With EP16 the one EP group is all 16 ranks, so each rank
+        # exchanges tokens with the 8 ranks of the other node over IB. The
+        # dense DP group is the same 16 ranks, so gradient/parameter
+        # collectives cross nodes too.
+        # The overrides MAD adds at <= 16 GPUs assume PP2 x VP2:
+        # recompute_num_layers 9 is 36 / (2 * 2), every layer of a chunk. One
+        # PP1 stage holds all 36, so the count follows (extra args come last,
+        # so they win). VP has to be off: an interleaved schedule needs PP > 1.
+        # Micro-batch is left to MAD (2 for BF16, 1 for FP8). TP2 was tried
+        # first and dropped: at TP2 the shared-expert wgrad GEMM on 8192 tokens
+        # (bf16, M=1440 N=2880 K=8192) fails in hipBLASLt with "HIPBLASLT
+        # Error: 6", and TP2 ran 2.2-2.5x slower than the shipped layout.
         "env_vars": {
             "PRIMUS_TRAIN_ITERS": "15",
             "PRIMUS_DISABLE_PROFILE": "1",
+            "PRIMUS_EXTRA_ARGS": "--tensor_model_parallel_size 1 "
+                "--pipeline_model_parallel_size 1 "
+                "--virtual_pipeline_model_parallel_size null "
+                "--expert_model_parallel_size 16 "
+                "--expert_tensor_parallel_size 1 "
+                "--recompute_num_layers 36",
         },
+        # EP16 and recompute 36 are for 16 GPUs; another scale is another layout.
+        "required_nodes": 2,
         "slurm_partition": "meta64",
         "gpus_per_node": 8,
         "time_limit": "04:00:00",  # one allocation, two runs, plus image staging
@@ -2798,10 +2828,20 @@ def collect_phase_results(
     return results
 
 
+def regression_threshold(workload_config: dict, precision: str) -> float:
+    """The loss that fails *precision*: the workload's own, else its type's."""
+    common = (
+        REGRESSION_THRESHOLD_TRAINING
+        if workload_config["type"] == "training"
+        else REGRESSION_THRESHOLD_INFERENCE
+    )
+    return workload_config.get("regression_thresholds", {}).get(precision, common)
+
+
 def check_ab_regression(
     baseline: float,
     candidate: float,
-    workload_type: str,
+    threshold: float,
 ) -> tuple[bool, str]:
     """Score the candidate against the baseline measured on the same nodes.
 
@@ -2810,11 +2850,6 @@ def check_ab_regression(
     if baseline <= 0:
         return False, "Baseline is not a positive number — cannot compare"
 
-    threshold = (
-        REGRESSION_THRESHOLD_TRAINING
-        if workload_type == "training"
-        else REGRESSION_THRESHOLD_INFERENCE
-    )
     ratio = candidate / baseline
     msg = (
         f"candidate {candidate:.1f} vs baseline {baseline:.1f} = "
@@ -3019,7 +3054,7 @@ def pair_by_precision(
 
 def score_comparisons(
     comparisons: list[dict],
-    workload_type: str,
+    workload_config: dict,
     report_only: bool = False,
 ) -> tuple[list[str], bool]:
     """One regression line per precision, and whether they fail the run.
@@ -3041,7 +3076,8 @@ def score_comparisons(
             failed = True
             continue
         reg, msg = check_ab_regression(
-            base["metric_value"], cand["metric_value"], workload_type,
+            base["metric_value"], cand["metric_value"],
+            regression_threshold(workload_config, c["precision"]),
         )
         msgs.append(f"[{prec}] {msg}")
         if reg:
@@ -3595,7 +3631,7 @@ def main() -> None:
         expected=workload_config.get("precisions", []),
     )
     regression_msgs, regression_failed = score_comparisons(
-        comparisons, workload_config["type"], report_only=args.report_only,
+        comparisons, workload_config, report_only=args.report_only,
     )
     if regression_failed:
         exit_code = max(exit_code, 1)

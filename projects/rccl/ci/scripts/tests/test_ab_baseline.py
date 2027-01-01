@@ -201,26 +201,50 @@ def comparison(precision: str, base: float | None, cand: float | None) -> dict:
     return {"precision": precision, **rows, "ratio": cand / base if base and cand else None}
 
 
+TRAINING = {"type": "training"}
+
+
 class ScoreComparisons(unittest.TestCase):
     def test_a_regression_fails(self):
-        msgs, failed = tm.score_comparisons([comparison("BF16", 100.0, 90.0)], "training")
+        msgs, failed = tm.score_comparisons([comparison("BF16", 100.0, 90.0)], TRAINING)
         self.assertTrue(failed)
         self.assertIn("REGRESSION DETECTED", msgs[0])
+
+    def test_gpt_oss_bf16_alone_has_its_own_threshold(self):
+        gpt_oss = tm.WORKLOAD_CONFIGS["gpt-oss-120b-training"]
+        msgs, failed = tm.score_comparisons(
+            [comparison("BF16", 100.0, 93.5), comparison("FP8", 100.0, 97.5)], gpt_oss)
+        self.assertFalse(failed)
+        self.assertIn("threshold: -7%", msgs[0])
+        self.assertIn("threshold: -3%", msgs[1])
+        for pair in (comparison("BF16", 100.0, 92.9), comparison("FP8", 100.0, 96.5)):
+            with self.subTest(precision=pair["precision"]):
+                self.assertTrue(tm.score_comparisons([pair], gpt_oss)[1])
+
+    def test_every_other_workload_keeps_its_types_threshold(self):
+        common = {"training": 0.03, "inference": 0.05}
+        for name, config in tm.WORKLOAD_CONFIGS.items():
+            for precision in config.get("precisions", ["BF16", "FP8"]):
+                if (name, precision) == ("gpt-oss-120b-training", "BF16"):
+                    continue
+                with self.subTest(workload=name, precision=precision):
+                    self.assertEqual(tm.regression_threshold(config, precision),
+                                     common[config["type"]])
 
     def test_report_only_keeps_the_regression_but_does_not_fail(self):
         msgs, failed = tm.score_comparisons(
             [comparison("BF16", 100.0, 90.0), comparison("FP8", 100.0, 101.0)],
-            "training", report_only=True,
+            TRAINING, report_only=True,
         )
         self.assertFalse(failed)
         self.assertIn("[BF16] REGRESSION DETECTED", msgs[0])
         self.assertIn("[FP8] No regression", msgs[1])
 
     def test_report_only_still_fails_a_missing_side(self):
-        _, failed = tm.score_comparisons([comparison("BF16", 100.0, None)], "training",
+        _, failed = tm.score_comparisons([comparison("BF16", 100.0, None)], TRAINING,
                                          report_only=True)
         self.assertTrue(failed)
-        _, failed = tm.score_comparisons([], "training", report_only=True)
+        _, failed = tm.score_comparisons([], TRAINING, report_only=True)
         self.assertTrue(failed)
 
 
