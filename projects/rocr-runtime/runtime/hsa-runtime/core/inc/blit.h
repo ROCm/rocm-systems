@@ -155,6 +155,17 @@ class Blit {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
+  /// @brief Submit a multi-entry linear copy as one op: entry d copies @p size_list[d] bytes from
+  /// @p src_list[d] to @p dst_list[d], and @p out_signal is decremented exactly once, on the GPU,
+  /// when every entry has landed.
+  virtual hsa_status_t SubmitLinearCopyListCommand(uint32_t num_entries, void* const* dst_list,
+                                                   const void* const* src_list,
+                                                   const size_t* size_list,
+                                                   std::vector<core::Signal*>& dep_signals,
+                                                   core::Signal& out_signal) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
   /// @brief Decrement @p out_signal once, on the GPU, with no dependencies -
   /// avoids a host RMW that is unsafe when @p out_signal is shared across ops.
   virtual hsa_status_t SubmitCompletionBarrier(core::Signal& out_signal) {
@@ -164,6 +175,12 @@ class Blit {
   /// @brief Plan* record, on the batch call's engaged queue budget, the queue packets the
   /// matching Submit* call will write, and fail as it would. Blits without AQL packets record none.
   virtual hsa_status_t PlanLinearCopyCommand(size_t num_dep_signals, size_t size) {
+    return HSA_STATUS_SUCCESS;
+  }
+
+  /// @brief Plan* counterpart of SubmitLinearCopyListCommand; fails as that call would.
+  virtual hsa_status_t PlanLinearCopyListCommand(uint32_t num_entries, const size_t* size_list,
+                                                 size_t num_dep_signals) {
     return HSA_STATUS_SUCCESS;
   }
 
