@@ -301,6 +301,22 @@ uint64_t goamdsmi_gpu_dev_power_cap_get(uint32_t dv_ind);
 uint64_t goamdsmi_gpu_dev_power_get(uint32_t dv_ind);
 
 /**
+ *  @brief Go language stub to get the GPU energy counter
+ *
+ *  @details This function will call the amdsmi_get_energy_count()
+ *  function to return the accumulated gpu energy in micro Joules.
+ *  This value is then passed as a uint64_t val to the Go routine
+ *  that called it.
+ *
+ *  @param[in] ::uint32_t device index
+ *
+ *  @retval ::uint64_t GPU energy in micro Joules
+ *  @retval -1 is returned upon failure.
+ *
+ */
+uint64_t goamdsmi_gpu_dev_energy_count_get(uint32_t dv_ind);
+
+/**
  *  @brief Go language stub to get the GPU current temperature
  *
  *  @details This function will call the rsmi_dev_temp_metric_get()

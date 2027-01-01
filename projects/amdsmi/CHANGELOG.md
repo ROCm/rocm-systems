@@ -6,6 +6,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added `GO_gpu_dev_energy_count_get()` to the Go bindings**.  
+  - Returns the GPU's accumulated energy in micro Joules, so energy monitors can read a counter directly instead of integrating power samples.
+
 ### Changed
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
