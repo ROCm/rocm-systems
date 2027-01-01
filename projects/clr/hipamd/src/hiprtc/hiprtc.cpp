@@ -144,6 +144,10 @@ hiprtcResult hiprtcAddNameExpression(hiprtcProgram prog, const char* name_expres
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
   auto* rtcProgram = hiprtc::RTCCompileProgram::as_RTCCompileProgram(prog);
+  // The name expressions are part of the compiled source: one added later would be ignored.
+  if (rtcProgram->isCompiled()) {
+    HIPRTC_RETURN(HIPRTC_ERROR_NO_NAME_EXPRESSIONS_AFTER_COMPILATION);
+  }
   std::string name = name_expression;
   if (!rtcProgram->trackMangledName(name)) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
@@ -162,6 +166,9 @@ hiprtcResult hiprtcGetLoweredName(hiprtcProgram prog, const char* name_expressio
 
   auto* rtcProgram = hiprtc::RTCCompileProgram::as_RTCCompileProgram(prog);
 
+  if (!rtcProgram->isCompiled()) {
+    HIPRTC_RETURN(HIPRTC_ERROR_NO_LOWERED_NAMES_BEFORE_COMPILATION);
+  }
   if (!rtcProgram->getMangledName(name_expression, loweredName)) {
     return HIPRTC_RETURN(HIPRTC_ERROR_NAME_EXPRESSION_NOT_VALID);
   }

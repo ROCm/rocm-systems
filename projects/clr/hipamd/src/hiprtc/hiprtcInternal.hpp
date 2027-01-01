@@ -136,6 +136,7 @@ class RTCCompileProgram : public hip::RTCProgram {
 
   bool fgpu_rdc_;
   std::vector<char> ir_;
+  bool compiled_{false};  //!< The program has been compiled successfully
 
   // Private Member functions
   bool addSource_impl();
@@ -176,6 +177,7 @@ class RTCCompileProgram : public hip::RTCProgram {
   size_t getExecSize() const { return executable_.size(); }
   const std::string& getLog() const { return build_log_; }
   size_t getLogSize() const { return build_log_.size(); }
+  bool isCompiled() const { return compiled_; }
 };
 
 // Thread Local Storage Variables Aggregator Class

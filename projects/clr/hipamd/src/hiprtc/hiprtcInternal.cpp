@@ -205,6 +205,8 @@ bool RTCCompileProgram::transformOptions(std::vector<std::string>& compile_optio
 }
 
 bool RTCCompileProgram::compile(const std::vector<std::string>& options, bool fgpu_rdc) {
+  // A failed recompilation must not leave the program marked as compiled.
+  compiled_ = false;
   if (!addSource_impl()) {
     LogError("Error in hiprtc: unable to add source code");
     return false;
@@ -264,6 +266,7 @@ bool RTCCompileProgram::compile(const std::vector<std::string>& options, bool fg
     }
   }
 
+  compiled_ = true;
   return true;
 }
 
