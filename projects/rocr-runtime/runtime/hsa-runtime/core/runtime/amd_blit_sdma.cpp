@@ -75,6 +75,19 @@ inline uint32_t ptrhigh32(const void* p) {
 #endif
 }
 
+// Number of max_chunk-sized pieces needed to move size bytes, without letting
+// a huge size silently wrap when narrowed to uint32_t. Every chunk consumes at
+// least min_chunk_bytes of ring space, so a count that could never fit in
+// ring_bytes is refused instead of truncated.
+static inline bool SdmaChunkCount(size_t size, size_t max_chunk, size_t min_chunk_bytes,
+                                   size_t ring_bytes, uint32_t* count) {
+  if (max_chunk == 0 || min_chunk_bytes == 0) return false;
+  const size_t n = size / max_chunk + ((size % max_chunk) != 0 ? 1 : 0);
+  if (n > ring_bytes / min_chunk_bytes) return false;
+  *count = static_cast<uint32_t>(n);
+  return true;
+}
+
 // Per-call cache of dependency-signal values: inline up to HSA_MAX_DEP_SIGNALS,
 // nothrow heap above it. Check alloc_failed() before use.
 class DepSignalValueCache {
@@ -442,6 +455,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBlockingCommand(const void* cm
   hsa_status_t ret =
       SubmitCommand(cmd, cmd_size, size, std::vector<core::Signal*>(), *completionSignal,
                     gang_signals);
+  // A failed submission queued nothing, so the signal will never reach 1.
+  if (ret != HSA_STATUS_SUCCESS) return ret;
   completionSignal->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 1, -1, HSA_WAIT_STATE_BLOCKED);
   return ret;
 }
@@ -451,6 +466,9 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
                                              const std::vector<core::Signal*>& dep_signals,
                                              core::Signal& out_signal,
                                              std::vector<core::Signal*>& gang_signals) {
+  // cmd_size is narrowed into the 32-bit reservation below; refuse what the ring cannot hold.
+  if (cmd_size >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
   uint32_t num_poll_command = 0;
   uint32_t num_poll_signals = 0;
 
@@ -477,6 +495,21 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   // value on host-side. Once all the dependent signals are cleared, DepSignalCompleteHandler
   // will call SubmitCommand(..) again without any dependent-signals.
   if (sw_poll_workaround_ && num_poll_signals) {
+    // The deferred re-submission cannot return an error, so refuse here what its
+    // reservation could not hold, sized with every wrapper packet it may add.
+    const size_t completion_max =
+        std::max<size_t>(atomic_command_size_, 2 * static_cast<size_t>(fence_command_size_));
+    const size_t gang_max =
+        gang_leader_ ? gang_signals.size() * (static_cast<size_t>(poll_command_size_) +
+                                               std::max<size_t>(atomic_command_size_,
+                                                                 fence_command_size_))
+                     : 0;
+    const size_t wrap_max = completion_max + 2 * static_cast<size_t>(timestamp_command_size_) +
+        fence_command_size_ + trap_command_size_ + flush_command_size_ +
+        (useGCR ? 2 * static_cast<size_t>(gcr_command_size()) : 0) + gang_max +
+        min_submission_size_ + (is_dxg_ ? 64 : 0) + sdma_epilogue_bytes_;
+    if (cmd_size + wrap_max >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
     CommandCallBackData* callbackArgs =
       new CommandCallBackData(cmd, cmd_size, size, num_poll_signals, out_signal, gang_signals, this);
 
@@ -738,8 +771,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
 
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_
                                                             : kMaxSingleCopySize;
-  const uint32_t num_copy_command =
-      static_cast<uint32_t>((size + max_copy_size - 1) / max_copy_size);
 
   const bool profiling_enabled = agent_->profiling_enabled();
 
@@ -765,6 +796,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   // boundary_wait_signal=true layout below. A single inline SIGNAL on the
   // last chunk means out_signal needs no host-side pre-raise.
   const uint32_t per_pkt_core_dws = 1 + 6;
+
+  uint32_t num_copy_command;
+  if (!SdmaChunkCount(size, max_copy_size, per_pkt_core_dws * sizeof(uint32_t), kQueueSize,
+                       &num_copy_command))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
   const uint32_t total_copy_dws = num_copy_command * per_pkt_core_dws + wait_dws + signal_dws;
 
   const uint32_t first_polled_signal = inline_wait ? 1 : 0;
@@ -1272,16 +1309,26 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   constexpr uint32_t kPacketCoreDws = 1 + 6;
 
   std::vector<uint32_t> chunks(num_entries);
-  uint32_t total_chunks = 0;
+  uint64_t total_chunks64 = 0;
   uint64_t total_bytes = 0;
   for (size_t i = 0; i < num_entries; ++i) {
     const size_t entry_size = is_swap
         ? std::max(sizes_a[i], sizes_b[i]) : sizes_a[i];
-    chunks[i] = is_indirect ? 1
-        : static_cast<uint32_t>((entry_size + max_copy_size - 1) / max_copy_size);
-    total_chunks += chunks[i];
+    // A zero-size entry builds a zero-chunk packet; refuse it instead of
+    // reserving ring space for work that copies nothing.
+    if (!is_indirect && entry_size == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (is_indirect) {
+      chunks[i] = 1;
+    } else if (!SdmaChunkCount(entry_size, max_copy_size, kPacketCoreDws * sizeof(uint32_t),
+                                kQueueSize, &chunks[i])) {
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+    total_chunks64 += chunks[i];
+    if (total_chunks64 > kQueueSize / (kPacketCoreDws * sizeof(uint32_t)))
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     total_bytes += entry_size;
   }
+  const uint32_t total_chunks = static_cast<uint32_t>(total_chunks64);
   const uint32_t body_copy_dws =
       total_chunks * kPacketCoreDws + wait_dws + signal_dws;
   const uint32_t body_copy_bytes = body_copy_dws * sizeof(uint32_t);
@@ -1519,7 +1566,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     constexpr uint32_t kSignalDws = 5;
 
     std::vector<uint32_t> chunks(num_entries);
-    uint32_t total_chunks = 0;
+    uint64_t total_chunks64 = 0;
     uint64_t total_bytes = 0;
     for (size_t i = 0; i < num_entries; ++i) {
       const uint32_t d = indices[i];
@@ -1527,11 +1574,21 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       const size_t entry_size = is_swap ? std::max(size_list[d], b_size(d)) : size_list[d];
       if (is_indirect && entry_size > max_copy_size)
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-      chunks[i] = is_indirect ? 1
-          : static_cast<uint32_t>((entry_size + max_copy_size - 1) / max_copy_size);
-      total_chunks += chunks[i];
+      // A zero-size entry builds a zero-chunk packet; refuse it instead of
+      // reserving ring space for work that copies nothing.
+      if (!is_indirect && entry_size == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      if (is_indirect) {
+        chunks[i] = 1;
+      } else if (!SdmaChunkCount(entry_size, max_copy_size, kPacketCoreDws * sizeof(uint32_t),
+                                  kQueueSize, &chunks[i])) {
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      }
+      total_chunks64 += chunks[i];
+      if (total_chunks64 > kQueueSize / (kPacketCoreDws * sizeof(uint32_t)))
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
       total_bytes += entry_size;
     }
+    const uint32_t total_chunks = static_cast<uint32_t>(total_chunks64);
     const uint32_t total_copy_dws =
         total_chunks * kPacketCoreDws + wait_dws + kSignalDws;
     const uint32_t copy_bytes = total_copy_dws * sizeof(uint32_t);
@@ -1634,14 +1691,18 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
         : static_cast<uint32_t>(linear_copy_command_size() / sizeof(uint32_t));
 
     std::vector<uint32_t> chunks(num_entries);
-    uint32_t total_copy_bytes = 0;
+    const size_t per_chunk_bytes = per_pkt_dws * sizeof(uint32_t);
+    uint64_t total_copy_bytes64 = 0;
     uint64_t total_bytes = 0;
     for (size_t i = 0; i < num_entries; ++i) {
       const size_t entry_size = size_list[indices[i]];
-      chunks[i] = static_cast<uint32_t>((entry_size + classic_max - 1) / classic_max);
-      total_copy_bytes += chunks[i] * per_pkt_dws * sizeof(uint32_t);
+      if (!SdmaChunkCount(entry_size, classic_max, per_chunk_bytes, kQueueSize, &chunks[i]))
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      total_copy_bytes64 += static_cast<uint64_t>(chunks[i]) * per_chunk_bytes;
+      if (total_copy_bytes64 > kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
       total_bytes += entry_size;
     }
+    const uint32_t total_copy_bytes = static_cast<uint32_t>(total_copy_bytes64);
 
     const uint32_t signal_cmd_size = platform_atomic_support_
         ? atomic_command_size_ : fence_command_size_;
@@ -1729,9 +1790,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyCommand(void* dst, c
   // the SDMA linear copy limit.
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_ :
                                kMaxSingleCopySize;
-  const uint32_t num_copy_command = (size + max_copy_size - 1) / max_copy_size;
-
   const uint32_t packet_size_dwords = linear_copy_command_size() / 4;
+
+  uint32_t num_copy_command;
+  if (!SdmaChunkCount(size, max_copy_size, linear_copy_command_size(), kQueueSize, &num_copy_command))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   // Avoid heap allocation for common single-packet case.
   uint32_t stack_buff[SDMA_PKT_COPY_LINEAR_MAX_DWORDS];
@@ -1766,9 +1829,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyCommand(void* dst, c
   // the SDMA linear copy limit.
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_ :
                                kMaxSingleCopySize;
-  const uint32_t num_copy_command = (size + max_copy_size - 1) / max_copy_size;
-
   const uint32_t packet_size_dwords = linear_copy_command_size() / 4;
+
+  uint32_t num_copy_command;
+  if (!SdmaChunkCount(size, max_copy_size, linear_copy_command_size(), kQueueSize, &num_copy_command))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   // Avoid heap allocation for common single-packet case.
   uint32_t stack_buff[SDMA_PKT_COPY_LINEAR_MAX_DWORDS];
@@ -1797,7 +1862,15 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBroadcastCommand(
 
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_ :
                                                               kMaxSingleCopySize;
-  const uint32_t num_chunks = static_cast<uint32_t>((size + max_copy_size - 1) / max_copy_size);
+  // Exact per-chunk cost: every chunk builds one broadcast packet per
+  // destination pair, plus one linear packet for a trailing odd destination.
+  // dsts is non-empty here (checked above), so this is never 0.
+  const size_t min_chunk_bytes =
+      (dsts.size() / 2) * static_cast<size_t>(broadcast_copy_command_size()) +
+      ((dsts.size() % 2) ? static_cast<size_t>(linear_copy_command_size()) : 0);
+  uint32_t num_chunks;
+  if (!SdmaChunkCount(size, max_copy_size, min_chunk_bytes, kQueueSize, &num_chunks))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   const uint64_t total_bytes_moved = static_cast<uint64_t>(size) * dsts.size();
   std::vector<core::Signal*> no_gang;
 
@@ -1815,7 +1888,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBroadcastCommand(
 
   // Total command buffer: broadcast packets for each pair, plus linear packets
   // for the remainder destination, all multiplied by the number of size chunks.
-  const size_t broadcast_bytes = num_pairs * num_chunks *
+  // Cast before multiplying: num_pairs and num_chunks are both uint32_t, and
+  // their product alone can overflow before reaching the size_t packet size.
+  const size_t broadcast_bytes = static_cast<size_t>(num_pairs) *
+                                 static_cast<size_t>(num_chunks) *
                                  static_cast<size_t>(broadcast_copy_command_size());
   const size_t linear_cmd_size = linear_copy_command_size();
   const size_t linear_bytes = has_remainder ?
@@ -1863,8 +1939,13 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
   const uint32_t num_dsts = static_cast<uint32_t>(dsts.size());
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_
                                                             : kMaxSingleCopySize;
-  const uint32_t num_chunks =
-      static_cast<uint32_t>((size + max_copy_size - 1) / max_copy_size);
+  // 5 fixed DWs (header, count, parameter, src_addr lo/hi) + 2 DWs per dst is the
+  // smallest per-chunk packet either path below can build (the WaitSignal path
+  // only adds to it), so it is always a safe lower bound here.
+  const size_t min_chunk_bytes = (5 + 2 * static_cast<size_t>(num_dsts)) * sizeof(uint32_t);
+  uint32_t num_chunks;
+  if (!SdmaChunkCount(size, max_copy_size, min_chunk_bytes, kQueueSize, &num_chunks))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   const uint64_t total_bytes_moved = static_cast<uint64_t>(size) * num_dsts;
 
   // Profiling needs the classic prologue/copy/epilogue path to collect start/end
@@ -2017,7 +2098,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCopyRectCommand(
   size_t run_size = 0;
   auto flush_run = [&]() {
     if (run_size == 0) return;
-    const uint32_t num_copy_command = (run_size + max_copy_size - 1) / max_copy_size;
+    uint32_t num_copy_command;
+    if (!SdmaChunkCount(run_size, max_copy_size, linear_copy_command_size(), kQueueSize,
+                         &num_copy_command))
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
+                               "Copy rect run exceeds the SDMA ring capacity.");
     BuildCopyCommand(reinterpret_cast<char*>(append(num_copy_command * linear_copy_command_size())), num_copy_command,
                      run_dst, run_src, run_size);
     run_size = 0;
@@ -2099,14 +2184,19 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCopyRectCommand(
 
 template <bool useGCR, bool scopeFields>
 hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearFillCommand(void* ptr, uint32_t value, size_t count) {
+  if (count > std::numeric_limits<size_t>::max() / sizeof(uint32_t))
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   const size_t size = count * sizeof(uint32_t);
-
-  const uint32_t num_fill_command = (size + kMaxSingleFillSize - 1) / kMaxSingleFillSize;
 
   // Determine packet size based on architecture (in dwords)
   const bool isGFX13Plus = (agent_->supported_isas()[0]->GetMajorVersion() >= 13);
   const uint32_t packet_size_dwords = (isGFX13Plus ? sizeof(SDMA_PKT_CONSTANT_FILL_GFX13) :
                                                      sizeof(SDMA_PKT_CONSTANT_FILL)) / 4;
+
+  uint32_t num_fill_command;
+  if (!SdmaChunkCount(size, kMaxSingleFillSize, static_cast<size_t>(packet_size_dwords) * sizeof(uint32_t),
+                       kQueueSize, &num_fill_command))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   // Avoid heap allocation for common single-packet case.
   uint32_t stack_buff[SDMA_PKT_CONSTANT_FILL_MAX_DWORDS];
@@ -3386,12 +3476,15 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyWaitSignal(
     uint64_t signal_data, std::vector<core::Signal*>& dep_signals, core::Signal& out_signal) {
   const size_t max_copy_size =
       max_single_linear_copy_size_ ? max_single_linear_copy_size_ : kMaxSingleCopySize;
-  const uint32_t num_copy_command = (size + max_copy_size - 1) / max_copy_size;
+  uint32_t num_copy_command;
+  if (!SdmaChunkCount(size, max_copy_size, linear_copy_command_size(), kQueueSize, &num_copy_command))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   // Poll, copies and atomic share one SubmitCommand: no internal signals between them.
   const size_t gcr_size = useGCR ? gcr_command_size() : 0;
   std::vector<char> cmd(sizeof(SDMA_PKT_POLL_MEM_64B_GFX1250) + 2 * gcr_size +
-                        num_copy_command * linear_copy_command_size() + sizeof(SDMA_PKT_ATOMIC));
+                        static_cast<size_t>(num_copy_command) * linear_copy_command_size() +
+                        sizeof(SDMA_PKT_ATOMIC));
   size_t wait_size, signal_size;
   hsa_status_t status = BuildMemoryWaitCommand(cmd.data(), wait_addr, wait_function, wait_value,
                                                wait_mask, &wait_size);

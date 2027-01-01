@@ -2268,6 +2268,8 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
     const hsa_amd_memory_copy_op_t& op,
     std::vector<core::Signal*>& dep_signals) {
 
+  if (op.size == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
   core::Signal* out_signal_obj = core::Signal::Convert(op.completion_signal);
   core::Signal& out_signal = *out_signal_obj;
 
