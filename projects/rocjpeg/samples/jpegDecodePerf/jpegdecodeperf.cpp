@@ -37,9 +37,9 @@ static constexpr int kMaxInFlightImages = 64;
  * At -n 1 the workers decode contiguous slices of the images, and the first (number of images % number of workers) slices
  * have one image more. On every pass, a worker decodes its block: the same images, in the same order, as at -n 1. With
  * batches that hold whole passes (see DecodeImages), this keeps the worker's decoder handle on the same images, in the same
- * batches, on every pass. This matters for GPU memory: rocJPEG keeps memory per handle for every mix of images in a batch
- * that the handle decodes, so a worker going over other images, or batching its own images differently, on later passes
- * would keep adding to it.
+ * batches, on every pass. This matters for GPU memory: rocJPEG keeps the memory of the batches a handle decodes, and
+ * allocates more only for a batch that needs more images of one format and size than any idle memory it kept can hold,
+ * so a worker going over other images, or batching its own images differently, on later passes could add to it.
  *
  * The leftover images, the extra last image of the first slices, go round the workers from pass to pass instead of
  * staying with the first workers, so that every worker decodes the same number of images over the run, within one, and
@@ -340,7 +340,8 @@ void DecodeImages(DecodeInfo &decode_info, const std::vector<std::string> &file_
         // Batches hold whole passes: a new pass starts a new batch unless all of it fits in the current one. A pass of at
         // least a batch then decodes the same batches as every other pass, as -n 1 does, and smaller passes are packed
         // several to a batch. Batches that ran on from one pass into the next would mix the images differently on every
-        // pass, and rocJPEG keeps GPU memory for every mix of images in a batch that it decodes, until it runs out.
+        // pass, and rocJPEG allocates more GPU memory for a batch that needs more images of one format and size than any
+        // idle memory it kept can hold.
         if (pass != current_pass) {
             const size_t batched = slot_index >= 0 ? slots[slot_index].current_batch_size : 0;
             if (batched > 0 && batched + work.PassSize(pass) > static_cast<size_t>(batch_size)) {

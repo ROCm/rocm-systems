@@ -200,8 +200,9 @@ bool RocJpegVaapiMemoryPool::DeleteIdleEntry() {
  * on a GPU with a single JPEG core the batched decoder submits one image per call, so each image in
  * the batch holds its own busy entry and a batch larger than the target legitimately needs more live
  * entries than the target allows. Failing here would reject valid work. An entry also stays busy
- * until every one of its surfaces is released, so a caller that syncs only some images of a batched
- * decode before submitting again can likewise grow the pool past the target until the rest are released.
+ * until every surface GetEntry handed out from it is released, so a caller that syncs only some images
+ * of a batched decode before submitting again can likewise grow the pool past the target until the rest
+ * are released.
  *
  * @param surface_format The surface format for which the pool entry is being added.
  * @param pool_entry The pool entry to be added.
@@ -220,24 +221,47 @@ RocJpegStatus RocJpegVaapiMemoryPool::AddPoolEntry(uint32_t surface_format, cons
 }
 
 /**
- * @brief Retrieves a `RocJpegVaapiMemPoolEntry` from the memory pool based on the specified surface format, image width, and image height.
+ * @brief Retrieves an idle `RocJpegVaapiMemPoolEntry` from the memory pool for num_surfaces images.
+ *
+ * An entry qualifies if it is idle, has the surface format, has surfaces of at least image_width x image_height, and
+ * has at least num_surfaces surfaces. Of the qualifying entries, the one with the fewest surfaces is taken, and of
+ * those the one with the smallest surfaces, so that larger entries stay available for larger groups of images.
+ *
+ * Only the first num_surfaces surfaces of the entry are handed out: they are marked busy, and the caller must use only
+ * those. The other surfaces stay idle, so the entry becomes idle again once the surfaces handed out are released.
  *
  * @param surface_format The surface pixel format of the entry to retrieve.
- * @param image_width The width of the image of the entry to retrieve.
- * @param image_height The height of the image of the entry to retrieve.
- * @param num_surfaces The number of surfaces of the entry to retrieve.
- * @return The matching `RocJpegVaapiMemPoolEntry` if found, or a default-initialized entry if not found.
+ * @param image_width The minimum surface width.
+ * @param image_height The minimum surface height.
+ * @param num_surfaces The number of surfaces to hand out; the entry can have more.
+ * @return The entry if one qualifies, or a default-initialized entry otherwise.
  */
 RocJpegVaapiMemPoolEntry RocJpegVaapiMemoryPool::GetEntry(uint32_t surface_format, uint32_t image_width, uint32_t image_height, uint32_t num_surfaces) {
     std::lock_guard<std::mutex> lock(pool_mutex_);
-    for (auto& entry : mem_pool_[surface_format]) {
-        if (entry.image_width >= image_width && entry.image_height >= image_height && entry.va_surface_ids.size() == num_surfaces && entry.entry_status == kIdle) {
-            entry.entry_status = kBusy;
-            std::fill(entry.surface_status.begin(), entry.surface_status.end(), kBusy);
-            return entry;
+    RocJpegVaapiMemPoolEntry *best = nullptr;
+    if (num_surfaces > 0) {
+        for (auto& entry : mem_pool_[surface_format]) {
+            if (entry.entry_status != kIdle || entry.image_width < image_width || entry.image_height < image_height ||
+                entry.va_surface_ids.size() < num_surfaces) {
+                continue;
+            }
+            uint64_t area = static_cast<uint64_t>(entry.image_width) * entry.image_height;
+            if (best == nullptr || entry.va_surface_ids.size() < best->va_surface_ids.size() ||
+                (entry.va_surface_ids.size() == best->va_surface_ids.size() &&
+                 area < static_cast<uint64_t>(best->image_width) * best->image_height)) {
+                best = &entry;
+            }
+            if (entry.va_surface_ids.size() == num_surfaces && entry.image_width == image_width && entry.image_height == image_height) {
+                break;  // An exact fit; no entry fits better.
+            }
         }
     }
-    return {0, 0, kIdle, {}, {}, {}};
+    if (best == nullptr) {
+        return {0, 0, kIdle, {}, {}, {}};
+    }
+    best->entry_status = kBusy;
+    std::fill(best->surface_status.begin(), best->surface_status.begin() + num_surfaces, kBusy);
+    return *best;
 }
 
 bool RocJpegVaapiMemoryPool::FindSurfaceId(VASurfaceID surface_id) {
@@ -926,6 +950,7 @@ RocJpegStatus RocJpegVappiDecoder::SubmitDecode(const JpegStreamParameters *jpeg
         mem_pool_entry.entry_status = kBusy;
         CHECK_ROCJPEG(vaapi_mem_pool_->AddPoolEntry(surface_pixel_format, mem_pool_entry));
     } else {
+        // The entry can have more surfaces; GetEntry handed out only the first.
         surface_id = mem_pool_entry.va_surface_ids[0];
     }
 
@@ -1045,8 +1070,8 @@ RocJpegStatus RocJpegVappiDecoder::SubmitDecodeBatched(JpegStreamParameters *jpe
     uint32_t roi_height;
 
     // Iterate through all entries of jpeg_stream_groups.
-    // Check if there is a matching entry in the memory pool.
-    // If not, allocate surfaces and create a context for each group.
+    // Get an idle entry of the memory pool with at least as many surfaces as the group has images.
+    // If there is none, allocate an entry with one surface for each image of the group.
     // Submit the JPEG streams to the hardware for decoding.
     for (const auto& group : jpeg_stream_groups) {
         const JpegStreamKey& key = group.first;
@@ -1071,7 +1096,9 @@ RocJpegStatus RocJpegVappiDecoder::SubmitDecodeBatched(JpegStreamParameters *jpe
             mem_pool_entry.entry_status = kBusy;
             CHECK_ROCJPEG(vaapi_mem_pool_->AddPoolEntry(key.pixel_format, mem_pool_entry));
         } else {
-            for (size_t i = 0; i < mem_pool_entry.va_surface_ids.size(); i++) {
+            // The entry can have more surfaces than the group has images. Use only the first indices.size() surfaces,
+            // the ones GetEntry handed out.
+            for (size_t i = 0; i < indices.size(); i++) {
                 surface_ids[indices[i]] = mem_pool_entry.va_surface_ids[i];
             }
         }
