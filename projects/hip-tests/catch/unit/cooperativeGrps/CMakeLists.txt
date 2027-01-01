@@ -30,6 +30,7 @@ set(AMD_TEST_SRC
   multi_grid_group.cc
   hipCGMultiGridGroupType_old.cc
   hipLaunchCooperativeKernelMultiDevice_old.cc
+  reduce_bitwise_64.cc
 )
 
 if(HIP_PLATFORM STREQUAL "nvidia")
