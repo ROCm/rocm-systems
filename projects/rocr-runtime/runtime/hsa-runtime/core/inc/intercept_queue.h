@@ -228,6 +228,11 @@ class InterceptQueue : public QueueProxy, private LocalSignal, public DoorbellSi
   // by its dedicated retry_doorbell_ completion handler. The wrapped queue read index is not
   // used for this, since it can race a delayed completion handler.
   std::atomic<bool> retry_outstanding_{false};
+  // Wrapped-queue index of the outstanding retry barrier, and the index up to which packets are
+  // known to have retired (set when a retry barrier completes). A barrier-AND with the barrier bit
+  // completes only after all earlier packets retire, so the hardware read index can lag it.
+  std::atomic<uint64_t> retry_index_{0};
+  std::atomic<uint64_t> retry_retired_upto_{0};
 
   // Whether a retry barrier is still outstanding (i.e. retry_outstanding_ is set).
   bool IsPendingRetryPoint() const;
