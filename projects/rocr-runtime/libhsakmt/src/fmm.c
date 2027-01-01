@@ -4061,6 +4061,16 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 		fmm_ctx->svm.alignment_order = 18;
 
 		for (i = 0; i < NumNodes; i++) {
+			HsaNodeProperties props;
+
+			/* Skip CPU nodes: KFDGpuID == 0 identifies them, and
+			 * their GFX version is always 0, never GFX950.
+			 */
+			if (hsakmt_topology_get_node_props(ctx, i, &props) != HSAKMT_STATUS_SUCCESS)
+				continue;
+			if (!props.KFDGpuID)
+				continue;
+
 			if (hsakmt_get_gfxv_by_node_id(ctx, i) != GFX_VERSION_GFX950) {
 				fmm_ctx->svm.alignment_order = 9;
 				break;
