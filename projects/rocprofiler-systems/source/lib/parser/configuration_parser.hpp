@@ -68,8 +68,11 @@ public:
     [[nodiscard]] value_map_t parse(const std::vector<std::string>& arguments);
     [[nodiscard]] value_map_t parse(int argc, char** argv);
 
+    /// The value of @p param_id, including one that came from its default_value.
     template <typename ValueT>
     [[nodiscard]] std::optional<ValueT> get(std::string_view param_id) const;
+    /// Where the value of @p param_id came from, or nullopt when nothing set it.
+    [[nodiscard]] std::optional<config_source> source_of(std::string_view param_id) const;
 
     [[nodiscard]] const std::vector<std::string>& command() const noexcept
     {

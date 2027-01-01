@@ -6,6 +6,7 @@
 #include "rocsys/verb/parse.hpp"
 
 #include "parser/cli_parser.hpp"
+#include "parser/config_store.hpp"
 #include "parser/configuration_parser.hpp"
 #include "parser/help.hpp"
 #include "parser/schema.hpp"
@@ -27,7 +28,7 @@ namespace
 {
 constexpr std::string_view k_every_option = "all";
 
-/// A --traces name of an earlier release, and the domain that replaces it.
+/// A --trace name of an earlier release, and the domain that replaces it.
 struct renamed_trace
 {
     std::string_view name;
@@ -43,7 +44,7 @@ constexpr auto k_renamed_traces = std::to_array<renamed_trace>({
     { .name = "rocshmem", .domain = "rocshmem_api" },
 });
 
-/// @p errors, where one that refuses a renamed --traces name also gives its new name,
+/// @p errors, where one that refuses a renamed --trace name also gives its new name,
 /// when that is in @p supported_domains.
 std::vector<std::string>
 with_new_trace_names(std::vector<std::string>        errors,
@@ -54,13 +55,40 @@ with_new_trace_names(std::vector<std::string>        errors,
         const auto refused =
             std::ranges::find_if(k_renamed_traces, [&error](const renamed_trace& item) {
                 return error.starts_with(
-                    parser::invalid_value_message(item.name, "traces"));
+                    parser::invalid_value_message(item.name, "trace"));
             });
         if(refused != k_renamed_traces.end() &&
            std::ranges::find(supported_domains, refused->domain) !=
                supported_domains.end())
         {
             error += fmt::format("; did you mean '{}'?", refused->domain);
+        }
+    }
+    return errors;
+}
+
+/// The errors rocprof-sys-run's --trace switch gives under rocsys's --trace.
+constexpr auto k_old_trace_switch = std::to_array<std::string_view>({
+    "option '--trace' requires a value",
+    "invalid value 'true' for parameter 'trace'",
+    "invalid value 'false' for parameter 'trace'",
+});
+
+constexpr std::string_view k_perfetto_hint =
+    "\nhint: '--trace' selects what is traced; use '--output-format pftrace' to choose "
+    "the Perfetto output";
+
+/// @p errors, with a hint after each one that reads --trace as the Perfetto switch.
+std::vector<std::string>
+with_trace_hints(std::vector<std::string> errors)
+{
+    for(auto& error : errors)
+    {
+        if(std::ranges::any_of(k_old_trace_switch, [&error](std::string_view message) {
+               return error.starts_with(message);
+           }))
+        {
+            error += k_perfetto_hint;
         }
     }
     return errors;
@@ -74,15 +102,18 @@ parse_options(const std::vector<std::string>& args, const rocm_domains& domains)
         verb::make_parser(make_catalog(domains), parser::unknown_option::forward);
     static_cast<void>(config.parse(args));
 
-    auto environment = config.export_as_environment();
-    if(const auto traces = config.get<std::vector<std::string>>("traces"))
+    auto       environment = config.export_as_environment();
+    const auto names       = config.get<std::vector<std::string>>("trace");
+    if(names && config.source_of("trace") != parser::config_source::default_value)
     {
-        environment.merge(traces_environment(*traces));
+        environment.merge(trace_environment(*names));
     }
     return { .environment = std::move(environment),
              .tool_args   = config.unparsed(),
              .command     = config.command(),
-             .errors      = with_new_trace_names(config.errors(), domains.supported) };
+             .warnings    = config.warnings(),
+             .errors      = with_trace_hints(
+                 with_new_trace_names(config.errors(), domains.supported)) };
 }
 
 std::string
@@ -94,7 +125,7 @@ options_summary(const rocm_domains& domains)
 std::optional<std::string>
 options_help(std::string_view topic, const rocm_domains& domains)
 {
-    // Without the --traces backend, help prints the row's details instead of every
+    // Without the --trace backend, help prints the row's details instead of every
     // domain the SDK supports.
     auto layer         = make_catalog(domains);
     layer.make_backend = nullptr;

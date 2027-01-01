@@ -3,6 +3,7 @@
 
 #include "parser/backend.hpp"
 #include "parser/cli_parser.hpp"
+#include "parser/config_store.hpp"
 #include "parser/configuration_parser.hpp"
 #include "parser/env_parser.hpp"
 #include "parser/help.hpp"
@@ -755,6 +756,19 @@ TEST(parser_configuration, assigns_run_after_precedence)
     EXPECT_EQ(parser.parse({ "--debug" }).at("log_level"), "debug");
     EXPECT_TRUE(parser.errors().empty());
     EXPECT_EQ(parser.parse({ "--log-level", "quiet" }).at("log_level"), "quiet");
+}
+
+TEST(parser_configuration, source_of_tells_a_default_from_a_given_value)
+{
+    auto parser = make_parser();
+    EXPECT_EQ(parser.source_of("verbose"), std::nullopt);
+    static_cast<void>(parser.parse({}));
+    EXPECT_EQ(parser.get<std::int64_t>("verbose"), 0);
+    EXPECT_EQ(parser.source_of("verbose"), config_source::default_value);
+
+    static_cast<void>(parser.parse({ "--verbose", "0" }));
+    EXPECT_EQ(parser.source_of("verbose"), config_source::command_line);
+    EXPECT_EQ(parser.source_of("output_path"), std::nullopt);
 }
 
 TEST(parser_configuration, a_default_assigns_nothing)
