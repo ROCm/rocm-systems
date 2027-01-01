@@ -114,3 +114,29 @@ rocprofiler_add_unit_test(
     LABELS "unittests"
     ENVIRONMENT "${rocprofiler-sdk-lib-tests-env}"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+# -------------------------------------------------------------------------------------- #
+#
+# Public headers with HIP's per-thread default stream (header-only)
+#
+# -------------------------------------------------------------------------------------- #
+
+set(rocprofiler_hip_per_thread_stream_sources hip_per_thread_stream.cpp
+                                              hip_per_thread_stream_c.c)
+
+add_executable(rocprofiler-sdk-hip-per-thread-stream-test)
+target_sources(rocprofiler-sdk-hip-per-thread-stream-test
+               PRIVATE ${rocprofiler_hip_per_thread_stream_sources})
+set_source_files_properties(hip_per_thread_stream_c.c PROPERTIES LANGUAGE C)
+set_target_properties(rocprofiler-sdk-hip-per-thread-stream-test
+                      PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_link_libraries(
+    rocprofiler-sdk-hip-per-thread-stream-test
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers GTest::gtest GTest::gtest_main)
+
+rocprofiler_add_unit_test(
+    TARGET rocprofiler-sdk-hip-per-thread-stream-test
+    SOURCES ${rocprofiler_hip_per_thread_stream_sources}
+    TIMEOUT 30
+    LABELS "unittests"
+    FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")

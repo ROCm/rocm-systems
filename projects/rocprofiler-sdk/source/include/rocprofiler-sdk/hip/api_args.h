@@ -61,6 +61,13 @@ typedef union rocprofiler_hip_api_retval_t
     void**               voidpp_retval;
 } rocprofiler_hip_api_retval_t;
 
+// With -fgpu-default-stream=per-thread, HIP uses __HIP_API_SPT to rename hipMemcpy, etc. to
+// hipMemcpy_spt, etc. The union below has a member for both names, so turn the renaming off for it.
+// In code that includes this header it stays on: there, args.hipMemcpy means args.hipMemcpy_spt.
+#pragma push_macro("__HIP_API_SPT")
+#undef __HIP_API_SPT
+#define __HIP_API_SPT(api) api
+
 // NOTE: dim3 value arguments replaced with rocprofiler_dim3_t because dim3 has a non-trivial
 // destructor
 typedef union rocprofiler_hip_api_args_t
@@ -3775,5 +3782,7 @@ typedef union rocprofiler_hip_api_args_t
     } hipGraphNodeGetParams;
 #endif
 } rocprofiler_hip_api_args_t;
+
+#pragma pop_macro("__HIP_API_SPT")
 
 ROCPROFILER_EXTERN_C_FINI
