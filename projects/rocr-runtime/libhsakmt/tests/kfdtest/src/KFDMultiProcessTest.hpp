@@ -45,7 +45,8 @@ class KFDMultiProcessTest :  public KFDBaseComponentTest {
                 /* Child process has to exit
                  * otherwise gtest will continue other tests
                 */
-                exit(m_ChildStatus[i]);
+                exit((::testing::Test::HasFailure() ||
+                      m_ChildStatus[i] != HSAKMT_STATUS_SUCCESS) ? 1 : 0);
             }
         }
 

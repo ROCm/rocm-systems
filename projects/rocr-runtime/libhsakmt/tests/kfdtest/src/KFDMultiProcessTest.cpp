@@ -22,6 +22,7 @@
  */
 
 #include "KFDMultiProcessTest.hpp"
+#include "KFDTestUtil.hpp"
 
 void KFDMultiProcessTest::ForkChildProcesses(unsigned int nodeId, int nprocesses) {
     int i;
@@ -61,21 +62,18 @@ void KFDMultiProcessTest::WaitChildProcesses(unsigned int nodeId) {
 
     if (m_IsParent[gpuIndex]) {
         /* Only run by parent process */
-        int childStatus;
-        int childExitOkNum = 0;
         int size = m_ChildPids[gpuIndex].size();
 
-        for (HSAuint32 i = 0; i < size; i++) {
+        /* Reap every child even if one of them fails */
+        for (int i = 0; i < size; i++) {
             pid_t pid = m_ChildPids[gpuIndex].front();
+            std::string why;
 
-            waitpid(pid, &childStatus, 0);
-            if (WIFEXITED(childStatus) == 1 && WEXITSTATUS(childStatus) == 0)
-                childExitOkNum++;
+            EXPECT_TRUE(WaitChildExit(pid, MultiProcessChildWaitTimeoutMs(), &why))
+                << "child " << i << " (pid " << pid << "): " << why;
 
             m_ChildPids[gpuIndex].erase(m_ChildPids[gpuIndex].begin());
         }
-
-        EXPECT_EQ(childExitOkNum, size);
     }
 
     /* Child process or parent process finished successfully */

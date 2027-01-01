@@ -25,6 +25,7 @@
 #include <sys/mman.h>
 #include <vector>
 #include <string>
+#include "KFDTestUtil.hpp"
 #include "PM4Queue.hpp"
 #include "PM4Packet.hpp"
 #include "SDMAPacket.hpp"
@@ -185,21 +186,18 @@ void KFDSVMEvictTest::ForkChildProcesses(int nprocesses) {
 void KFDSVMEvictTest::WaitChildProcesses() {
     if (m_IsParent) {
         /* only run by parent process */
-        int childStatus;
-        int childExitOkNum = 0;
         int size = m_ChildPids.size();
 
-        for (HSAuint32 i = 0; i < size; i++) {
+        /* Reap every child even if one of them fails */
+        for (int i = 0; i < size; i++) {
             pid_t pid = m_ChildPids.front();
+            std::string why;
 
-            waitpid(pid, &childStatus, 0);
-            if (WIFEXITED(childStatus) == 1 && WEXITSTATUS(childStatus) == 0)
-                childExitOkNum++;
+            EXPECT_TRUE(WaitChildExit(pid, MultiProcessChildWaitTimeoutMs(), &why))
+                << "child " << i << " (pid " << pid << "): " << why;
 
             m_ChildPids.erase(m_ChildPids.begin());
         }
-
-        ASSERT_EQ(childExitOkNum, size);
     }
 
     /* child process or parent process finished successfullly */
