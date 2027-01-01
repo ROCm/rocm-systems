@@ -1190,6 +1190,38 @@ TEST(FieldStatus, AFailedReadCarriesItsRdcStatus) {
   }
 }
 
+// A health watch reads its fields every second. One that the GPU cannot serve is no error in the
+// log each time; a read that failed for another reason is, and so is another field.
+TEST(FieldStatus, AHealthFieldTheGpuCannotServeIsNotLoggedAsAnError) {
+  const struct {
+    const char* api;
+    const char* status;
+    rdc_field_t field;
+    bool error;
+  } cases[] = {
+      {"amdsmi_gpu_xgmi_error_status", "AMDSMI_STATUS_INVAL", RDC_HEALTH_XGMI_ERROR, false},
+      {"amdsmi_get_gpu_bad_page_threshold", "AMDSMI_STATUS_NOT_SUPPORTED",
+       RDC_HEALTH_RETIRED_PAGE_LIMIT, false},
+      {"amdsmi_get_gpu_bad_page_info", "AMDSMI_STATUS_NO_PERM", RDC_HEALTH_RETIRED_PAGE_NUM, false},
+      {"amdsmi_get_gpu_ecc_status", "AMDSMI_STATUS_NOT_SUPPORTED", RDC_FI_ECC_UNCORRECT_TOTAL,
+       false},
+      {"amdsmi_gpu_xgmi_error_status", "AMDSMI_STATUS_BUSY", RDC_HEALTH_XGMI_ERROR, true},
+      {"amdsmi_get_power_info", "AMDSMI_STATUS_NOT_SUPPORTED", RDC_FI_POWER_USAGE, true},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::string(c.api) + "=" + c.status);
+    with_fake({{"RDC_FAKE_FAIL", std::string(c.api) + "=" + c.status}},
+              [&c](RdcMetricFetcherImpl& fetcher) {
+                rdc_field_value value = dirty_value();
+                ::testing::internal::CaptureStdout();
+                const rdc_status_t status = fetcher.fetch_smi_field(0, c.field, &value);
+                const std::string log = ::testing::internal::GetCapturedStdout();
+                EXPECT_EQ(status, RDC_ST_SMI_ERROR);
+                EXPECT_EQ(log.find(" ERROR ") != std::string::npos, c.error) << log;
+              });
+  }
+}
+
 // A GPU AMD SMI cannot find: the value and the event counter report the lookup's
 // status, not that of a call made with a null handle.
 TEST(FieldStatus, AMissingGpuReportsTheLookup) {

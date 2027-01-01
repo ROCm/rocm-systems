@@ -76,7 +76,11 @@ class StubFetcher : public amd::rdc::RdcMetricFetcher {
                                rdc_field_value* value) override {
     if (on_fetch) on_fetch();
     auto it = values.find({gpu_index, field_id});
-    if (it == values.end()) return RDC_ST_SMI_ERROR;
+    if (it == values.end()) {
+      auto failure = failures.find({gpu_index, field_id});
+      if (failure != failures.end()) value->status = failure->second;
+      return RDC_ST_SMI_ERROR;
+    }
     *value = {};
     value->field_id = field_id;
     value->type = INTEGER;
@@ -90,8 +94,9 @@ class StubFetcher : public amd::rdc::RdcMetricFetcher {
   }
 
   std::map<RdcFieldKey, int64_t> values;
-  uint64_t age_ms = 0;             // how old a value is when it is read
-  std::function<void()> on_fetch;  // runs before every read
+  std::map<RdcFieldKey, rdc_status_t> failures;  // why a field without a value cannot be read
+  uint64_t age_ms = 0;                           // how old a value is when it is read
+  std::function<void()> on_fetch;                // runs before every read
 };
 
 // No telemetry module: the watch table keeps every field of a watch and calls no module.
@@ -366,6 +371,73 @@ TEST_F(Health, CheckCountsRetiredPagesFromZeroAfterAReset) {
   EXPECT_EQ(response_->overall_health, RDC_HEALTH_RESULT_FAIL);
   EXPECT_EQ(messages(),
             std::vector<std::string>{"Detected 3 retired pages more than one in the last week."});
+}
+
+// Each count is checked on its own: one that cannot be read, such as the page threshold, which
+// only root can read from debugfs, does not hide what the others show.
+TEST_F(Health, MemoryCheckReportsTheCountsItCanRead) {
+  const std::map<RdcFieldKey, int64_t> readable = {{{0, RDC_FI_ECC_UNCORRECT_TOTAL}, 0},
+                                                   {{0, RDC_HEALTH_RETIRED_PAGE_NUM}, 5},
+                                                   {{0, RDC_HEALTH_PENDING_PAGE_NUM}, 0},
+                                                   {{0, RDC_HEALTH_RETIRED_PAGE_LIMIT}, 4}};
+  const std::string over_limit = "Detected 5 retired pages exceeding the max limit: 4.";
+  for (rdc_field_t unread : {RDC_FI_ECC_UNCORRECT_TOTAL, RDC_HEALTH_PENDING_PAGE_NUM}) {
+    fetcher_->values = readable;
+    fetcher_->values.erase({0, unread});
+    ASSERT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_MEM), RDC_ST_OK);
+    ASSERT_EQ(check(), RDC_ST_OK);
+    EXPECT_EQ(response_->overall_health, RDC_HEALTH_RESULT_FAIL);
+    EXPECT_EQ(messages(), (std::vector<std::string>{over_limit, not_run("memory")}))
+        << "without field " << unread;
+  }
+
+  fetcher_->values = readable;
+  fetcher_->values.erase({0, RDC_HEALTH_RETIRED_PAGE_LIMIT});
+  ASSERT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_MEM), RDC_ST_OK);
+  fetcher_->values[{0, RDC_HEALTH_RETIRED_PAGE_NUM}] = 8;
+  ASSERT_EQ(check(), RDC_ST_OK);
+  EXPECT_EQ(messages(),
+            (std::vector<std::string>{"Detected 3 retired pages more than one in the last week.",
+                                      not_run("memory")}));
+}
+
+// On MI300-series and later GPUs reading xgmi_error fails with EINVAL, and the RAS errors of the
+// XGMI_WAFL block show the XGMI faults.
+TEST_F(Health, XgmiCheckCountsRasErrorsWithoutALegacyStatus) {
+  fetcher_->failures = {{{0, RDC_HEALTH_XGMI_ERROR}, RDC_ST_BAD_PARAMETER}};
+  fetcher_->values = {{{0, RDC_FI_ECC_XGMI_WAFL_UE}, 0}};
+  ASSERT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_XGMI), RDC_ST_OK);
+  ASSERT_EQ(check(), RDC_ST_OK);
+  EXPECT_EQ(response_->overall_health, RDC_HEALTH_RESULT_PASS);
+  EXPECT_EQ(response_->incidents_count, 0u);
+
+  for (const auto& [errors, code] : {std::make_pair(1, RDC_FR_XGMI_SINGLE_ERROR),
+                                     std::make_pair(3, RDC_FR_XGMI_MULTIPLE_ERROR)}) {
+    fetcher_->values[{0, RDC_FI_ECC_XGMI_WAFL_UE}] = errors;
+    ASSERT_EQ(check(), RDC_ST_OK);
+    EXPECT_EQ(response_->overall_health, RDC_HEALTH_RESULT_FAIL);
+    EXPECT_EQ(messages(), std::vector<std::string>{"Detected " + std::to_string(errors) +
+                                                   " uncorrectable XGMI error(s)."});
+    EXPECT_EQ(response_->incidents[0].error.code, static_cast<uint32_t>(code));
+  }
+
+  fetcher_->values.clear();
+  ASSERT_EQ(check(), RDC_ST_OK);
+  EXPECT_EQ(messages(), std::vector<std::string>{not_run("XGMI")});
+}
+
+// The RAS errors stand in only for a status that the GPU does not have.
+TEST_F(Health, XgmiCheckKeepsToTheLegacyStatusOfAGpuThatHasIt) {
+  fetcher_->values = {{{0, RDC_HEALTH_XGMI_ERROR}, AMDSMI_XGMI_STATUS_NO_ERRORS},
+                      {{0, RDC_FI_ECC_XGMI_WAFL_UE}, 5}};
+  ASSERT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_XGMI), RDC_ST_OK);
+  ASSERT_EQ(check(), RDC_ST_OK);
+  EXPECT_EQ(response_->incidents_count, 0u);
+
+  fetcher_->values.erase({0, RDC_HEALTH_XGMI_ERROR});
+  fetcher_->failures = {{{0, RDC_HEALTH_XGMI_ERROR}, RDC_ST_UNKNOWN_ERROR}};
+  ASSERT_EQ(check(), RDC_ST_OK);
+  EXPECT_EQ(messages(), std::vector<std::string>{not_run("XGMI")});
 }
 
 }  // namespace

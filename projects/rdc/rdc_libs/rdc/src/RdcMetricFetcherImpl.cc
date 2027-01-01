@@ -2081,6 +2081,12 @@ rdc_status_t RdcMetricFetcherImpl::fetch_cpu_field_(uint32_t gpu_index, rdc_fiel
 }
 #endif  // ENABLE_ESMI_LIB
 
+// The fields that the health checks read, and the other RDC_HEALTH_* fields.
+static bool is_health_field(rdc_field_t field_id) {
+  return field_id == RDC_FI_ECC_UNCORRECT_TOTAL || field_id == RDC_FI_ECC_XGMI_WAFL_UE ||
+         (field_id >= RDC_HEALTH_XGMI_ERROR && field_id < RDC_FI_CPU_FIRST);
+}
+
 rdc_status_t RdcMetricFetcherImpl::fetch_smi_field(uint32_t gpu_index, rdc_field_t field_id,
                                                    rdc_field_value* value) {
   if (!value) {
@@ -2192,8 +2198,14 @@ rdc_status_t RdcMetricFetcherImpl::read_smi_field_(uint32_t gpu_index, rdc_field
     status = fetch_gpu_field_(gpu_index, field_id, value, processor_handle);
   }
 
+  // A health watch reads its fields every second, also those the GPU cannot serve, which
+  // rdc_health_check() reports.
+  const bool expected_miss =
+      is_health_field(field_id) &&
+      is_capability_miss(Smi2RdcError(static_cast<amdsmi_status_t>(value->status)));
+  const uint32_t failure_level = expected_miss ? RDC_INFO : RDC_ERROR;
   if (status != RDC_ST_OK) {
-    RDC_LOG(RDC_ERROR, "Fetch status is not ok error: " << status);
+    RDC_LOG(failure_level, "Fetch status is not ok error: " << status);
   }
 
   int64_t latency = now() - value->ts;
@@ -2201,9 +2213,9 @@ rdc_status_t RdcMetricFetcherImpl::read_smi_field_(uint32_t gpu_index, rdc_field
     if (async_fetching) {  //!< Async fetching is not an error
       RDC_LOG(RDC_DEBUG, "Async fetch " << field_id_string(field_id));
     } else {
-      RDC_LOG(RDC_ERROR, "Fail to fetch " << gpu_index << ":" << field_id_string(field_id)
-                                          << " with AMD SMI status " << value->status
-                                          << ", latency " << latency);
+      RDC_LOG(failure_level, "Fail to fetch " << gpu_index << ":" << field_id_string(field_id)
+                                              << " with AMD SMI status " << value->status
+                                              << ", latency " << latency);
     }
   } else if (value->type == INTEGER) {
     RDC_LOG(RDC_DEBUG, "Fetch " << gpu_index << ":" << field_id_string(field_id) << ":"
