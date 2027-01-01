@@ -652,6 +652,22 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
     return waitStream->AddCrossCapturedNode(e->GetNodesPrevToRecorded());
   }
 
+  // A capturing stream cannot depend on work recorded outside its capture: the dependency
+  // would be silently dropped from the graph. hipEventWaitExternal is the supported way.
+  // A capturing stream never reaches streamWait(), so a concurrent record cannot make it wait.
+  const auto waitStatus =
+      waitStream != nullptr ? waitStream->GetCaptureStatus() : hipStreamCaptureStatusNone;
+  if (waitStatus != hipStreamCaptureStatusNone) {
+    if (!e->HasDependency()) {
+      return hipSuccess;
+    }
+    if (waitStatus == hipStreamCaptureStatusInvalidated) {
+      return hipErrorStreamCaptureInvalidated;
+    }
+    waitStream->InvalidateCapture();
+    return hipErrorStreamCaptureIsolation;
+  }
+
   // Non-capture path: validate isolation, register safe-stream, and wait.
   if (eventStream != nullptr) {
     if (eventStream->GetCaptureStatus() == hipStreamCaptureStatusActive) {
