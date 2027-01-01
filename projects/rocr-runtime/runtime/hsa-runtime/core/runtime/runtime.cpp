@@ -282,7 +282,7 @@ void Runtime::RegisterAgent(Agent* agent, bool Enabled) {
           system_allocator_ = [pool_ptr](size_t size, size_t alignment,
                                          MemoryRegion::AllocateFlags alloc_flags,
                                          int agent_node_id) -> void* {
-            assert(alignment <= 4096);
+            assert(alignment <= os::PageSize());
             void* ptr = NULL;
             return (HSA_STATUS_SUCCESS ==
                     core::Runtime::runtime_singleton_->AllocateMemory(pool_ptr, size, alloc_flags,
