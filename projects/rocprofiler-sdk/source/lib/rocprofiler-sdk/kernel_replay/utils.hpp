@@ -38,8 +38,9 @@ namespace memory_tracker
 // Per-allocation properties resolved from a single hsa_amd_pointer_info query.
 struct alloc_query_t
 {
-    hsa_agent_t agent = {.handle = 0};  // owning (preferred-access) agent, for per-agent scoping
-    bool        trackable = false;      // coarse-grained device VRAM, excluding kernarg
+    hsa_agent_t agent               = {.handle = 0};  // owning (preferred-access) agent
+    bool        trackable           = false;  // coarse-grained device VRAM, excluding kernarg
+    bool        fine_grained_device = false;  // fine-grained/uncached GPU VRAM, excluding kernarg
 };
 
 // Classify a pointer via hsa_amd_pointer_info. Used by the allocation interceptor to decide what to
