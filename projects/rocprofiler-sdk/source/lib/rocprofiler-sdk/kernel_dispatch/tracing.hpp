@@ -49,8 +49,12 @@ using queue_info_session_t   = hsa::queue_info_session_t;
 using packet_data_t          = hsa::packet_data_t;
 using profiling_time         = tracing::profiling_time;
 
+struct dispatch_time_query_result;
+
 profiling_time
-get_dispatch_time(const queue_info_session_t& session, packet_data_t& packet_data);
+get_dispatch_time(const queue_info_session_t& session,
+                  packet_data_t&              packet_data,
+                  dispatch_time_query_result* runtime_result = nullptr);
 
 void
 dispatch_complete(queue_info_session_t& session, packet_data_t& packet_data, profiling_time);
