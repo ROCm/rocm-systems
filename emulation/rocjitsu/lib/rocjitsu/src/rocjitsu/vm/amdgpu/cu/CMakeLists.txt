@@ -29,6 +29,7 @@ rj_add_object_library(rocjitsu_cu_objects
     vgpr_writeback.cpp
     wavefront.cpp
     wavefront_slot.cpp
+    wmma_hazards.cpp
 )
 target_link_libraries(rocjitsu_cu_objects PUBLIC rj_arith)
 

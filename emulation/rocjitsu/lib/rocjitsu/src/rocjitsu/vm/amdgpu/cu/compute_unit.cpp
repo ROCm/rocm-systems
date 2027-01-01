@@ -318,15 +318,26 @@ void ComputeUnitCore::observe_vgpr_write(const Wavefront *wf, uint32_t reg_idx, 
 namespace {
 constexpr uint32_t kPrivilegedStatusBit = 1u << 5;
 
-bool has_setreg_vgpr_msb_fixup(const ComputeUnitCore::Config &config) {
+const IsaTargetBinding *concrete_target(const ComputeUnitCore::Config &config) {
   const IsaTargetRegistry &registry = default_isa_target_registry();
-  const IsaTargetBinding *target = nullptr;
   if (config.target != ROCJITSU_CODE_TARGET_INVALID) {
-    target = registry.find_target(config.target);
-  } else if (const IsaTargetDescriptor *descriptor = registry.find(config.arch)) {
-    target = registry.find_default_target(*descriptor);
+    return registry.find_target(config.target);
   }
+  if (const IsaTargetDescriptor *descriptor = registry.find(config.arch)) {
+    return registry.find_default_target(*descriptor);
+  }
+  return nullptr;
+}
+
+bool has_setreg_vgpr_msb_fixup(const ComputeUnitCore::Config &config) {
+  const IsaTargetBinding *target = concrete_target(config);
   return target != nullptr && target->capabilities.setreg_vgpr_msb_fixup;
+}
+
+bool has_wmma_hazard_checks(const ComputeUnitCore::Config &config) {
+  const IsaTargetBinding *target = concrete_target(config);
+  return config.wmma_hazard_diagnostics != MemoryWaitDiagnostics::Off && target != nullptr &&
+         target->public_id == ROCJITSU_CODE_TARGET_GFX1250;
 }
 
 bool is_privileged(const Wavefront &wf) { return (wf.status_raw() & kPrivilegedStatusBit) != 0; }
@@ -498,7 +509,8 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
       memory_(memory), wf_size_(wf_size), vgpr_storage_lane_count_(vgpr_storage_lane_count),
       vgpr_allocation_block_size_(vgpr_allocation_block_size),
       scratch_slots_per_cu_(config.num_wf_slots), scratch_ids_per_cu_(config.num_wf_slots),
-      setreg_vgpr_msb_fixup_(has_setreg_vgpr_msb_fixup(config)), decoder_(create_decoder(config)),
+      setreg_vgpr_msb_fixup_(has_setreg_vgpr_msb_fixup(config)),
+      wmma_hazard_checks_(has_wmma_hazard_checks(config)), decoder_(create_decoder(config)),
       l2_(l2), l1_scalar_(l2),
       l1_vector_(l2, memory ? memory->transaction_policy() : MemoryTransactionPolicy{},
                  host_cpu_flags()),
@@ -507,8 +519,10 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
   // Admitted built-in architectures always provide a decoder.
   assert(decoder_ && "validated ComputeUnit architecture must provide a decoder");
 
-  direct_alu_hints_ = config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
-                      config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5;
+  // A WMMA spacing check must observe each S_WAIT_ALU.
+  direct_alu_hints_ = (config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
+                       config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5) &&
+                      !wmma_hazard_checks_;
 
   // Decoded instructions use heap storage: cache entries and asynchronous
   // work can outlive an issue quantum and move between execution workers.
@@ -2682,6 +2696,43 @@ void ComputeUnitCore::report_memory_wait(void *context,
   }
 }
 
+void ComputeUnitCore::report_wmma_hazard(void *context, const WmmaHazardTracker::Hazard &hazard) {
+  auto &wf = *static_cast<Wavefront *>(context);
+  auto &cu = wf.raw_cu();
+  ++cu.wmma_hazard_diagnostic_count_;
+  // Loops repeat the same pair in every iteration and wave. Print each pair
+  // once so that the limit applies to distinct sites.
+  auto &sites = cu.reported_wmma_hazard_sites_;
+  const std::pair site{hazard.producer_pc, hazard.consumer_pc};
+  if (sites.size() >= kMaxMemoryWaitDiagnostics || std::ranges::find(sites, site) != sites.end()) {
+    return;
+  }
+  sites.push_back(site);
+  using Operand = WmmaHazardTracker::Operand;
+  const std::string_view producer_operand = hazard.producer_operand == Operand::D   ? "D"
+                                            : hazard.producer_operand == Operand::A ? "A"
+                                            : hazard.producer_operand == Operand::B ? "B"
+                                                                                    : "index";
+  const std::string_view access = hazard.matrix_consumer ? "WMMA A, B or index read"
+                                  : hazard.write         ? "VALU overwrite"
+                                                         : "VALU read";
+  const auto first = hazard.reg.index;
+  const std::string reg = hazard.reg.width == 1
+                              ? std::format("v{}", first)
+                              : std::format("v[{}:{}]", first, first + hazard.reg.width - 1);
+  const uint32_t sched_mode = wf.wave_sched_mode_raw();
+  util::Logger::warn(std::format(
+      "wmma-hazard: {} wg={} wave={} pc={:#x}: {} of {}, matrix {} of the WMMA at pc={:#x}, "
+      "after {} VALU issue{}; {} {} required (CDNA5 ISA section 7.12.1, {}; DEP_MODE={}, "
+      "DISABLE_XDL_ARB_STALL={}). Insert V_NOPs or independent VALUs.",
+      cu.full_path(), wf.wg_id(), wf.wf_id(), hazard.consumer_pc, access, reg, producer_operand,
+      hazard.producer_pc, hazard.intervening, hazard.intervening == 1 ? "" : "s", hazard.required,
+      hazard.required == 1 ? "is" : "are", hazard.rule, sched_mode & 3u, (sched_mode >> 2) & 1u));
+  if (sites.size() == kMaxMemoryWaitDiagnostics) {
+    util::Logger::warn("wmma-hazard: further sites on this CU are suppressed");
+  }
+}
+
 void ComputeUnitCore::lock_gds_sources(const Instruction &inst, Wavefront &wf, uint64_t sequence) {
   const RegisterAccess registers(wf);
   const uint64_t lanes = registers.gds_source_lanes(inst);
@@ -4425,6 +4476,7 @@ ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const Decode
       const bool submitted = may_submit && window->submit_mma(decoded.value());
       if (submitted) {
         check_static_isa_diagnostics(*inst, *active);
+        check_wmma_hazards(*inst, *active);
         if (issuer) {
           window->reserve_issuer(*issuer);
         }
