@@ -19,6 +19,8 @@ fn native(message: &str) -> io::Error {
 
 /// Bounds each side of the bootstrap exchange independently of handler runtime.
 const HANDOFF_TIMEOUT_MS: i32 = 5000;
+const REJECT_EXEC: u8 = 0;
+const APPROVE_EXEC: u8 = 1;
 
 /// Waits with a monotonic deadline using only child-safe native operations.
 fn wait_readable(socket: RawFd, timeout_ms: i32) -> io::Result<()> {
@@ -64,14 +66,22 @@ fn wait_readable(socket: RawFd, timeout_ms: i32) -> io::Result<()> {
 }
 
 /// Sends approval or rejection without risking SIGPIPE on a failed exchange.
-fn send_decision(socket: RawFd, approved: bool) -> io::Result<()> {
-    let byte = u8::from(approved);
-    // SAFETY: send synchronously reads one live byte from this private socket.
+fn send_decision(socket: RawFd, mut decision: u8) -> io::Result<()> {
+    let mut vector = libc::iovec {
+        iov_base: (&raw mut decision).cast(),
+        iov_len: 1,
+    };
+    // SAFETY: A zeroed msghdr has null pointers and no ancillary data.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &raw mut vector;
+    message.msg_iovlen = 1;
+    // Use the same transport as the pidfd handoff on hosts that restrict sendto.
+    // SAFETY: sendmsg reads the initialized records and decision byte during
+    // this call. The private socket is owned by the caller.
     let sent = unsafe {
-        libc::send(
+        libc::sendmsg(
             socket,
-            (&raw const byte).cast(),
-            1,
+            &raw const message,
             libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
         )
     };
@@ -88,10 +98,21 @@ fn await_approval(socket: RawFd) -> io::Result<()> {
     let mut byte = 0_u8;
     // SAFETY: recv writes one initialized stack byte, without allocation/locks.
     let received = unsafe { libc::recv(socket, (&raw mut byte).cast(), 1, libc::MSG_DONTWAIT) };
-    if received == 1 && byte == 1 {
+    if received == 1 && byte == APPROVE_EXEC {
         Ok(())
     } else {
         Err(io::Error::from_raw_os_error(libc::ECANCELED))
+    }
+}
+
+/// Opens a pidfd for a live process.
+fn open_pidfd(pid: libc::pid_t) -> io::Result<RawFd> {
+    // SAFETY: pidfd_open takes only scalars and returns a new descriptor.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as RawFd;
+    if fd < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(fd)
     }
 }
 
@@ -102,23 +123,7 @@ fn send_own_pidfd(socket: RawFd) -> io::Result<()> {
     // synchronously copies these stack records. A successful SCM_RIGHTS send
     // retains the pidfd independently of process exit and external reaping.
     unsafe {
-        let fd = libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) as i32;
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // Require stable group signaling before exec can create descendants.
-        if libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            fd,
-            0,
-            std::ptr::null::<libc::siginfo_t>(),
-            libc::PIDFD_SIGNAL_PROCESS_GROUP,
-        ) != 0
-        {
-            let error = io::Error::last_os_error();
-            libc::close(fd);
-            return Err(error);
-        }
+        let fd = open_pidfd(libc::getpid())?;
         let mut byte = 1_u8;
         let mut vector = libc::iovec {
             iov_base: (&raw mut byte).cast(),
@@ -198,14 +203,17 @@ impl Drop for PipeHandler {
     fn drop(&mut self) {
         if !self.complete {
             let _ = signal_group(&self.pidfd, libc::SIGKILL);
-            loop {
-                match child_exited(&self.pidfd, false) {
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    _ => break,
-                }
-            }
+            reap_child(&self.pidfd);
         }
     }
+}
+
+/// Recognizes a group-signal facility missing from the kernel or denied by policy.
+fn group_signal_unavailable(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::EPERM | libc::EACCES)
+    )
 }
 
 /// Retains identity before acknowledging that arbitrary handler code may run.
@@ -220,15 +228,32 @@ fn receive_handler(
         Err(error) => {
             // Rejection needs no identity handle. If delivery fails, the
             // child's independent deadline still prevents handler execution.
-            let _ = send_decision(fd, false);
+            let _ = send_decision(fd, REJECT_EXEC);
             return Err(error);
         }
     };
+    // The parent will own cleanup. Test its ability to signal the original
+    // group while the child is still waiting for approval to exec.
+    if let Err(error) = signal_group(&pidfd, 0) {
+        let _ = send_decision(fd, REJECT_EXEC);
+        // The child self-exits on rejection or its deadline. Both this wait
+        // and Command::spawn's exec-status read can finish once it exits.
+        reap_child(&pidfd);
+        let error = if group_signal_unavailable(&error) {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("core pipe requires pidfd process-group signaling: {error}"),
+            )
+        } else {
+            error
+        };
+        return Err(error);
+    }
     let handler = PipeHandler {
         pidfd,
         complete: false,
     };
-    send_decision(fd, true)?;
+    send_decision(fd, APPROVE_EXEC)?;
     Ok(handler)
 }
 
@@ -322,6 +347,14 @@ fn child_exited(pidfd: &OwnedFd, nonblocking: bool) -> io::Result<Option<bool>> 
         }
         Ok((info.si_pid() != 0).then(|| info.si_code == libc::CLD_EXITED && info.si_status() == 0))
     }
+}
+
+/// Reaps the retained child, allowing an application reaper to win the race.
+fn reap_child(pidfd: &OwnedFd) {
+    while matches!(
+        child_exited(pidfd, false),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted
+    ) {}
 }
 
 /// Splits a pipe command using `ROCr`'s double-quote and backslash rules.
@@ -501,8 +534,62 @@ pub(super) fn write_pipe_with_timeout(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Checks the kernel separately from the runtime's approval path.
+    pub(in crate::core_dump) fn group_signaling_supported() -> bool {
+        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *AVAILABLE.get_or_init(|| {
+            let mut child = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            // The test owns the child and its stdin keeps it running during
+            // the probe. No application child reaper runs in this process.
+            let pidfd = open_pidfd(i32::try_from(child.id()).unwrap()).map(|fd| {
+                // SAFETY: pidfd_open returned a new owned descriptor.
+                unsafe { OwnedFd::from_raw_fd(fd) }
+            });
+            let probe = pidfd.map(|pidfd| {
+                // SAFETY: The live pidfd refers to our private process group.
+                // Signal zero only checks whether the requested scope is usable.
+                // Probe directly so regressions in signal_group cannot choose
+                // which production behavior the tests expect.
+                let result = unsafe {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        pidfd.as_raw_fd(),
+                        0,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        libc::PIDFD_SIGNAL_PROCESS_GROUP,
+                    )
+                };
+                if result == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            });
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
+            match probe.unwrap() {
+                Ok(()) => true,
+                Err(error) => {
+                    assert!(
+                        matches!(
+                            error.raw_os_error(),
+                            Some(libc::EINVAL | libc::ENOSYS | libc::EPERM | libc::EACCES)
+                        ),
+                        "group signal probe: {error}"
+                    );
+                    false
+                }
+            }
+        })
+    }
 
     /// Interrupts poll without restarting it, only in an isolated test child.
     extern "C" fn interrupt_wait(_signal: i32) {}
@@ -557,7 +644,7 @@ mod tests {
             assert_ne!(
                 libc::signal(
                     libc::SIGCHLD,
-                    if case == "exhausted-ignored" {
+                    if matches!(case, "exhausted-ignored" | "group-unavailable-ignored") {
                         libc::SIG_IGN
                     } else {
                         libc::SIG_DFL
@@ -578,6 +665,20 @@ mod tests {
             path.to_str().unwrap().to_owned(),
         ];
         let start = Instant::now();
+        if matches!(case, "group-unavailable" | "group-unavailable-ignored") {
+            let error = spawn_pipe(&args).err().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(2));
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(!path.exists(), "handler ran without group signaling");
+            let mut status = 0;
+            // SAFETY: This subprocess has only the rejected bootstrap as a
+            // possible child. The probe child ran in the parent test process.
+            let reaped = unsafe { libc::waitpid(-1, &raw mut status, libc::WNOHANG) };
+            let error = io::Error::last_os_error();
+            assert_eq!(reaped, -1);
+            assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+            return;
+        }
         let result = spawn_pipe_with_receiver(&args, |socket| {
             if case == "ack-error" {
                 let pidfd = receive_pidfd(socket)?;
@@ -658,7 +759,15 @@ mod tests {
             }
             return;
         }
-        for case in ["exhausted", "exhausted-ignored", "ack-error", "interrupted"] {
+        let decision_failures: &[&str] = if group_signaling_supported() {
+            &["ack-error"]
+        } else {
+            &["group-unavailable", "group-unavailable-ignored"]
+        };
+        for case in ["exhausted", "exhausted-ignored", "interrupted"]
+            .into_iter()
+            .chain(decision_failures.iter().copied())
+        {
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -694,18 +803,25 @@ mod tests {
             "-c".to_owned(),
             format!("sleep 60 & echo $! > {}; exit 0", path.display()),
         ];
-        let (pipe, handler) = spawn_pipe(&args).unwrap();
+        let supported = group_signaling_supported();
+        let result = spawn_pipe(&args);
+        if !supported {
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::Unsupported);
+            assert!(!path.exists(), "handler ran without group signaling");
+            return;
+        }
+        let (pipe, handler) = result.unwrap();
         drop(pipe);
         // Deliberately reap the leader before cleanup, as an application reaper
         // may do. Its descriptor still names the original descendant group.
         assert_eq!(child_exited(&handler.pidfd, false).unwrap(), Some(true));
-        signal_group(&handler.pidfd, libc::SIGKILL).unwrap();
         assert_eq!(
             child_exited(&handler.pidfd, true)
                 .unwrap_err()
                 .raw_os_error(),
             Some(libc::ECHILD)
         );
+        drop(handler);
         let pid: u32 = std::fs::read_to_string(&path)
             .unwrap()
             .trim()
@@ -731,35 +847,17 @@ mod tests {
 
     #[test]
     fn bootstrap_identity_is_close_on_exec_and_requires_explicit_approval() {
-        const CHILD: &str = "LIBHSA_CORE_IDENTITY_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            // The bootstrap checks group identity. Give it a private group,
-            // as spawn_pipe does, without changing the test runner's group.
-            let status = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "core_dump::pipe::tests::bootstrap_identity_is_close_on_exec_and_requires_explicit_approval",
-                ])
-                .env(CHILD, "1")
-                .process_group(0)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-
         let (parent, child) = UnixDatagram::pair().unwrap();
         send_own_pidfd(child.as_raw_fd()).unwrap();
         let identity = receive_pidfd(parent.as_raw_fd()).unwrap();
         // SAFETY: F_GETFD reads flags on the live descriptor without extra arguments.
         let flags = unsafe { libc::fcntl(identity.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
-        signal_group(&identity, 0).unwrap();
 
-        for decision in [0, 2, 1] {
-            parent.send(&[decision]).unwrap();
+        for decision in [REJECT_EXEC, 2, APPROVE_EXEC] {
+            send_decision(parent.as_raw_fd(), decision).unwrap();
             let result = await_approval(child.as_raw_fd());
-            if decision == 1 {
+            if decision == APPROVE_EXEC {
                 result.unwrap();
             } else {
                 assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ECANCELED));
