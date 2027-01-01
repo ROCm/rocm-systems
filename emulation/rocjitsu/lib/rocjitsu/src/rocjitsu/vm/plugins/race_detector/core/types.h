@@ -3,11 +3,14 @@
 
 #pragma once
 
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/dim3d.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_stored_bytes.h"
 #include <algorithm>
 #include <compare>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -96,9 +99,28 @@ enum class EventStatus {
 
 /// Kind of LDS hazard, named by the earlier access and then the current one.
 enum class LdsHazard : uint8_t {
-  ReadAfterWrite,  ///< The current access reads bytes of an unordered write.
-  WriteAfterRead,  ///< The current access writes bytes of an unordered read.
-  WriteAfterWrite, ///< The current access writes bytes of an unordered write.
+  ReadAfterWrite, ///< The current access reads bytes of an unordered write.
+  WriteAfterRead, ///< The current access writes bytes of an unordered read.
+  /// The current access reads bytes that two or more unordered writes can
+  /// supply. Their order decides the value it reads.
+  WriteAfterWrite,
+};
+
+/// A write that can still supply the value of some LDS bytes. It keeps what a
+/// report needs, since its event can be retired and trimmed before the read.
+struct LdsWriteRecord {
+  EventId event;
+  WaveId wave;
+  InstructionSnapshot instruction;
+  MemoryEventType type;
+  bool readModifyWrite;
+  uint8_t alignedAtomicBytes;
+  /// The bytes the write stores where they are known, or null when none are.
+  std::shared_ptr<const LdsStoredBytes> storedBytes;
+
+  friend bool operator==(const LdsWriteRecord &lhs, const LdsWriteRecord &rhs) {
+    return lhs.event == rhs.event;
+  }
 };
 
 /// Describes a detected race condition. Used by the race detection layer
@@ -110,7 +132,16 @@ struct RaceViolation {
   bool isWrite; ///< True if the violating access was a write.
   LdsHazard hazard;
   Dim3d workgroupId;
-  EventId conflictingEvent; ///< Exact pending memory event that caused the violation.
+  /// Exact pending memory event that caused the violation. For a
+  /// write-after-write, the newest of `possibleWriters`.
+  EventId conflictingEvent;
+  /// For a write-after-write, the writes that can supply the bytes read,
+  /// newest first. None of them is ordered before another.
+  std::vector<LdsWriteRecord> possibleWriters;
+  /// For a write-after-write, the bytes of the read that every possible
+  /// writer writes.
+  int readAddress = 0;
+  int readBytes = 0;
 
   bool conflictsWithSrc2Read = false; ///< The conflicting bytes are the LDS source operand.
   /// The conflicting bytes are the barrier cell a tensor transfer arrives at.
