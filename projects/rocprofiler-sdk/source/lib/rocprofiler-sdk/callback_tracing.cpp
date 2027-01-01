@@ -626,11 +626,18 @@ rocprofiler_iterate_callback_tracing_kind_operation_args(
         }
         case ROCPROFILER_CALLBACK_TRACING_HSA_CORE_API:
         {
+            // hsa_queue_destroy releases and may unmap the hsa_queue_t* before the exit callback
+            // runs, so dereferencing its queue argument on exit is a use-after-free.
+            const auto effective_max_deref =
+                (record.operation == ROCPROFILER_HSA_CORE_API_ID_hsa_queue_destroy &&
+                 record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
+                    ? 0
+                    : max_deref;
             rocprofiler::hsa::iterate_args<ROCPROFILER_HSA_TABLE_ID_Core>(
                 record.operation,
                 *static_cast<rocprofiler_callback_tracing_hsa_api_data_t*>(record.payload),
                 callback,
-                max_deref,
+                effective_max_deref,
                 user_data);
             return ROCPROFILER_STATUS_SUCCESS;
         }

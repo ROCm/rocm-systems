@@ -1586,6 +1586,7 @@ Queue::Queue(const AgentCache&  agent,
                                                                    group_segment_size,
                                                                    &_intercept_queue))
         << "Could not create intercept queue";
+    _queue_id = (_intercept_queue != nullptr) ? _intercept_queue->id : 0;
 
     ROCP_HSA_TABLE_CALL(FATAL,
                         _ext_api.hsa_amd_profiling_set_profiler_enabled_fn(_intercept_queue, true))
@@ -1653,6 +1654,7 @@ Queue::Queue(
 , _ext_api(ext_api)
 , _agent(agent)
 , _intercept_queue(queue)
+, _queue_id((queue != nullptr) ? queue->id : 0)
 , _tracked_queue(tracked_queue)
 {
     if(tracked_queue && !context::get_registered_contexts([](const context::context* ctx) {

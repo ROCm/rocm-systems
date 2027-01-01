@@ -222,6 +222,7 @@ private:
     const AgentCache&                    _agent;
     common::Synchronized<callback_map_t> _callbacks         = {};
     hsa_queue_t*                         _intercept_queue   = nullptr;
+    uint64_t                             _queue_id          = 0;
     queue_state                          _state             = queue_state::normal;
     std::mutex                           _lock_queue        = {};
     hsa_signal_t                         _active_kernels    = {.handle = 0};
@@ -232,7 +233,7 @@ private:
 inline rocprofiler_queue_id_t
 Queue::get_id() const
 {
-    return {.handle = intercept_queue()->id};
+    return {.handle = _queue_id};
 };
 
 template <typename FuncT>

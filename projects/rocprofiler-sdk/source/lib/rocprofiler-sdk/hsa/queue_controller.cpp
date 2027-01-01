@@ -162,8 +162,12 @@ create_queue(hsa_agent_t        agent,
 hsa_status_t
 destroy_queue(hsa_queue_t* hsa_queue)
 {
-    if(get_queue_controller()) get_queue_controller()->destroy_queue(hsa_queue);
-    return HSA_STATUS_SUCCESS;
+    auto* controller = get_queue_controller();
+    if(!controller) return HSA_STATUS_SUCCESS;
+
+    // The wrapper replaces the runtime's hsa_queue_destroy, so the runtime queue is released
+    // inside destroy_queue while the queue entry is still visible to runtime callbacks.
+    return controller->destroy_queue(hsa_queue, controller->get_core_table().hsa_queue_destroy_fn);
 }
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
@@ -552,7 +556,14 @@ QueueController::adopt_queue(hsa_queue_t* id, std::unique_ptr<Queue> queue)
 void
 QueueController::destroy_queue(hsa_queue_t* id)
 {
-    if(!id) return;
+    (void) destroy_queue(id, nullptr);
+}
+
+hsa_status_t
+QueueController::destroy_queue(hsa_queue_t*                                 id,
+                               decltype(CoreApiTable::hsa_queue_destroy_fn) destroy_fn)
+{
+    if(!id) return (destroy_fn != nullptr) ? destroy_fn(id) : HSA_STATUS_SUCCESS;
 
     // Move the wrapper out of the map and into the retiring set before waiting. No new
     // iterate_queues_with_lifetime() call can pin this queue once it leaves _queues, and
@@ -574,7 +585,7 @@ QueueController::destroy_queue(hsa_queue_t* id)
     });
 
     // return if queue does not exist
-    if(!owned) return;
+    if(!owned) return (destroy_fn != nullptr) ? destroy_fn(id) : HSA_STATUS_SUCCESS;
 
     // Declared after `owned` so that it runs before the Queue is freed.
     const auto _unretire = common::scope_destructor{[this, queue]() {
@@ -658,6 +669,13 @@ QueueController::destroy_queue(hsa_queue_t* id)
     // handler may still be running, and skip ~Queue()'s duplicate sync() after _unretire.
     const auto remaining      = owned->sync();
     owned->_synced_in_destroy = true;
+
+    // Release the runtime queue while the wrapper is still in _retiring_queues, so synchronous
+    // runtime callbacks fired during destruction (scratch memory free events) can resolve its
+    // agent.
+    hsa_status_t status = HSA_STATUS_SUCCESS;
+    if(destroy_fn != nullptr) status = destroy_fn(id);
+
     if(owned->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(owned->block_signal);
     if(remaining != 0)
     {
@@ -669,6 +687,7 @@ QueueController::destroy_queue(hsa_queue_t* id)
         ROCP_WARNING << "queue destroy proceeding after sync timed out; a "
                         "completion callback may still be in flight";
     }
+    return status;
 }
 
 ClientID
@@ -771,7 +790,7 @@ QueueController::get_queue(const hsa_queue_t& _hsa_queue) const
         [](const queue_map_t& _data, const hsa_queue_t& _inp) -> const Queue* {
             for(const auto& itr : _data)
             {
-                if(itr.first->id == _inp.id) return itr.second.get();
+                if(itr.second && itr.second->get_id().handle == _inp.id) return itr.second.get();
             }
             return nullptr;
         },
