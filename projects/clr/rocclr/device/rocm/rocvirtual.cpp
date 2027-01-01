@@ -1498,6 +1498,7 @@ std::vector<hsa_signal_t>& VirtualGPU::HwQueueTracker::WaitingSignal(HwQueueEngi
         // Add HSA signal for tracking on GPU. Compute callers wait in AQL packets, the others
         // hand the waits to ROCr operations that each complete a use of this tracker.
         waiting_signals_.push_back(external_signals_[i]->signal_);
+        gpu_.TrackWait(*external_signals_[i]);
         NoteGpuWait(external_signals_[i], engine == HwQueueEngine::Compute);
       }
     }
@@ -2204,9 +2205,53 @@ bool VirtualGPU::processMemObjects(const amd::Kernel& kernel, const_address para
 }
 
 // ================================================================================================
+void VirtualGPU::TrackSignal(bool has_signal) {
+  if (has_signal) {
+    ProfilingSignal* signal = Barriers().GetLastSignal();
+    signal->barrier_queue_id_ = gpu_queue_->id;
+    signal->barrier_slot_ =
+        (last_barrier_bit_slot_ == last_write_index_) ? last_write_index_ : kInvalidAqlSlot;
+  }
+  if (!graph_stream_ && !graph_replay_ &&
+      amd::activity_prof::tool_attached.load(std::memory_order_relaxed)) {
+    regular_work_->SetLastSignal(this, has_signal ? Barriers().GetLastSignal() : nullptr);
+  }
+}
+
+// ================================================================================================
+void VirtualGPU::TrackWait(const ProfilingSignal& signal) const {
+  if (signal.barrier_slot_ != kInvalidAqlSlot) {
+    auto& slot = waited_slots_[signal.barrier_queue_id_];
+    slot = std::max(slot, signal.barrier_slot_);
+  }
+}
+
+// ================================================================================================
+void VirtualGPU::PinQueue(bool graph_stream) {
+  std::scoped_lock lock(execution());
+  queue_pinned_ = true;
+  if (graph_stream && !graph_stream_) {
+    roc_device_.AdjustGraphBindings(gpu_queue_, 1);
+    graph_stream_ = true;
+  }
+}
+
+// ================================================================================================
+void VirtualGPU::UnpinQueue() {
+  std::scoped_lock lock(execution());
+  queue_pinned_ = false;
+  if (graph_stream_) {
+    roc_device_.AdjustGraphBindings(gpu_queue_, -1);
+    graph_stream_ = false;
+  }
+}
+
+// ================================================================================================
 void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
   if (gpu_queue_ != queue) {
+    if (regular_work_ != nullptr) regular_work_->RemoveStream(this);
     last_aql_packet_slot_ = kInvalidAqlSlot;
+    last_barrier_bit_slot_ = kInvalidAqlSlot;
     barriers_->NoteQueueChange();
   }
   gpu_queue_ = queue;
@@ -2225,6 +2270,7 @@ void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
     use_movdir64b_ = roc_device_.info().movdir64b_ && device_mem_ring_buf_;
     doorbell_ptr_ = extras.doorbellPtr;
     largest_aql_barrier_bit_slot_ = extras.largestAqlBarrierBitSlot;
+    regular_work_ = extras.regularWork;
     serialize_aql_header_publish_ = extras.serializeAqlHeaderPublish;
     metadata_preloader_.SetQueueBase(extras.metadataRingBuffer,
                                      roc_device_.MetadataVersionHeader());
@@ -2233,6 +2279,7 @@ void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
     use_movdir64b_ = false;
     doorbell_ptr_ = nullptr;
     largest_aql_barrier_bit_slot_.reset();
+    regular_work_.reset();
     serialize_aql_header_publish_.reset();
     metadata_preloader_.SetQueueBase(nullptr, roc_device_.MetadataVersionHeader());
   }
@@ -2242,6 +2289,7 @@ void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
 void VirtualGPU::AcquireHwQueueIfNeeded() {
   if (!dedicated_queue_ && gpu_queue_ == nullptr) {
     SetGpuQueue(roc_device_.AcquireActiveQueue(priority_, last_hwq_));
+    if (graph_stream_) roc_device_.AdjustGraphBindings(gpu_queue_, 1);
     last_hwq_ = nullptr;
     if (gpu_queue_ == nullptr) {
       LogError("Runtime failed to acquire a HW queue!");
@@ -2266,11 +2314,78 @@ bool VirtualGPU::ReacquireQueueExcluding(const std::unordered_set<uint64_t>& exc
     // destroys the queue.
     // Unlike ReleaseActiveQueue, this is unconditional — we are switching queues,
     // not conditionally reclaiming under pressure.
+    if (graph_stream_) roc_device_.AdjustGraphBindings(gpu_queue_, -1);
     roc_device_.releaseQueue(gpu_queue_, std::vector<uint32_t>{}, false, true);
     gpu_queue_ = nullptr;
   }
   SetGpuQueue(roc_device_.AcquireActiveQueue(priority_, nullptr, &excluded_ids));
+  if (graph_stream_) roc_device_.AdjustGraphBindings(gpu_queue_, 1);
   return gpu_queue_ != nullptr;
+}
+
+// ================================================================================================
+void VirtualGPU::SelectGraphQueues(device::VirtualDevice* const* streams, size_t count,
+                                   std::unordered_set<uint64_t>& avoid) {
+  if (count == 0 || roc_device_.settings().max_hw_queues_ <= 1) return;
+
+  uint64_t launch_qid = 0;
+  std::pair<uint64_t, uint64_t> inline_waited[8];
+  std::vector<std::pair<uint64_t, uint64_t>> heap_waited;
+  size_t waited_count = 0;
+  {
+    std::scoped_lock launch_lock(execution());
+    if (gpu_queue_ == nullptr) return;
+    launch_qid = gpu_queue_->id;
+    waited_count = waited_slots_.size();
+    if (waited_count <= std::size(inline_waited)) {
+      size_t idx = 0;
+      for (const auto& kv : waited_slots_) inline_waited[idx++] = kv;
+    } else {
+      heap_waited.assign(waited_slots_.begin(), waited_slots_.end());
+    }
+  }
+  const auto* waited_data =
+      (waited_count <= std::size(inline_waited)) ? inline_waited : heap_waited.data();
+
+  struct LockedStream {
+    VirtualGPU* vgpu = nullptr;
+    std::unique_lock<std::recursive_mutex> lock;
+  };
+  constexpr size_t kInlineStreams = 8;
+  LockedStream inline_locked[kInlineStreams];
+  Device::GraphQueueMove inline_moves[kInlineStreams];
+  std::vector<LockedStream> heap_locked;
+  std::vector<Device::GraphQueueMove> heap_moves;
+  LockedStream* locked = inline_locked;
+  Device::GraphQueueMove* moves = inline_moves;
+  if (count > kInlineStreams) {
+    heap_locked.resize(count);
+    heap_moves.resize(count);
+    locked = heap_locked.data();
+    moves = heap_moves.data();
+  }
+
+  size_t eligible = 0;
+  for (size_t i = 0; i < count; ++i) {
+    auto* vgpu = static_cast<VirtualGPU*>(streams[i]);
+    std::unique_lock<std::recursive_mutex> lock(vgpu->execution());
+    if (!vgpu->graph_stream_ || vgpu->dedicated_queue_ || vgpu->gpu_queue_ == nullptr ||
+        vgpu->GetStateFlag(kCooperative) || !vgpu->cuMask_.empty()) {
+      continue;
+    }
+    locked[eligible] = LockedStream{vgpu, std::move(lock)};
+    moves[eligible] = Device::GraphQueueMove{vgpu->gpu_queue_, vgpu->last_aql_packet_slot_, nullptr};
+    ++eligible;
+  }
+  if (eligible == 0) return;
+
+  roc_device_.SelectGraphQueues(moves, eligible, avoid, launch_qid, waited_data, waited_count);
+
+  for (size_t i = 0; i < eligible; ++i) {
+    if (moves[i].selected != nullptr) {
+      locked[i].vgpu->SetGpuQueue(moves[i].selected);
+    }
+  }
 }
 
 // ================================================================================================
@@ -2528,6 +2643,7 @@ void VirtualGPU::RecordAqlPacketHeader(const AqlSlotReservation& reservation,
   assert(largest_aql_barrier_bit_slot_ != nullptr);
   if ((header & kBarrierBit) != 0) {
     const uint64_t barrier_bit_slot = reservation.start_slot + packet_offset;
+    last_barrier_bit_slot_ = barrier_bit_slot;
     uint64_t largest_barrier_bit_slot =
         largest_aql_barrier_bit_slot_->load(std::memory_order_relaxed);
     while ((largest_barrier_bit_slot == kInvalidAqlSlot ||
@@ -2540,8 +2656,16 @@ void VirtualGPU::RecordAqlPacketHeader(const AqlSlotReservation& reservation,
 }
 
 // ================================================================================================
-void VirtualGPU::CompleteAqlSubmission(const AqlSlotReservation& reservation) {
+void VirtualGPU::CompleteAqlSubmission(const AqlSlotReservation& reservation, bool regular_work) {
   last_aql_packet_slot_ = reservation.start_slot + reservation.packet_count - 1;
+  if (regular_work && !graph_stream_ && !graph_replay_) {
+    auto& last_slot = regular_work_->lastSlot;
+    uint64_t last = last_slot.load(std::memory_order_relaxed);
+    while ((last == kInvalidAqlSlot || last < last_aql_packet_slot_) &&
+           !last_slot.compare_exchange_weak(last, last_aql_packet_slot_, std::memory_order_release,
+                                            std::memory_order_relaxed)) {
+    }
+  }
 }
 
 // ================================================================================================
@@ -3293,7 +3417,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatP
     if (isFirstChunk && firstHeaderRequestedBarrier) {
       OptimizeStreamOrderingBarrier(firstHeader, reservation);
     }
-    CompleteAqlSubmission(reservation);
+    CompleteAqlSubmission(reservation, /*regular_work=*/false);
     lastIndex = chunkLastIndex;
 
     const size_t chunkSlot = chunkFirstIndex & queueMask;
@@ -3463,7 +3587,9 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatP
     ClearStateFlag(kHasPendingDispatch);
   }
 
+  graph_replay_ = true;
   TrackQueueProgress(hsa_signal_t{lastSignalHandle}, lastIndex, pre_patched);
+  graph_replay_ = false;
 
   if (blocking) {
     LogInfo("Running serialized as blocking is requested");
@@ -3529,7 +3655,8 @@ void VirtualGPU::dispatchBarrierPacket(uint16_t packetHeader, bool skipSignal,
   const uint64_t index = reservation.start_slot;
   OptimizeStreamOrderingBarrier(packetHeader, reservation);
   RecordAqlPacketHeader(reservation, 0, packetHeader);
-  CompleteAqlSubmission(reservation);
+  // Without a dependency the packet completes together with the earlier work
+  CompleteAqlSubmission(reservation, barrier_packet_.dep_signal[0].handle != 0);
 
   setFenceDirty(true);
   auto cache_state = extractAqlBits(packetHeader, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
@@ -3642,7 +3769,8 @@ void VirtualGPU::dispatchBarrierValuePacket(uint16_t packetHeader, bool resolveD
   const uint64_t index = reservation.start_slot;
   OptimizeStreamOrderingBarrier(packetHeader, reservation);
   RecordAqlPacketHeader(reservation, 0, packetHeader);
-  CompleteAqlSubmission(reservation);
+  // Without a dependency the packet completes together with the earlier work
+  CompleteAqlSubmission(reservation, barrier_value_packet_.signal.handle != 0);
 
   if (!external_signal) {
     // Get active signal for current dispatch if profiling is necessary
@@ -3891,6 +4019,8 @@ VirtualGPU::~VirtualGPU() {
   }
 
   if (gpu_queue_ != nullptr) {
+    if (regular_work_ != nullptr) regular_work_->RemoveStream(this);
+    if (graph_stream_) roc_device_.AdjustGraphBindings(gpu_queue_, -1);
     roc_device_.releaseQueue(gpu_queue_, cuMask_, GetStateFlag(kCooperative));
   }
 
@@ -6967,6 +7097,9 @@ void VirtualGPU::submitAccumulate(amd::AccumulateCommand& vcmd) {
   std::scoped_lock lock(execution());
   profilingBegin(vcmd);
 
+  // The end marker of a graph launch
+  graph_replay_ = true;
+
   const Settings& settings = dev().settings();
   // DEBUG_CLR_GRAPH_FAST_LAUNCH: the end marker of a graph launch carries the batch, so its
   // completion signal is an interrupt signal, and the next launch's side queues wait on it. The
@@ -6987,6 +7120,7 @@ void VirtualGPU::submitAccumulate(amd::AccumulateCommand& vcmd) {
   } else {
     dispatchBarrierPacket(kNopPacketHeader, false);
   }
+  graph_replay_ = false;
 
   profilingEnd();
 }
