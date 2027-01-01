@@ -914,6 +914,18 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
   // Insert dispatch packet for copy kernel.
   uint32_t kernarg_index;
   KernelArgs* args = AsyncKernelArgAt(claim.first, 0, kernarg_index);
+  PopulateLinearCopyDispatch(write_index, args, dst, src, size,
+                             core::Signal::Convert(&out_signal));
+
+  // Submit marker(s), barrier(s) and dispatch packet.
+  ReleaseWriteIndex(write_index_temp, total_num_packet);
+
+  return HSA_STATUS_SUCCESS;
+}
+
+void BlitKernel::PopulateLinearCopyDispatch(uint64_t index, KernelArgs* args, void* dst,
+                                            const void* src, size_t size,
+                                            hsa_signal_t completion_signal) {
   KernelCode* kernel_code = nullptr;
   int num_workitems = 0;
 
@@ -978,14 +990,8 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
     args->copy_misaligned.num_workitems = num_workitems;
   }
 
-  hsa_signal_t signal = {(core::Signal::Convert(&out_signal)).handle};
-  PopulateQueue(write_index, uintptr_t(kernel_code->code_buf_), args,
-                num_workitems, signal);
-
-  // Submit marker(s), barrier(s) and dispatch packet.
-  ReleaseWriteIndex(write_index_temp, total_num_packet);
-
-  return HSA_STATUS_SUCCESS;
+  PopulateQueue(index, uintptr_t(kernel_code->code_buf_), args, num_workitems,
+                completion_signal);
 }
 
 hsa_status_t BlitKernel::SubmitLinearFillCommand(void* ptr, uint32_t value,
@@ -1183,7 +1189,8 @@ bool BlitQueueBudget::Gates(const hsa_queue_t* queue) const {
   return false;
 }
 
-hsa_status_t BlitQueueBudget::Reserve() {
+hsa_status_t BlitQueueBudget::Reserve(bool* out_of_room) {
+  if (out_of_room != nullptr) *out_of_room = false;
   std::vector<Queue*> gated;
   try {
     for (Queue& q : queues_) {
@@ -1278,6 +1285,9 @@ hsa_status_t BlitQueueBudget::Reserve() {
     const uint32_t packets = uint32_t(q->packets + markers);
     if (!lead->TryAcquireWriteIndex(packets, &q->start)) {
       status = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      // Retryable only when no earlier queue was admitted: an admitted queue is sealed as no-ops
+      // below, and retrying would spend that ring space again on every attempt.
+      if (out_of_room != nullptr) *out_of_room = (admitted == 0);
       break;
     }
     q->packets = packets;
@@ -2033,6 +2043,128 @@ hsa_status_t BlitKernel::PlanBroadcastCopyCommand(const void* src, void* const* 
   if (budget == nullptr) return HSA_STATUS_SUCCESS;
   return budget->Plan(this, shape.packets, uint32_t(shape.dispatches), shape.bytes,
                       num_dep_signals != 0);
+}
+
+bool BlitKernel::ShapeLinearCopyList(uint32_t num_entries, const size_t* size_list,
+                                     size_t num_dep_signals, LinearListShape* shape) const {
+  if (num_entries == 0 || num_dep_signals > uint64_t(UINT32_MAX) * 5) return false;
+  shape->dispatches = num_entries;
+  shape->barriers = uint32_t((num_dep_signals + 4) / 5);
+  // Multi-dispatch: complete into a private counter and let a trailing GPU barrier decrement
+  // out_signal, as ShapeBroadcastCopy does.
+  shape->counter = num_entries > 1;
+  shape->packets = shape->barriers + shape->dispatches + (shape->counter ? 1 : 0);
+  shape->bytes = 0;
+  for (uint32_t i = 0; size_list != nullptr && i < num_entries; ++i)
+    shape->bytes = size_list[i] > UINT64_MAX - shape->bytes ? UINT64_MAX
+                                                             : shape->bytes + size_list[i];
+  // One reservation, capped at half the ring once it needs more than one dispatch.
+  if (shape->dispatches > 1 && shape->packets > MaxReservationPackets()) return false;
+  return shape->packets + kMaxKernargMarkersPerClaim <= UINT32_MAX &&
+      ReservationFits(uint32_t(shape->packets + kMaxKernargMarkersPerClaim));
+}
+
+bool BlitKernel::LinearCopyListsFit(const uint32_t* num_entries, uint32_t count,
+                                    size_t num_dep_signals) const {
+  // Same limits BlitQueueBudget::Reserve() applies to ops sharing this queue.
+  uint64_t packets = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    LinearListShape shape;
+    if (!ShapeLinearCopyList(num_entries[i], nullptr, num_dep_signals, &shape)) return false;
+    packets += shape.packets;
+  }
+  if (count > 1 && packets > MaxReservationPackets()) return false;
+  return packets + kMaxKernargMarkersPerClaim <= UINT32_MAX &&
+      ReservationFits(uint32_t(packets + kMaxKernargMarkersPerClaim));
+}
+
+hsa_status_t BlitKernel::PlanLinearCopyListCommand(uint32_t num_entries, const size_t* size_list,
+                                                   size_t num_dep_signals) {
+  LinearListShape shape;
+  if (!ShapeLinearCopyList(num_entries, size_list, num_dep_signals, &shape))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  BlitQueueBudget* budget = BlitQueueBudget::Current();
+  if (budget == nullptr) return HSA_STATUS_SUCCESS;
+  return budget->Plan(this, shape.packets, uint32_t(shape.dispatches), shape.bytes,
+                      num_dep_signals != 0);
+}
+
+hsa_status_t BlitKernel::SubmitLinearCopyListCommand(uint32_t num_entries, void* const* dst_list,
+                                                     const void* const* src_list,
+                                                     const size_t* size_list,
+                                                     std::vector<core::Signal*>& dep_signals,
+                                                     core::Signal& out_signal) {
+  LinearListShape shape;
+  if (!ShapeLinearCopyList(num_entries, size_list, dep_signals.size(), &shape))
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
+  // Only a dispatch completing out_signal directly reports its timestamps.
+  out_signal.async_copy_agent(!shape.counter && agent_->profiling_enabled()
+                                  ? core::Agent::Convert(agent_->public_handle())
+                                  : nullptr);
+
+  // Built before any packet, so a failure never leaves a written but unpublished reservation.
+  core::unique_signal_ptr counter;
+  hsa_signal_t dispatch_signal = core::Signal::Convert(&out_signal);
+  std::vector<core::Signal*> counter_dep;
+  if (shape.counter) {
+    ReclaimRetiredInternalCounters();
+    counter.reset(MakeInternalDispatchCounter(shape.dispatches));
+    if (counter == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    try {
+      counter_dep.push_back(counter.get());
+    } catch (const std::bad_alloc&) {
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+    dispatch_signal = core::Signal::Convert(counter.get());
+  }
+  core::Signal* const counter_signal = counter.get();
+
+  uint64_t write_index;
+  uint32_t kernarg_first;
+  const BlitQueueBudget::TakeResult taken = BlitQueueBudget::TakeFrom(
+      this, shape.packets, uint32_t(shape.dispatches), &write_index, &kernarg_first);
+  if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
+  if (shape.counter && !RegisterInternalDispatchCounter(counter)) {
+    // Taken slots are this submission's to fill; no-ops keep the queue moving.
+    if (taken == BlitQueueBudget::TakeResult::kTaken) {
+      WriteNoOpBarriers(write_index, shape.packets);
+      ReleaseWriteIndex(write_index, uint32_t(shape.packets));
+    }
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  if (taken == BlitQueueBudget::TakeResult::kUnreserved) {
+    KernargClaim claim;
+    {
+      std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+      write_index = AcquireWriteIndexUnreserved(uint32_t(shape.packets), &lock,
+                                                uint32_t(shape.dispatches), &claim);
+      RecordBlitHistory(shape.bytes, write_index + claim.markers + shape.packets - 1);
+    }
+    PublishKernargClaimMarkers(claim, &write_index);
+    kernarg_first = claim.first;
+  }
+
+  // Every entry sits behind the dependency barriers, which the CP processes in order.
+  SubmitDependentSignalBarriers(write_index, dep_signals);
+  for (uint32_t d = 0; d < num_entries; ++d) {
+    uint32_t kernarg_index;
+    KernelArgs* args = AsyncKernelArgAt(kernarg_first, d, kernarg_index);
+    PopulateLinearCopyDispatch(write_index + shape.barriers + d, args, dst_list[d], src_list[d],
+                               size_list[d], dispatch_signal);
+  }
+  uint64_t trailer_barrier_index = UINT64_MAX;
+  if (shape.counter) {
+    trailer_barrier_index = write_index + shape.barriers + shape.dispatches;
+    SubmitDependentSignalBarriers(trailer_barrier_index, counter_dep,
+                                  core::Signal::Convert(&out_signal));
+  }
+  ReleaseWriteIndex(write_index, uint32_t(shape.packets));
+
+  if (counter_signal != nullptr) SetInternalCounterBarrier(counter_signal, trailer_barrier_index);
+
+  return HSA_STATUS_SUCCESS;
 }
 
 hsa_status_t BlitKernel::PlanCompletionBarrier() {
