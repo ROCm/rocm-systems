@@ -17,6 +17,8 @@ test('empty comparison copy separates scope, candidates, shared cohort and weekl
   expect(trendEmptyMessage({ ...comparison, attempts: [] })).toBe('No develop runs in the selected range/benchmark set.');
   expect(trendEmptyMessage({ ...comparison, rows: [{ ...comparison.rows[0], cohortIds: [] }] })).toContain('No shared workloads');
   expect(trendEmptyMessage({ ...comparison, range: '1W' })).toBe('No complete runs for selected comparison in this week.');
+  const withEmptyRow = { ...comparison, range: '1W', rows: [...comparison.rows, { ...comparison.rows[0], target: 'gfx1100', cohortIds: [] }] };
+  expect(trendEmptyMessage(withEmptyRow)).toBe('No complete runs for selected comparison in this week.');
   expect(trendEmptyMessage(comparison)).toContain('no positive valid reference');
 });
 

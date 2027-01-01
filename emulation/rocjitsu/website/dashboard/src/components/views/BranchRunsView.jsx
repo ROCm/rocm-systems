@@ -69,7 +69,7 @@ export default function BranchRunsView({ data, state, onOpenComparison }) {
             write(selectionForBranch(selection, entry, selectAutomaticReference(data, entry.latestRun).run?.runId));
           }} />
         </BranchPicker>
-        <BranchDetail selection={selection} candidate={candidate} reference={reference} automatic={automatic} candidateOptions={candidateOptions} runs={runs} onOpenComparison={onOpenComparison} headingRef={headingRef}
+        <BranchDetail selection={selection} candidate={candidate} reference={reference} automatic={automatic} candidateOptions={candidateOptions} runs={runs} defaultSuites={data.defaultSuites} onOpenComparison={onOpenComparison} headingRef={headingRef}
           onCandidate={(runId) => write(selectionForCandidate(selection, runId, selectAutomaticReference(data, runs.find((run) => run.runId === runId)).run?.runId))}
           onReference={(runId) => write(selectionForAction(selection, { type: 'reference', runId }))}
           onAutomatic={() => write(selectionForAction(selection, { type: 'automatic', runId: automatic.run?.runId }))}

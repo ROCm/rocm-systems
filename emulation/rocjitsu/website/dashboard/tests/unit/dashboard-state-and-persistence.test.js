@@ -321,3 +321,15 @@ it('ignores stale choices without replacing a deliberate empty scope', () => {
   vi.stubGlobal('window', { localStorage: { getItem: () => JSON.stringify({ targets: ['old'], suites: ['memory'] }) } });
   expect(readState().filters).toEqual({ targets: [], suites: ['memory'], modes: data.modes });
 });
+it('leaves opt-in suites unselected until chosen', () => {
+  const dataset = { ...data, suites: ['Race Detector', ...data.suites], defaultSuites: data.suites };
+  const probe = mountState({ dataset });
+  expect(probe.state.filters).toEqual(data);
+  probe.update((state) => state.setTab('compare'));
+  expect(probe.state.filters.suites).toEqual(data.suites);
+  probe.update((state) => state.setTab('overview'));
+  probe.update((state) => state.setSuites((suites) => [...suites, 'Race Detector']));
+  expect(probe.state.filters.suites).toEqual([...data.suites, 'Race Detector']);
+  const saved = mountState({ dataset, saved: { suites: ['Race Detector'] } });
+  expect(saved.state.filters.suites).toEqual(['Race Detector']);
+});

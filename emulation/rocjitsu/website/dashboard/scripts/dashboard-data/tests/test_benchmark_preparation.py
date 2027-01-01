@@ -2216,3 +2216,65 @@ def test_exact_wheel_import_predicates_with_explicitly_fake_modules(tmp_path, mo
         else:
             with pytest.raises(AssertionError):
                 exec(compile(code, '<fictional-wheel-predicates>', 'exec'), {})
+
+
+def full_tensile_case(case_id, plugin_profile):
+    return (
+        f'[[cases]]\nid = "{case_id}"\nworkload = "full_tensile"\n'
+        f'targets = ["gfx1201"]\nthread_policies = ["default"]\n'
+        f'plugin_profile = "{plugin_profile}"\n'
+        '[cases.params]\nvariant = "valu"\ndtype = "fp32"\n'
+        'm = 3072\nn = 2048\nk = 1024\nbeta = 0\n'
+    )
+
+
+@pytest.mark.parametrize('race', [False, True])
+def test_rocjitsu_builds_and_inventories_manifest_plugins(tmp_path, race):
+    ctx = rdna_context(tmp_path, full_tensile_case('full', 'none'))
+    if race:
+        suites = Path(ctx.env['CORPUS_SOURCE_DIR']) / 'benchmarks/suites'
+        (suites / 'race.toml').write_text(
+            'extends = "rdna.toml"\n' + full_tensile_case('full.race', 'race')
+        )
+        ctx.manifest = 'benchmarks/suites/race.toml'
+        assert [case['id'] for case in ctx.recipe()['cases']] == ['full', 'full.race']
+    (ctx.root / 'reports').mkdir(parents=True, exist_ok=True)
+    ctx.env['ROCM_PATH'] = str(tmp_path / 'sdk')
+    binaries = ['build/tools/rocjitsu/rocjitsu', 'build/librocjitsu.so']
+    targets = ['rocjitsu_bin', 'rocjitsu_shared']
+    if race:
+        binaries.append('build/librocjitsu_plugin_race.so')
+        targets.append('rocjitsu_plugin_race_so')
+    commands = {}
+
+    def fake_run(name, argv, capture=False, **_kwargs):
+        commands[name] = list(argv)
+        if name == 'build':
+            for relative in binaries:
+                path = ctx.root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(relative.encode())
+        if name == 'runtime-version':
+            return f'git revision: {ctx.env["BENCHMARK_SHA"]}\n'
+        return ''
+
+    with mock.patch.object(ctx, 'sources'), mock.patch.object(
+        ctx, 'sdk_environment'
+    ), mock.patch.object(ctx, 'run', side_effect=fake_run):
+        ctx.rocjitsu()
+
+    build = commands['build']
+    assert build[build.index('--target') + 1 :] == targets
+    inventory = json.loads((ctx.root / 'reports/rocjitsu-build.json').read_text())
+    assert list(inventory) == binaries
+
+
+@pytest.mark.parametrize(
+    'base,message', [('rdna.toml', 'extends cycle'), ('../rdna.toml', 'same directory')]
+)
+def test_recipe_rejects_invalid_extends(tmp_path, base, message):
+    ctx = rdna_context(
+        tmp_path, f'extends = "{base}"\n' + full_tensile_case('full', 'none')
+    )
+    with pytest.raises(ValueError, match=message):
+        ctx.recipe()

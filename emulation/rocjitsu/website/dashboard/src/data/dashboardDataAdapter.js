@@ -105,6 +105,7 @@ export function adaptPublishedDashboardData({ index, runs, runErrors = [], siteC
   const ids = new Set();
   const catalogs = new Map();
   const definitions = new Map();
+  const pluginFreeSuites = new Set();
   const normalized = runs.map((run, position) => {
     if (runErrors[position]) throw runErrors[position];
     runSchemaVersion(run);
@@ -119,6 +120,7 @@ export function adaptPublishedDashboardData({ index, runs, runErrors = [], siteC
     const catalog = catalogs.get(suite);
     const configurations = new Map();
     for (const row of run.benchmark_results) {
+      if (row.plugin_profile == null) pluginFreeSuites.add(row.suite);
       const key = configurationKey(row.target, row.thread_policy);
       if (Object.hasOwn(catalog.configurations, key)) continue;
       if (!configurations.has(key)) configurations.set(key, []);
@@ -140,9 +142,14 @@ export function adaptPublishedDashboardData({ index, runs, runErrors = [], siteC
   const allRuns = normalized.sort(compareRunExecution);
   const targetColorOrder = firstSeenTargets(allRuns);
   const canonical = allRuns.filter(({ branch }) => branch === siteConfig.canonicalBranch);
+  const suites = [...new Set([...definitions.values()].map(({ suite }) => suite))].sort();
   return { sourceData: { index, runs }, data: {
     ...siteConfig, schemaVersion: CURRENT_RUN_SCHEMA_VERSION, generatedAt: index.generatedAt,
-    allRuns, runs: canonical, targetColorOrder, targets: [...targetColorOrder].sort(), suites: [...new Set([...definitions.values()].map(({ suite }) => suite))].sort(), modes: THREAD_POLICIES.filter((policy) => allRuns.some((run) => run.modes.includes(policy))), testCatalog: [...definitions.values()], catalogs: Object.fromEntries(catalogs),
+    allRuns, runs: canonical, targetColorOrder, targets: [...targetColorOrder].sort(), suites,
+    // Suites measured only with plugins (such as Race Detector) are opt-in, so the
+    // default scope and its Overview totals keep measuring the plain emulator.
+    defaultSuites: suites.filter((suite) => pluginFreeSuites.has(suite)),
+    modes: THREAD_POLICIES.filter((policy) => allRuns.some((run) => run.modes.includes(policy))), testCatalog: [...definitions.values()], catalogs: Object.fromEntries(catalogs),
     latestRun: canonical.at(-1) ?? null, latestCommitRun: sortRunsByCommit(canonical).at(-1) ?? null, backfillRunIds: backfillRunIds(canonical),
   } };
 }

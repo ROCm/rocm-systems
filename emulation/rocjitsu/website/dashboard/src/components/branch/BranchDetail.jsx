@@ -10,13 +10,16 @@ import BenchmarkDifferences from './BenchmarkDifferences';
 import BranchEnvironment from './BranchEnvironment';
 import { configurationState, safeExternalUrl } from './branchPresentation';
 
-export default function BranchDetail({ selection, candidate, reference, automatic, candidateOptions, runs, onCandidate, onReference, onAutomatic, onBack, onConfiguration, onOpenComparison, headingRef }) {
+export default function BranchDetail({ selection, candidate, reference, automatic, candidateOptions, runs, defaultSuites, onCandidate, onReference, onAutomatic, onBack, onConfiguration, onOpenComparison, headingRef }) {
   const differencesRef = useRef(null);
   const [selectedSuites, setSelectedSuites] = useState(null);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState({ key: 'seconds', direction: 'desc' });
   const suiteOptions = [...new Set([...(candidate?.tests ?? []), ...(reference?.tests ?? [])].map((test) => test.suite).concat(selectedSuites ?? []))].sort();
-  const suites = selectedSuites ?? suiteOptions;
+  // As in the shared filters, plugin-only suites such as Race Detector start
+  // unselected, so the initial comparison measures the plain emulator.
+  const initialSuites = defaultSuites ? suiteOptions.filter((suite) => defaultSuites.includes(suite)) : suiteOptions;
+  const suites = selectedSuites ?? initialSuites;
   const comparison = selectConfigurationComparison(candidate, reference, { target: selection.target, mode: selection.mode, suites, query });
   const summary = configurationState(candidate, reference, comparison, selection.target, selection.mode);
   return <Paper variant="outlined" component="section" id="branch-detail" className="branch-detail" aria-labelledby="branch-detail-heading" sx={{ minWidth: 0, p: '20px', overflowWrap: 'anywhere' }}>
@@ -46,7 +49,7 @@ export default function BranchDetail({ selection, candidate, reference, automati
         <Typography id="branch-differences-heading" component="h3" variant="h2">Benchmark differences</Typography>
         <Box data-testid="branch-selected-configuration" sx={{ display: 'flex', gap: '4px' }}><CategoryTag kind="target" label={selection.target} /><CategoryTag kind="mode" label={selection.mode} /></Box>
       </Box>
-      <BenchmarkDifferences comparison={comparison} summary={summary} candidate={candidate} reference={reference} selection={selection} suites={suites} suiteOptions={suiteOptions} query={query} sort={sort}
+      <BenchmarkDifferences comparison={comparison} summary={summary} candidate={candidate} reference={reference} selection={selection} suites={suites} suiteOptions={suiteOptions} initialSuites={initialSuites} query={query} sort={sort}
         onSuites={setSelectedSuites} onQuery={setQuery} onSort={setSort} onClear={() => { setSelectedSuites(null); setQuery(''); }} onOpenComparison={onOpenComparison}>
         <BranchEnvironment candidate={candidate} reference={reference} selection={selection} />
       </BenchmarkDifferences>
