@@ -22,9 +22,9 @@ namespace rocprofsys::parser
  * or one of arg_aliases, such as "--output-format", whatever that parameter's level.
  * @p max_level basic omits advanced parameters. advanced includes them. A row's usage
  * line lists arg and then each of arg_aliases, as in "--output-format, -f <value>".
- * Every shown row prints its description, environment name, default, and choices:
- * its own, then the names its registered backend lists. A null @p backends skips
- * that lookup.
+ * Every shown row prints its description, choices, details, environment name, and
+ * default. The choices are its own, then the names its registered backend lists. A
+ * null @p backends skips that lookup.
  */
 [[nodiscard]] std::string
 format_help(const schema& config_schema, param_level max_level = param_level::basic,
@@ -33,6 +33,7 @@ format_help(const schema& config_schema, param_level max_level = param_level::ba
 /**
  * One line per parameter, grouped as format_help() groups them: arg and each of
  * arg_aliases, then the description, which starts in the same column on every line.
+ * The details are left out.
  * @p max_level is as in format_help().
  */
 [[nodiscard]] std::string

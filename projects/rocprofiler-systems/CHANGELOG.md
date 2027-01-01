@@ -58,6 +58,18 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `-DROCPROFSYS_USE_PAPI=OFF` is ignored. `ROCPROFSYS_BUILD_PAPI` still selects between
   the bundled submodule (`ON`, default) and an installed PAPI (`OFF`).
 
+### Changed
+
+- `rocsys <subcommand> --traces` now takes every ROCm domain the installed ROCprofiler-SDK
+  supports, spelled as `ROCPROFSYS_ROCM_DOMAINS` spells it, such as `hip_runtime_api` or
+  `kernel_dispatch`. `hip`, `hsa`, `rccl`, and `openmp` are short names for `hip_api`,
+  `hsa_api`, `rccl_api`, and `ompt`, so `rccl` now adds a ROCm domain instead of setting
+  `ROCPROFSYS_USE_RCCLP`, and `openmp` adds one and sets `ROCPROFSYS_USE_OMPT`. The names
+  `hip-api`, `hsa-api`, `kernel-dispatch`, `memory-copy`, `memory-allocation`, and
+  `rocshmem` are removed; use `hip_api`, `hsa_api`, `kernel_dispatch`, `memory_copy`,
+  `memory_allocation`, and `rocshmem_api`. `rocsys traces --help` lists the defaults and
+  the short names; run `rocsys avail -S -d -r ROCM_DOMAINS` for every domain name.
+
 ### Resolved issues
 
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a

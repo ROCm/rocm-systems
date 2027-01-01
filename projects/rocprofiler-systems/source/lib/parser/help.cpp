@@ -191,6 +191,10 @@ append_details(std::ostream& out, const schema_param& param,
         out << "      " << param.description << '\n';
     }
     append_choices(out, param, backends);
+    for(const auto& line : param.details)
+    {
+        out << "      " << line << '\n';
+    }
     if(param.env)
     {
         out << "      env: " << *param.env << '\n';
