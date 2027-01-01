@@ -4,7 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Device-side tests for nccl::utility (nccl_device/utility.h): device-only helpers and the NCCL_DEVICE_ARCH branches.
+// Device-side tests for nccl::utility (nccl_device/utility.h): device-only helpers and the NCCL_DEVICE_ARCH branches,
+// plus the ncclCoopLanes paths that depend on its lane mask.
 
 #include <chrono>
 #include <cstddef>
@@ -16,6 +17,7 @@
 #include "../common/ProcessIsolatedTestRunner.hpp"
 
 #include "nccl_device/coop.h"
+#include "nccl_device/impl/core__funcs.h"
 #include "nccl_device/utility.h"
 
 namespace RcclUnitTesting {
@@ -279,33 +281,207 @@ TEST_F(NcclUtilityDeviceTest, OpaqueZeroIsZero) {
   EXPECT_EQ(out[1], 1234);
 }
 
-__global__ void kernelLanes(int* lanes, unsigned int* masks) {
+__global__ void kernelLanes(int* lanes, uint64_t* masks) {
   lanes[threadIdx.x] = nu::lane();
   masks[threadIdx.x] = nu::lanemask_lt();
 }
 
-TEST_F(NcclUtilityDeviceTest, LaneAndLanemaskLt) {
+int deviceWarpSize() {
   int device = 0;
-  ASSERT_EQ(hipGetDevice(&device), hipSuccess);
   int warpSize = 0;
-  ASSERT_EQ(hipDeviceGetAttribute(&warpSize, hipDeviceAttributeWarpSize, device), hipSuccess);
+  if (hipGetDevice(&device) != hipSuccess ||
+      hipDeviceGetAttribute(&warpSize, hipDeviceAttributeWarpSize, device) != hipSuccess) {
+    return 0;
+  }
+  return warpSize;
+}
+
+TEST_F(NcclUtilityDeviceTest, LaneAndLanemaskLt) {
+  const int warpSize = deviceWarpSize();
   ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
   const int nThreads = 4 * warpSize;
   DeviceBuffer<int> d_lanes(nThreads);
-  DeviceBuffer<unsigned int> d_masks(nThreads);
+  DeviceBuffer<uint64_t> d_masks(nThreads);
   ASSERT_NO_FATAL_FAILURE(d_lanes.zero());
   ASSERT_NO_FATAL_FAILURE(d_masks.zero());
   kernelLanes<<<1, nThreads>>>(d_lanes.ptr, d_masks.ptr);
   ASSERT_NO_FATAL_FAILURE(syncAndCheck());
   const std::vector<int> lanes = d_lanes.copyTo();
-  const std::vector<unsigned int> masks = d_masks.copyTo();
+  const std::vector<uint64_t> masks = d_masks.copyTo();
   for (int t = 0; t < nThreads; ++t) {
     const int lane = t % warpSize;
-    // Only the low 32 lanes fit the 32-bit mask: wave64 lanes 32..63 report all of lanes 0..31 as lower.
-    const unsigned int mask = lane >= 32 ? 0xFFFFFFFFu : (1u << lane) - 1;
+    // The mask is 64 bits wide, so wave64 lanes 32..63 see exactly the lanes below them.
+    const uint64_t mask = (uint64_t{1} << lane) - 1;
     EXPECT_EQ(lanes[t], lane) << "t=" << t;
     EXPECT_EQ(masks[t], mask) << "t=" << t;
   }
+}
+
+// ---------------------------------------------------------------------------
+// ncclCoopLanes::thread_rank: popcount of the lanes in the mask below this one, on both halves of a wave64.
+// ---------------------------------------------------------------------------
+
+__global__ void kernelCoopLanesRank(uint64_t lmask, int* ranks, int* sizes) {
+  ncclCoopLanes lanes(lmask);
+  ranks[threadIdx.x] = lanes.thread_rank();
+  sizes[threadIdx.x] = lanes.size();
+}
+
+TEST_F(NcclUtilityDeviceTest, CoopLanesThreadRank) {
+  const int warpSize = deviceWarpSize();
+  ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
+  const uint64_t window = ~uint64_t{0} >> (64 - warpSize);
+  const uint64_t lmasks[] = {
+      ~uint64_t{0},           // Full warp: rank == lane.
+      0xFFFFFFFF00000000ull,  // Upper half only: wave64 lanes 32..63 rank 0..31; empty on wave32.
+      0x8000000180000001ull,  // Lanes 0, 31, 32, 63: ranks must continue across the halves.
+      0xA5A5A5A5A5A5A5A5ull,  // Sparse lanes in both halves.
+  };
+  DeviceBuffer<int> d_ranks(warpSize);
+  DeviceBuffer<int> d_sizes(warpSize);
+  for (const uint64_t lmask : lmasks) {
+    SCOPED_TRACE(::testing::Message() << "lmask=0x" << std::hex << lmask);
+    ASSERT_NO_FATAL_FAILURE(d_ranks.zero());
+    ASSERT_NO_FATAL_FAILURE(d_sizes.zero());
+    kernelCoopLanesRank<<<1, warpSize>>>(lmask, d_ranks.ptr, d_sizes.ptr);
+    ASSERT_NO_FATAL_FAILURE(syncAndCheck());
+    const std::vector<int> ranks = d_ranks.copyTo();
+    const std::vector<int> sizes = d_sizes.copyTo();
+    const uint64_t live = lmask & window;
+    for (int lane = 0; lane < warpSize; ++lane) {
+      EXPECT_EQ(sizes[lane], __builtin_popcountll(live)) << "lane=" << lane;
+      if ((live >> lane) & 1) {
+        EXPECT_EQ(ranks[lane], __builtin_popcountll(live & ((uint64_t{1} << lane) - 1))) << "lane=" << lane;
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ncclCoopBcast(ncclCoopLanes): every lane in the mask gets the value of the lane holding rank `root`.
+// ---------------------------------------------------------------------------
+
+__global__ void kernelCoopLanesBcast(uint64_t lmask, int root, uint32_t* out32, uint64_t* out64) {
+  const int lane = threadIdx.x;
+  if (!((lmask >> lane) & 1)) {
+    return;
+  }
+  ncclCoopLanes lanes(lmask);
+  out32[lane] = ncclCoopBcast(lanes, 1000u + lane, root);
+  // Two 32-bit shuffles.
+  out64[lane] = ncclCoopBcast(lanes, (uint64_t{1000u + lane} << 32) | lane, root);
+}
+
+TEST_F(NcclUtilityDeviceTest, CoopLanesBcast) {
+  const int warpSize = deviceWarpSize();
+  ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
+  const uint64_t window = ~uint64_t{0} >> (64 - warpSize);
+  const uint64_t lmasks[] = {~uint64_t{0}, 0xFFFFFFFF00000000ull, 0x8000000180000001ull, 0xA5A5A5A5A5A5A5A5ull};
+  DeviceBuffer<uint32_t> d_out32(warpSize);
+  DeviceBuffer<uint64_t> d_out64(warpSize);
+  for (const uint64_t lmask : lmasks) {
+    const uint64_t live = lmask & window;
+    const int size = __builtin_popcountll(live);
+    if (size == 0) {
+      continue;  // Upper-half-only mask on wave32.
+    }
+    for (const int root : {0, 1, size / 2, size - 1}) {
+      SCOPED_TRACE(::testing::Message() << "lmask=0x" << std::hex << lmask << std::dec << " root=" << root);
+      // Lane holding rank `root`.
+      uint64_t rest = live;
+      for (int i = 0; i < root; i++) {
+        rest &= rest - 1;
+      }
+      const uint32_t src = __builtin_ctzll(rest);
+      ASSERT_NO_FATAL_FAILURE(d_out32.zero());
+      ASSERT_NO_FATAL_FAILURE(d_out64.zero());
+      kernelCoopLanesBcast<<<1, warpSize>>>(live, root, d_out32.ptr, d_out64.ptr);
+      ASSERT_NO_FATAL_FAILURE(syncAndCheck());
+      const std::vector<uint32_t> out32 = d_out32.copyTo();
+      const std::vector<uint64_t> out64 = d_out64.copyTo();
+      for (int lane = 0; lane < warpSize; ++lane) {
+        if ((live >> lane) & 1) {
+          EXPECT_EQ(out32[lane], 1000u + src) << "lane=" << lane;
+          EXPECT_EQ(out64[lane], (uint64_t{1000u + src} << 32) | src) << "lane=" << lane;
+        }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ncclFindWindow with an ncclCoopLanes coop: the lane that finds the entry can be in lanes 32-63 on wave64.
+// ---------------------------------------------------------------------------
+
+__global__ void kernelFindWindowLanes(ncclDevComm comm, uint64_t lmask, const void* ptr, uintptr_t* out) {
+  const int lane = threadIdx.x;
+  if (!((lmask >> lane) & 1)) {
+    return;
+  }
+  out[lane] = reinterpret_cast<uintptr_t>(ncclFindWindow(ncclCoopLanes(lmask), comm, ptr));
+}
+
+constexpr uintptr_t kFindBase = 0x10000;
+constexpr uintptr_t kFindSize = 0x1000;
+
+// Window table entry covering [kFindBase, kFindBase + kFindSize) with a fake window handle.
+void setFindEntry(ncclDevCommWindowTable& table, int index, uintptr_t window) {
+  table.entries[index] = {kFindBase, kFindSize, reinterpret_cast<ncclWindow_t>(window)};
+}
+
+// Chains `tables` in order on the device, runs ncclFindWindow for an address inside kFindBase on the lanes
+// of `lmask`, and checks every one of them gets `expected`.
+void checkFindWindowLanes(int warpSize, std::vector<ncclDevCommWindowTable> tables, uint64_t lmask,
+                          uintptr_t expected) {
+  DeviceBuffer<ncclDevCommWindowTable> d_tables(tables.size());
+  for (size_t i = 0; i < tables.size(); ++i) {
+    tables[i].next = i + 1 < tables.size() ? d_tables.ptr + i + 1 : nullptr;
+  }
+  ASSERT_NO_FATAL_FAILURE(d_tables.copyFrom(tables));
+  ncclDevComm comm{};
+  comm.windowTable = d_tables.ptr;
+  DeviceBuffer<uintptr_t> d_out(warpSize);
+  ASSERT_NO_FATAL_FAILURE(d_out.zero());
+  kernelFindWindowLanes<<<1, warpSize>>>(comm, lmask, reinterpret_cast<const void*>(kFindBase + 0x10), d_out.ptr);
+  ASSERT_EQ(hipGetLastError(), hipSuccess);
+  ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+  const std::vector<uintptr_t> out = d_out.copyTo();
+  for (int lane = 0; lane < warpSize; ++lane) {
+    if ((lmask >> lane) & 1) {
+      EXPECT_EQ(out[lane], expected) << "lane=" << lane;
+    }
+  }
+}
+
+// Lanes 0-15 and 48-63; only 0-15 exist on wave32.
+uint64_t findWindowLaneMask(int warpSize) {
+  return (0x000000000000FFFFull | 0xFFFF000000000000ull) & (~uint64_t{0} >> (64 - warpSize));
+}
+
+TEST_F(NcclUtilityDeviceTest, FindWindowCoopLanesUpperHalfHit) {
+  const int warpSize = deviceWarpSize();
+  ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
+  // On wave64 rank 20 is lane 52, which owns entry 20 of the first table. The second table matches the
+  // same address at entry 3 (lane 3) with a different window, so a lookup that loses lane 52's hit returns
+  // that window instead of faulting at the end of the list.
+  std::vector<ncclDevCommWindowTable> tables(2);
+  std::memset(tables.data(), 0, sizeof(ncclDevCommWindowTable) * tables.size());
+  setFindEntry(tables[0], 20, 0xA000);
+  setFindEntry(tables[1], 3, 0xB000);
+  checkFindWindowLanes(warpSize, tables, findWindowLaneMask(warpSize), 0xA000);
+}
+
+TEST_F(NcclUtilityDeviceTest, FindWindowCoopLanesLowestHitWins) {
+  const int warpSize = deviceWarpSize();
+  ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
+  // Entries 3 and 20 both match: lane 3 and, on wave64, lane 52 (on wave32, lane 4) hit together. The
+  // lowest hit lane's entry wins. __popc(mask - 1) gives lane 4 instead, whose index is 36 on wave64
+  // (no entry) and 20 on wave32. The empty second table keeps that out-of-range read in allocated memory.
+  std::vector<ncclDevCommWindowTable> tables(2);
+  std::memset(tables.data(), 0, sizeof(ncclDevCommWindowTable) * tables.size());
+  setFindEntry(tables[0], 3, 0xA000);
+  setFindEntry(tables[0], 20, 0xC000);
+  checkFindWindowLanes(warpSize, tables, findWindowLaneMask(warpSize), 0xA000);
 }
 
 // ---------------------------------------------------------------------------
