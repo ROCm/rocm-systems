@@ -79,9 +79,12 @@ class ImageRuntime {
                                   uint32_t& capability);
 
   /// @brief Query the size and address alignment of the backing storage of
-  /// the image.
+  /// the image. @p access_permission is checked against the format's reported
+  /// capability, so a format the agent can only read is rejected for a
+  /// write-only or read-write request instead of silently succeeding.
   hsa_status_t GetImageSizeAndAlignment(hsa_agent_t component,
                                         const hsa_ext_image_descriptor_t& desc,
+                                        hsa_access_permission_t access_permission,
                                         hsa_ext_image_data_layout_t image_data_layout,
                                         size_t image_data_row_pitch,
                                         size_t image_data_slice_pitch,

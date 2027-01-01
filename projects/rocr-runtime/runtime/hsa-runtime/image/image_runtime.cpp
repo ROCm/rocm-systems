@@ -417,8 +417,31 @@ hsa_status_t ImageRuntime::GetImageCapability(
   return HSA_STATUS_SUCCESS;
 }
 
+// Whether the format supports the direction(s) the request needs.
+static bool ImageFormatSupportsAccess(uint32_t capability,
+                                      hsa_access_permission_t access_permission) {
+  constexpr uint32_t kReadable =
+      HSA_EXT_IMAGE_CAPABILITY_READ_ONLY | HSA_EXT_IMAGE_CAPABILITY_READ_WRITE;
+  constexpr uint32_t kWritable =
+      HSA_EXT_IMAGE_CAPABILITY_WRITE_ONLY | HSA_EXT_IMAGE_CAPABILITY_READ_WRITE;
+
+  const bool needs_read = (access_permission == HSA_ACCESS_PERMISSION_RO) ||
+                          (access_permission == HSA_ACCESS_PERMISSION_RW);
+  const bool needs_write = (access_permission == HSA_ACCESS_PERMISSION_WO) ||
+                           (access_permission == HSA_ACCESS_PERMISSION_RW);
+
+  if (needs_read && ((capability & kReadable) == 0)) {
+    return false;
+  }
+  if (needs_write && ((capability & kWritable) == 0)) {
+    return false;
+  }
+  return true;
+}
+
 hsa_status_t ImageRuntime::GetImageSizeAndAlignment(
     hsa_agent_t component, const hsa_ext_image_descriptor_t& desc,
+    hsa_access_permission_t access_permission,
     hsa_ext_image_data_layout_t image_data_layout,
     size_t image_data_row_pitch,
     size_t image_data_slice_pitch,
@@ -435,6 +458,14 @@ hsa_status_t ImageRuntime::GetImageSizeAndAlignment(
   }
 
   if (capability == 0) {
+    return static_cast<hsa_status_t>(
+        HSA_EXT_STATUS_ERROR_IMAGE_FORMAT_UNSUPPORTED);
+  }
+
+  // A format the agent can only read must not be accepted for a write-only or read-write
+  // request. Without this the caller is told the image is fine, creates it, and only finds out
+  // when the writes do nothing.
+  if (!ImageFormatSupportsAccess(capability, access_permission)) {
     return static_cast<hsa_status_t>(
         HSA_EXT_STATUS_ERROR_IMAGE_FORMAT_UNSUPPORTED);
   }
@@ -476,7 +507,7 @@ hsa_status_t ImageRuntime::CreateImageHandle(
   // Validate image dimension.
   hsa_ext_image_data_info_t image_info = {0};
   hsa_status_t status =
-      GetImageSizeAndAlignment(component, image_descriptor,
+      GetImageSizeAndAlignment(component, image_descriptor, access_permission,
         image_data_layout, image_data_row_pitch, image_data_slice_pitch,
         image_info);
   if (status != HSA_STATUS_SUCCESS) {

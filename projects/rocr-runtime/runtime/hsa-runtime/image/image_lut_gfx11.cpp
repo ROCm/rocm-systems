@@ -263,7 +263,41 @@ namespace image {
      {0, 0, 0, 0},
      {0, 0, 0, 0},
      {ROWO, 4, FMT_32, TYPE_FLOAT}},
-    {}  // HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH_STENCIL
+    {},  // HSA_EXT_IMAGE_CHANNEL_ORDER_DEPTH_STENCIL
+    {     // HSA_EXT_IMAGE_CHANNEL_ORDER_SR
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {RO, 1, FMT_8, TYPE_SRGB},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0}},
+    {     // HSA_EXT_IMAGE_CHANNEL_ORDER_SRG
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {RO, 2, FMT_8_8, TYPE_SRGB},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0},
+     {0, 0, 0, 0}}
 };
 
 ImageProperty ImageLutGfx11::MapFormat(const hsa_ext_image_format_t& format,
@@ -282,6 +316,8 @@ ImageProperty ImageLutGfx11::MapFormat(const hsa_ext_image_format_t& format,
         case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBX:
         case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA:
         case HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA:
+        case HSA_EXT_IMAGE_CHANNEL_ORDER_SR:
+        case HSA_EXT_IMAGE_CHANNEL_ORDER_SRG:
           break;
         default:
           switch (format.channel_type) {

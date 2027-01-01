@@ -153,7 +153,8 @@ hsa_status_t hsa_ext_image_data_get_info(hsa_agent_t agent,
   }
 
   return ImageRuntime::instance()->GetImageSizeAndAlignment(
-      agent, *image_descriptor, HSA_EXT_IMAGE_DATA_LAYOUT_OPAQUE, 0, 0, *image_data_info);
+      agent, *image_descriptor, access_permission, HSA_EXT_IMAGE_DATA_LAYOUT_OPAQUE, 0, 0,
+      *image_data_info);
   CATCH;
 }
 
@@ -369,8 +370,8 @@ hsa_status_t hsa_ext_image_data_get_info_with_layout(
   enforceDefaultPitch(agent, image_descriptor, image_data_row_pitch, image_data_slice_pitch);
 
   return ImageRuntime::instance()->GetImageSizeAndAlignment(
-      agent, *image_descriptor, image_data_layout, image_data_row_pitch, image_data_slice_pitch,
-      *image_data_info);
+      agent, *image_descriptor, access_permission, image_data_layout, image_data_row_pitch,
+      image_data_slice_pitch, *image_data_info);
   CATCH;
 }
 
@@ -433,8 +434,8 @@ hsa_status_t hsa_ext_image_data_get_info_with_layout_v2(
   enforceDefaultPitch(agent, &desc_v1, image_data_row_pitch, image_data_slice_pitch);
 
   return ImageRuntime::instance()->GetImageSizeAndAlignment(
-      agent, desc_v1, image_data_layout, image_data_row_pitch, image_data_slice_pitch,
-      *image_data_info);
+      agent, desc_v1, access_permission, image_data_layout, image_data_row_pitch,
+      image_data_slice_pitch, *image_data_info);
   CATCH;
 }
 
@@ -533,7 +534,8 @@ hsa_status_t hsa_ext_image_data_get_info_v2(hsa_agent_t agent,
   } else {
     // Regular image path (single level)
     return ImageRuntime::instance()->GetImageSizeAndAlignment(
-        agent, desc_v1, HSA_EXT_IMAGE_DATA_LAYOUT_OPAQUE, 0, 0, *image_data_info);
+        agent, desc_v1, access_permission, HSA_EXT_IMAGE_DATA_LAYOUT_OPAQUE, 0, 0,
+        *image_data_info);
   }
   CATCH;
 }

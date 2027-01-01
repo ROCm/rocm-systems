@@ -247,7 +247,10 @@ hipError_t ihipCreateTextureObject(hipTextureObject_t* pTexObject, const hipReso
           return hipErrorInvalidValue;
         }
 
-        image = image->createView(*hip::getCurrentDevice()->asContext(), imageFormat, nullptr);
+        // Read-only: a texture is only ever sampled, and without this the view inherits the
+        // array's read-write flags.
+        image = image->createView(*hip::getCurrentDevice()->asContext(), imageFormat, nullptr, 0,
+                                  CL_MEM_READ_ONLY);
         if (image == nullptr) {
           return hipErrorInvalidValue;
         }
@@ -289,8 +292,9 @@ hipError_t ihipCreateTextureObject(hipTextureObject_t* pTexObject, const hipReso
           return hipErrorInvalidValue;
         }
 
-        image = image->createView(*hip::getCurrentDevice()->asContext(), imageFormat, nullptr, 0, 0,
-                                  true);
+        // Read-only, for the same reason as the non-mipmapped view above.
+        image = image->createView(*hip::getCurrentDevice()->asContext(), imageFormat, nullptr, 0,
+                                  CL_MEM_READ_ONLY, true);
         if (image == nullptr) {
           return hipErrorInvalidValue;
         }
