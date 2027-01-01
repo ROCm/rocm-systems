@@ -19,6 +19,7 @@ generated text rather than compiling it.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -187,7 +188,7 @@ class DeviceTableGenerationTest(unittest.TestCase):
         # Every reg=1 (LL128) SendRecv declaration must sit inside the arch guard...
         guarded = re.findall(
             r"#if \(defined\(__gfx942__\) \|\| defined\(__gfx950__\) \|\| "
-            r"\(defined\(__gfx1250__\) \|\| defined\(__gfx1250_strict__\)\)\)"
+            r"\(defined\(__gfx1250__\) \|\| defined\(__gfx1250_strict__\) \|\| defined\(__gfx1251__\)\)\)"
             r" && defined\(ENABLE_LL128\)\n"
             r"__device__ void (ncclDevFunc_SendRecv\w*_1)\(\);\n#endif",
             self.header,
@@ -475,6 +476,33 @@ class DeviceTableGenerationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="rccl_devtable_ifc_") as d:
             header = _generate(d, ifc="ON")
         self.assertIn("static __device__ ncclDevFuncPtr_t const ncclDevFuncTable_", header)
+
+
+class Gfx125xGuardParseTest(unittest.TestCase):
+    def _run_with_header(self, if_line):
+        # generate.py reads ../include/nccl_device/rccl_arch.h relative to itself.
+        with tempfile.TemporaryDirectory(prefix="rccl_gfx125x_parse_") as d:
+            os.makedirs(os.path.join(d, "device"))
+            os.makedirs(os.path.join(d, "include", "nccl_device"))
+            shutil.copy(GENERATE_PY, os.path.join(d, "device", "generate.py"))
+            with open(os.path.join(d, "include", "nccl_device", "rccl_arch.h"), "w") as f:
+                f.write("%s\n#define RCCL_IS_GFX125X() 1\n#else\n#define RCCL_IS_GFX125X() 0\n#endif\n" % if_line)
+            out = os.path.join(d, "out")
+            return subprocess.run(
+                [sys.executable, os.path.join(d, "device", "generate.py"), out, "OFF", "OFF", "OFF", "OFF", "OFF",
+                 ONLY_FUNCS],
+                capture_output=True,
+                text=True,
+            )
+
+    def test_unparenthesized_defined_fails_instead_of_dropping_the_arch(self):
+        r = self._run_with_header("#if defined(__gfx1250__) || defined __gfx1251__")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("parsed 1 of the 2 'defined' tokens", r.stderr)
+
+    def test_parenthesized_defined_parses(self):
+        r = self._run_with_header("#if defined(__gfx1250__) || defined(__gfx1251__)")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

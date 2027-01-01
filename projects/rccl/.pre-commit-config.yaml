@@ -63,6 +63,16 @@ repos:
         stages: [manual]
         verbose: true
 
+  # gfx125x arch guards, blocking. CI runs the same check from
+  # test/host/run_host_tests.sh `guards`.
+  - repo: local
+    hooks:
+      - id: gfx125x-guards
+        name: gfx125x guards use RCCL_IS_GFX125X()
+        language: script
+        entry: projects/rccl/maint/check-gfx125x-guards.py
+        files: ^projects/rccl/.*\.(c|cc|cpp|cu|cuh|h|hpp|hip|in|inc|py)$
+
   # Python linting, advisory only.
   - repo: local
     hooks:

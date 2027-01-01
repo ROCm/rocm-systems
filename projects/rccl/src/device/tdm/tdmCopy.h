@@ -60,6 +60,7 @@ THE SOFTWARE.
 #include <stdint.h>
 #include <stddef.h>
 
+#include "../../include/nccl_device/rccl_arch.h"
 #include "cachePolicy.h"   // shared CachePolicy encoding (same as asyncCopy.h)
 #include "syncPolicy.h"    // shared SyncPolicy encoding  (same as asyncCopy.h)
 #include "../uniform.h"    // shared wave-uniformity hints
@@ -89,7 +90,7 @@ THE SOFTWARE.
 #define __has_include(x) 0
 #endif
 // Host-evaluable toolchain capability. TDM_SUPPORTED (below) keys on device arch
-// macros (e.g. __gfx1250__) that are never defined during the host pass, so it is
+// macros (via RCCL_IS_GFX125X()) that are never defined during the host pass, so it is
 // always 0 in host code and cannot gate the host-side IsTdmCopySupported() check.
 // The descriptor header's presence is the reliable host-visible proxy for toolchain
 // support (__has_builtin for the amdgcn intrinsic is unreliable in the host/x86
@@ -102,7 +103,7 @@ THE SOFTWARE.
 #define TDM_TOOLCHAIN_AVAILABLE 0
 #endif
 
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_tensor_load_to_lds) && TDM_TOOLCHAIN_AVAILABLE
+#if RCCL_IS_GFX125X() && __has_builtin(__builtin_amdgcn_tensor_load_to_lds) && TDM_TOOLCHAIN_AVAILABLE
                                   /* extend: || (defined(__gfxNNNN__) && ...) */
 #define TDM_SUPPORTED 1
 #else
@@ -152,17 +153,20 @@ __host__ __device__ inline bool IsTdmCopySupported(int deviceId = 0) {
   hipDeviceProp_t prop;
   if (hipGetDeviceProperties(&prop, deviceId) != hipSuccess) return false;
     // gcnArchName looks like "gfx1250:sramecc+:xnack-"; match the arch prefix.
-    // Keep this list in sync with the TDM_SUPPORTED arch condition above.
-  const char* arch = prop.gcnArchName;
-  const char* p = "gfx1250";
-  while (*p && *arch == *p) {
-    ++arch;
-    ++p;
+  const char* const tdmArches[] = {RCCL_GFX125X_ARCH_NAMES};
+  bool archMatch = false;
+  for (const char* p : tdmArches) {
+    const char* arch = prop.gcnArchName;
+    while (*p && *arch == *p) {
+      ++arch;
+      ++p;
+    }
+    archMatch |= (*p == '\0');
   }
     // Require BOTH a TDM-capable arch AND a toolchain that actually built TDM
     // (otherwise the device pass emitted a no-op stub and enabling the path here
     // would silently produce wrong results).
-  return TDM_TOOLCHAIN_AVAILABLE && (*p == '\0');
+  return TDM_TOOLCHAIN_AVAILABLE && archMatch;
 #endif
 }
 

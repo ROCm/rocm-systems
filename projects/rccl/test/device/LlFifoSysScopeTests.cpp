@@ -46,10 +46,10 @@ union alignas(16) TestLLLine {
 
 // Writes RCCL_LL_FIFO_SYS_SCOPE to out[0] and the expected value to out[1].
 // Both are evaluated in the device pass, avoiding the host/device macro mismatch.
-__global__ void kernelSysScopeEnabled(int* out, bool isGfx1250Device) {
+__global__ void kernelSysScopeEnabled(int* out, bool isGfx125xDevice) {
   out[0] = RCCL_LL_FIFO_SYS_SCOPE;
 #if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  out[1] = isGfx1250Device ? 1 : 0;
+  out[1] = isGfx125xDevice ? 1 : 0;
 #else
   out[1] = 0;  // builtins disabled at build time
 #endif
@@ -199,8 +199,8 @@ class LlFifoSysScopeDeviceTest : public DeviceTestBase {};
 TEST_F(LlFifoSysScopeDeviceTest, Gfx1250EnablesSysScope)
 {
   DeviceBuffer<int> d_out(2);
-  const bool gfx1250 = isGfx1250(0);
-  kernelSysScopeEnabled<<<1, 1>>>(d_out.ptr, gfx1250);
+  const bool gfx125x = isGfx125x(0);
+  kernelSysScopeEnabled<<<1, 1>>>(d_out.ptr, gfx125x);
   syncAndCheck();
   std::vector<int> h(2);
   ASSERT_EQ(hipMemcpy(h.data(), d_out.ptr, 2 * sizeof(int), hipMemcpyDeviceToHost), hipSuccess);
@@ -208,7 +208,7 @@ TEST_F(LlFifoSysScopeDeviceTest, Gfx1250EnablesSysScope)
   const int expected = h[1];
   EXPECT_EQ(actual, expected)
     << "RCCL_LL_FIFO_SYS_SCOPE mismatch: got " << actual << ", expected " << expected
-    << " (gfx1250=" << gfx1250 << ")";
+    << " (gfx125x=" << gfx125x << ")";
 }
 
 TEST_F(LlFifoSysScopeDeviceTest, FifoLineSysScopeRoundtrip)

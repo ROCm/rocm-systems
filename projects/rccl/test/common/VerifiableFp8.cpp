@@ -6,6 +6,7 @@
 
 #include "VerifiableFp8.hpp"
 #include "DeviceDataOps.hpp"
+#include "nccl_device/rccl_arch.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -192,7 +193,7 @@ namespace RcclUnitTesting
         (void)hipGetLastError();
         return true;
       }
-      for (char const* ocpArch : {"gfx950", "gfx1170", "gfx1171", "gfx1200", "gfx1201", "gfx1250"})
+      for (char const* ocpArch : {"gfx950", "gfx1170", "gfx1171", "gfx1200", "gfx1201", RCCL_GFX125X_ARCH_NAMES})
       {
         if (strncmp(prop.gcnArchName, ocpArch, strlen(ocpArch)) == 0) return false;
       }

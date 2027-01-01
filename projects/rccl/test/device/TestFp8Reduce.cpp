@@ -460,10 +460,10 @@ TEST_F(Fp8ReduceTest, Pk8CompiledOnGfx1250) {
   DeviceBuffer<int> d(1);
   kernelHasPk8<<<1, 1>>>(d.ptr);
   syncAndCheck();
-  const bool gfx1250 = isGfx1250(0);
+  const bool gfx125x = isGfx125x(0);
   const int actual = d.download();
-  EXPECT_EQ(actual, gfx1250 ? 1 : 0)
-    << "RCCL_FP8_HAS_PK8 is " << actual << " but gfx1250=" << gfx1250
+  EXPECT_EQ(actual, gfx125x ? 1 : 0)
+    << "RCCL_FP8_HAS_PK8 is " << actual << " but gfx125x=" << gfx125x
     << "; the width-8 fp8 reduction is falling back to the hadd2 recursion";
 }
 

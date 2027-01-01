@@ -1680,4 +1680,16 @@ if(BUILD_TESTS)
     endforeach()
   endif()
 
+  # Test kernels must run on gfx1250 under the gfx1251 override too (see ENABLE_GFX1251_PACKED_64BIT_OPS). host/ is
+  # left out: it builds no device code, and its host compiles would only print "not a recognized feature".
+  if(RCCL_GFX1251_COMPILE_OPTIONS)
+    get_property(_tgts DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_tgt IN LISTS _tgts)
+      get_target_property(_type ${_tgt} TYPE)
+      if(NOT _type MATCHES "^(INTERFACE_LIBRARY|UTILITY)$")
+        target_compile_options(${_tgt} PRIVATE ${RCCL_GFX1251_COMPILE_OPTIONS})
+      endif()
+    endforeach()
+  endif()
+
 endif()

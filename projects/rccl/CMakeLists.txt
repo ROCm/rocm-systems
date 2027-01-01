@@ -130,6 +130,8 @@ option(ENABLE_TDM_PRIM_LL128                   "Build the experimental gfx1250 T
 option(ENABLE_STORE_FREE_STEP_BARRIER          "gfx1250 LL and LL128 step barriers skip waiting for remote stores" ON)
 option(ENABLE_SIMPLE_STORE_FREE_STEP_START     "gfx1250 Simple's start-of-step barrier orders LDS only" ON)
 option(ENABLE_SIMPLE_BUFFER_STORE              "gfx1250 reduceCopy issues 16-byte stores as buffer stores" ON)
+# gfx1250 does not support gfx1251's packed 64-bit VALU ops, so OFF lets gfx1251 builds run on gfx1250 for testing.
+option(ENABLE_GFX1251_PACKED_64BIT_OPS         "Let the compiler emit gfx1251 packed 64-bit VALU ops (v_pk_*_f64, v_pk_*_u64)" OFF)
 option(INSTALL_DEPENDENCIES                    "Force install dependencies"                    OFF)
 option(REPORT_KERNEL_RESOURCE_USE              "Append -Rpass-analysis=kernel to CXX flags"    OFF)
 option(ROCTX                                   "Enable ROCTX"                                  ${RCCL_DEFAULT_ROCTX})
@@ -292,6 +294,35 @@ if(NOT GPU_TARGETS OR "${GPU_TARGETS}" STREQUAL "NOTFOUND")
 endif()
 
 message(STATUS "Compiling for ${GPU_TARGETS}")
+
+# gfx1251 packed 64-bit VALU ops (ENABLE_GFX1251_PACKED_64BIT_OPS).
+# The compiler uses gfx1251's packed 64-bit ops (v_pk_add_f64, v_pk_fma_f64, v_pk_add_nc_u64, ...) throughout the
+# device code. gfx1250 does not support them: gfx1251 code run on gfx1250 under HSA_OVERRIDE_GFX_VERSION=12.5.1 takes
+# HSA_STATUS_ERROR_ILLEGAL_INSTRUCTION. To enable testing gfx1251 on gfx1250, that path is disabled by default.
+# Every compile that emits gfx1251 device code must take these flags: the device linker's (cmake/DeviceLinker.cmake),
+# the rccl target with ENABLE_DEVICE_LINKER=OFF (src/CMakeLists.txt) and the tests (test/CMakeLists.txt).
+# Clang cannot pass -Xclang to a single offload arch (-Xarch_gfx1251 rejects it), so multi-arch compiles pass them to
+# every arch. Disabling a feature the target lacks is a no-op; the x86 host compile prints "not a recognized feature"
+# and ignores them.
+# RCCL_GFX1251_FLAGS: for commands that build gfx1251 code.
+# RCCL_GFX1251_COMPILE_OPTIONS: target_compile_options() form for targets built for all of GPU_TARGETS, empty unless
+# GPU_TARGETS includes gfx1251. SHELL: keeps CMake from de-duplicating the repeated -Xclang.
+set(RCCL_GFX1251_FLAGS "")
+set(RCCL_GFX1251_COMPILE_OPTIONS "")
+if(NOT ENABLE_GFX1251_PACKED_64BIT_OPS)
+  set(_rccl_builds_gfx1251 OFF)
+  foreach(_gpu IN LISTS GPU_TARGETS)
+    if(_gpu MATCHES "^gfx1251(:|$)")
+      set(_rccl_builds_gfx1251 ON)
+    endif()
+  endforeach()
+  foreach(_feat packed-fp64-single-sgpr-ops packed-u64-single-sgpr-ops)
+    list(APPEND RCCL_GFX1251_FLAGS -Xclang -target-feature -Xclang -${_feat})
+    if(_rccl_builds_gfx1251)
+      list(APPEND RCCL_GFX1251_COMPILE_OPTIONS "SHELL:-Xclang -target-feature -Xclang -${_feat}")
+    endif()
+  endforeach()
+endif()
 
 ## NOTE: Reload rocm-cmake in order to update GPU_TARGETS
 include(cmake/Dependencies.cmake) # Reloading to use desired GPU_TARGETS instead of defaults
