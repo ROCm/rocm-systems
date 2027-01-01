@@ -23,6 +23,7 @@
 #include "hsakmt/hsakmt_virtio.h"
 #include "hsakmt_virtio_device.h"
 #include "libhsakmt.h"
+#include <unistd.h>
 
 pthread_mutex_t dev_mutex = PTHREAD_MUTEX_INITIALIZER;
 vhsakmt_device_handle dev_list = NULL;
@@ -80,10 +81,10 @@ static vhsakmt_device_handle vhsakmt_device_init(void) {
   if (fd < 0) goto open_failed;
 
   dev = calloc(1, sizeof(struct vhsakmt_device));
-  if (!dev) goto open_failed;
+  if (!dev) goto malloc_failed;
 
   dev->vgdev = virtio_gpu_init(fd, 0);
-  if (!dev->vgdev) goto malloc_failed;
+  if (!dev->vgdev) goto init_failed;
 
   rbtree_init(&dev->bo_rbt);
   interval_tree_init(&dev->userptr_tree);
@@ -98,9 +99,11 @@ static vhsakmt_device_handle vhsakmt_device_init(void) {
   pthread_mutex_unlock(&dev_mutex);
   return dev;
 
-malloc_failed:
+init_failed:
   free(dev);
   dev = NULL;
+malloc_failed:
+  close(fd);
 open_failed:
   pthread_mutex_unlock(&dev_mutex);
   return dev;
