@@ -377,7 +377,8 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
   } state_;
 
   hipMemPoolProps properties_;  //!< Properties of the memory pool
-  std::recursive_mutex lock_pool_ops_;  //!< Access to the pool must be lock protected
+  //! Access to the pool must be lock protected. Lock order: Device::lock_, then lock_pool_ops_
+  std::recursive_mutex lock_pool_ops_;
   std::map<hip::Device*, hipMemAccessFlags>
       access_map_;  //!< Map of access to the pool from devices
 
