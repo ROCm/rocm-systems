@@ -56,10 +56,18 @@ configure_file(
     @ONLY
 )
 
+# Separate from defines.h: the content changes on every commit
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/git_revision.h.in
+    ${CMAKE_CURRENT_BINARY_DIR}/git_revision.h
+    @ONLY
+)
+
 target_sources(
     rocprofiler-systems-common-library
     INTERFACE
         ${CMAKE_CURRENT_BINARY_DIR}/defines.h
+        ${CMAKE_CURRENT_BINARY_DIR}/git_revision.h
         ${CMAKE_CURRENT_SOURCE_DIR}/clocks.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/delimit.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/environment.hpp

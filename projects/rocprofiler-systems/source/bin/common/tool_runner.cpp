@@ -8,6 +8,7 @@
 #include "common/defines.h"
 #include "common/env_vars.hpp"
 #include "common/environment.hpp"
+#include "common/git_revision.h"
 #include "common/path.hpp"
 #include "core/argparse.hpp"
 #include "core/mproc.hpp"

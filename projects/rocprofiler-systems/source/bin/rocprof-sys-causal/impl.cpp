@@ -7,6 +7,7 @@
 #include "common/delimit.hpp"
 #include "common/env_vars.hpp"
 #include "common/environment.hpp"
+#include "common/git_revision.h"
 #include "common/path.hpp"
 #include "common/string_utility.hpp"
 #include "core/mproc.hpp"
