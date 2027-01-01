@@ -39,6 +39,9 @@ common = [
     # Per-project workflows:
     ".github/workflows/abi-compliance-*.yml",
     ".github/workflows/amdsmi-*.yml",
+    # Triggers only on the HSA header mirror and its own file; never called by
+    # a TheRock run.
+    ".github/workflows/api-headers-hsa-mirror.yml",
     ".github/workflows/aqlprofile-*.yml",
     ".github/workflows/cuid-*.yml",
     ".github/workflows/hip-*.yml",

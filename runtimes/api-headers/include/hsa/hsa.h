@@ -5145,10 +5145,6 @@ hsa_status_t HSA_API hsa_executable_symbol_get_info(
  * @retval ::HSA_STATUS_ERROR_INVALID_EXECUTABLE The executable is invalid.
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT @p callback is NULL.
- *
- * @retval HSA_STATUS_ERROR_NOT_SUPPORTED This function is deprecated and no
- * longer implemented. It always returns this status (defined in hsa_ext_amd.h)
- * without performing any operation. Use the replacement named above.
  */
 hsa_status_t HSA_API HSA_DEPRECATED hsa_executable_iterate_symbols(
     hsa_executable_t executable,
