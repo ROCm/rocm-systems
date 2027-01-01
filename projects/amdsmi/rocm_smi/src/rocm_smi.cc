@@ -22,6 +22,8 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <new>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -2334,6 +2336,7 @@ rsmi_status_t rsmi_dev_xgmi_plpd_get(uint32_t dv_ind, rsmi_dpm_policy_t* policy)
     }
     strncpy(policy->policies[policy->num_supported].policy_description, description.c_str(),
             RSMI_MAX_POLICY_NAME - 1);
+    policy->policies[policy->num_supported].policy_description[RSMI_MAX_POLICY_NAME - 1] = '\0';
     policy->num_supported++;
   }  //  end for
 
@@ -2439,6 +2442,7 @@ rsmi_status_t rsmi_dev_soc_pstate_get(uint32_t dv_ind, rsmi_dpm_policy_t* policy
     }
     strncpy(policy->policies[policy->num_supported].policy_description, description.c_str(),
             RSMI_MAX_POLICY_NAME - 1);
+    policy->policies[policy->num_supported].policy_description[RSMI_MAX_POLICY_NAME - 1] = '\0';
     policy->num_supported++;
   }  //  end for
 
@@ -2796,6 +2800,7 @@ rsmi_status_t rsmi_dev_pcie_vendor_name_get(uint32_t dv_ind, char* name, size_t 
   }
   memset(name, 0, len);
   strncpy(name, vendor_name.c_str(), len - 1);
+  name[len - 1] = '\0';
   return ret;
   CATCH
 }
@@ -7167,36 +7172,35 @@ rsmi_status_t rsmi_dev_supported_func_iterator_open(uint32_t dv_ind,
   TRY std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << "| ======= start =======";
   LOG_TRACE(ss);
-  GET_DEV_FROM_INDX
 
   if (handle == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
+  *handle = nullptr;
 
+  GET_DEV_FROM_INDX
   dev->fillSupportedFuncs();
-
-  *handle = new rsmi_func_id_iter_handle;
-
-  if (*handle == nullptr) {
-    return RSMI_STATUS_OUT_OF_RESOURCES;
-  }
-
-  (*handle)->id_type = FUNC_ITER;
-
-  if (dev->supported_funcs()->begin() == dev->supported_funcs()->end()) {
-    delete *handle;
+  auto* funcs = dev->supported_funcs();
+  if (funcs->empty()) {
     return RSMI_STATUS_NO_DATA;
   }
 
-  SupportedFuncMapIt* supp_func_iter = new SupportedFuncMapIt;
-
-  if (supp_func_iter == nullptr) {
+  std::unique_ptr<rsmi_func_id_iter_handle> iter_handle(new (std::nothrow)
+                                                            rsmi_func_id_iter_handle);
+  if (!iter_handle) {
     return RSMI_STATUS_OUT_OF_RESOURCES;
   }
-  *supp_func_iter = dev->supported_funcs()->begin();
 
-  (*handle)->func_id_iter = reinterpret_cast<uintptr_t>(supp_func_iter);
-  (*handle)->container_ptr = reinterpret_cast<uintptr_t>(dev->supported_funcs());
+  std::unique_ptr<SupportedFuncMapIt> supp_func_iter(new (std::nothrow)
+                                                         SupportedFuncMapIt(funcs->begin()));
+  if (!supp_func_iter) {
+    return RSMI_STATUS_OUT_OF_RESOURCES;
+  }
+
+  iter_handle->id_type = FUNC_ITER;
+  iter_handle->container_ptr = reinterpret_cast<uintptr_t>(funcs);
+  iter_handle->func_id_iter = reinterpret_cast<uintptr_t>(supp_func_iter.release());
+  *handle = iter_handle.release();
 
   return RSMI_STATUS_SUCCESS;
 
@@ -7560,59 +7564,59 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
         std::getline(iss >> std::ws, message_str);
         snprintf(message, sizeof(message), "%s", message_str.c_str());
 
+        snprintf(data_item->message, MAX_EVENT_NOTIFICATION_MSG_SIZE, "Invalid event payload");
         // parse message based on event received
         switch (event) {
           case RSMI_EVT_NOTIF_NONE:
-            strncpy(reinterpret_cast<char*>(&data_item->message), "Event type None received",
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     "Event type None received");
             break;
           case RSMI_EVT_NOTIF_VMFAULT: {
             uint32_t pid;
             char task_name[MAX_EVENT_NOTIFICATION_MSG_SIZE];
             memset(task_name, '\0', MAX_EVENT_NOTIFICATION_MSG_SIZE);
 
-            sscanf(message, "%x:%255s\n", &pid, task_name);
+            if (sscanf(message, "%x:%255s\n", &pid, task_name) != 2) break;
             std::stringstream final_message;
             final_message << "PID: " << std::to_string(pid).c_str() << "  task name: " << task_name;
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_THERMAL_THROTTLE: {
             uint64_t bitmask;
             uint64_t counter;
 
-            sscanf(message, "%" PRIx64 ":%" PRIx64 "\n", &bitmask, &counter);
+            if (sscanf(message, "%" PRIx64 ":%" PRIx64 "\n", &bitmask, &counter) != 2) break;
             std::stringstream final_message;
             final_message << "bitmask: 0x" << std::hex << bitmask << "  counter: 0x" << std::hex
                           << counter;
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_GPU_PRE_RESET: {
             uint32_t reset_seq_num;
             char reset_cause[MAX_EVENT_NOTIFICATION_MSG_SIZE];
             memset(reset_cause, '\0', MAX_EVENT_NOTIFICATION_MSG_SIZE);
 
-            sscanf(message, "%x %255[^\n]\n", &reset_seq_num, reset_cause);
+            if (sscanf(message, "%x %255[^\n]\n", &reset_seq_num, reset_cause) != 2) break;
             std::stringstream final_message;
             final_message << "reset sequence number: " << std::to_string(reset_seq_num).c_str()
                           << "  reset cause: " << reset_cause;
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_GPU_POST_RESET: {
             uint32_t reset_seq_num;
 
-            char tmp[MAX_EVENT_NOTIFICATION_MSG_SIZE];
-            sscanf(message, "%x %255[^\n]\n", &reset_seq_num, tmp);
+            if (sscanf(message, "%x", &reset_seq_num) != 1) break;
             std::stringstream final_message;
             final_message << "reset sequence number: " << std::to_string(reset_seq_num).c_str();
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_EVENT_MIGRATE_START: {
             int64_t ns;
@@ -7625,9 +7629,10 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             uint32_t preferred_loc;
             int32_t migrate_trigger;
 
-            sscanf(message, "%" PRId64 " -%d @%" PRIu32 "(%" PRIu32 ") %x->%x %x:%x %d\n", &ns,
-                   &pid, &start, &size, &from, &to, &prefetch_loc, &preferred_loc,
-                   &migrate_trigger);
+            if (sscanf(message, "%" PRId64 " -%d @%" PRIu32 "(%" PRIu32 ") %x->%x %x:%x %d\n", &ns,
+                       &pid, &start, &size, &from, &to, &prefetch_loc, &preferred_loc,
+                       &migrate_trigger) != 9)
+              break;
             std::stringstream final_message;
             final_message << "nd: " << std::to_string(ns).c_str()
                           << "  pid: " << std::to_string(pid).c_str() << "  start: 0x" << std::hex
@@ -7637,8 +7642,8 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
                           << preferred_loc
                           << "  migrate_trigger: " << std::to_string(migrate_trigger).c_str();
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_EVENT_MIGRATE_END: {
             int64_t ns;
@@ -7650,8 +7655,9 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             uint32_t migrate_trigger;
             uint32_t error_code;
 
-            sscanf(message, "%" PRId64 " -%d @%" PRIu32 "(%" PRIu32 ") %x->%x %d %d\n", &ns, &pid,
-                   &start, &size, &from, &to, &migrate_trigger, &error_code);
+            if (sscanf(message, "%" PRId64 " -%d @%" PRIu32 "(%" PRIu32 ") %x->%x %d %d\n", &ns,
+                       &pid, &start, &size, &from, &to, &migrate_trigger, &error_code) != 8)
+              break;
             std::stringstream final_message;
             final_message << "nd: " << std::to_string(ns).c_str()
                           << "  pid: " << std::to_string(pid).c_str() << "  start: 0x" << std::hex
@@ -7660,8 +7666,8 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
                           << "  migrate_trigger: " << std::to_string(migrate_trigger).c_str()
                           << "  error_code: " << std::to_string(error_code).c_str();
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_START: {
             int64_t ns;
@@ -7670,14 +7676,16 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             uint32_t node;
             char rw = '\0';
 
-            sscanf(message, "%" PRId64 " -%d @%" PRIx32 "(%x) %c\n", &ns, &pid, &addr, &node, &rw);
+            if (sscanf(message, "%" PRId64 " -%d @%" PRIx32 "(%x) %c\n", &ns, &pid, &addr, &node,
+                       &rw) != 5)
+              break;
             std::stringstream final_message;
             final_message << "ns: " << std::to_string(ns).c_str()
                           << "  pid: " << std::to_string(pid).c_str() << "  addr: 0x" << std::hex
                           << addr << "  node: 0x" << std::hex << node << "  rw: " << rw;
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_END: {
             int64_t ns;
@@ -7686,16 +7694,17 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             uint32_t node;
             char migrate_update = '\0';
 
-            sscanf(message, "%" PRId64 " -%d @%" PRIx32 "(%x) %c\n", &ns, &pid, &addr, &node,
-                   &migrate_update);
+            if (sscanf(message, "%" PRId64 " -%d @%" PRIx32 "(%x) %c\n", &ns, &pid, &addr, &node,
+                       &migrate_update) != 5)
+              break;
             std::stringstream final_message;
             final_message << "ns: " << std::to_string(ns).c_str()
                           << "  pid: " << std::to_string(pid).c_str() << "  addr: 0x" << std::hex
                           << addr << "  node: 0x" << std::hex << node
                           << "  migrate_udpate: " << migrate_update;
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_EVENT_QUEUE_EVICTION: {
             int64_t ns;
@@ -7703,14 +7712,15 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             uint32_t node;
             uint32_t evict_trigger;
 
-            sscanf(message, "%" PRId64 "-%d %x %d\n", &ns, &pid, &node, &evict_trigger);
+            if (sscanf(message, "%" PRId64 "-%d %x %d\n", &ns, &pid, &node, &evict_trigger) != 4)
+              break;
             std::stringstream final_message;
             final_message << "ns: " << std::to_string(ns).c_str()
                           << "  pid: " << std::to_string(pid).c_str() << "  node: 0x" << std::hex
                           << node << "  evict_trigger: " << std::to_string(evict_trigger).c_str();
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_EVENT_QUEUE_RESTORE: {
             int64_t ns;
@@ -7718,14 +7728,15 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             uint32_t node;
             char rescheduled = '\0';
 
-            sscanf(message, "%" PRId64 "-%d %x %c\n", &ns, &pid, &node, &rescheduled);
+            if (sscanf(message, "%" PRId64 "-%d %x %c\n", &ns, &pid, &node, &rescheduled) != 4)
+              break;
             std::stringstream final_message;
             final_message << "ns: " << std::to_string(ns).c_str()
                           << "  pid: " << std::to_string(pid).c_str() << "  node: 0x" << std::hex
                           << node << "  rescheduled: " << rescheduled;
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_EVENT_UNMAP_FROM_GPU: {
             int64_t ns;
@@ -7735,16 +7746,17 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             uint32_t node;
             uint32_t unmap_trigger;
 
-            sscanf(message, "%" PRId64 " -%d @%" PRIx32 "(%" PRIx32 ") %x %d\n", &ns, &pid, &addr,
-                   &size, &node, &unmap_trigger);
+            if (sscanf(message, "%" PRId64 " -%d @%" PRIx32 "(%" PRIx32 ") %x %d\n", &ns, &pid,
+                       &addr, &size, &node, &unmap_trigger) != 6)
+              break;
             std::stringstream final_message;
             final_message << "ns: " << std::to_string(ns).c_str()
                           << "  pid: " << std::to_string(pid).c_str() << "  addr: 0x" << std::hex
                           << addr << "  size: 0x" << std::hex << size << "  node: 0x" << std::hex
                           << node << "  unmap_trigger: " << std::to_string(unmap_trigger).c_str();
 
-            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     final_message.str().c_str());
           } break;
           case RSMI_EVT_NOTIF_EVENT_PROCESS_START:
           case RSMI_EVT_NOTIF_EVENT_PROCESS_END: {
@@ -7761,8 +7773,8 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             snprintf(data_item->message, MAX_EVENT_NOTIFICATION_MSG_SIZE, "%s", msg.str().c_str());
           } break;
           default:
-            strncpy(reinterpret_cast<char*>(&data_item->message), "Unknown event received",
-                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+            snprintf(data_item->message, sizeof(data_item->message), "%s",
+                     "Unknown event received");
             break;
         }
         data_item->event = (rsmi_evt_notification_type_t)event;
@@ -7930,12 +7942,11 @@ rsmi_status_t rsmi_read_supported_ptl_formats(uint32_t dv_ind, char* supported, 
     return ret;
   }
 
-  if (line.size() + 1 > length) {
+  if (line.size() >= length) {
     return RSMI_STATUS_UNEXPECTED_SIZE;
   }
 
-  std::strncpy(supported, line.c_str(), length);
-  supported[length - 1] = '\0';
+  std::memcpy(supported, line.c_str(), line.size() + 1);
   return RSMI_STATUS_SUCCESS;
   CATCH
 }
@@ -7999,12 +8010,11 @@ rsmi_status_t rsmi_get_gpu_ptl_formats(uint32_t dv_ind, char* format, size_t len
     return ret;
   }
 
-  if (line.size() + 1 > length) {
+  if (line.size() >= length) {
     return RSMI_STATUS_UNEXPECTED_SIZE;
   }
 
-  std::strncpy(format, line.c_str(), length);
-  format[length - 1] = '\0';
+  std::memcpy(format, line.c_str(), line.size() + 1);
   return RSMI_STATUS_SUCCESS;
   CATCH
 }

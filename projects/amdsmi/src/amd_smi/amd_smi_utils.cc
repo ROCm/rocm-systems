@@ -121,6 +121,9 @@ std::string removeString(const std::string origStr, const std::string& removeMe)
 
 amdsmi_status_t smi_clear_char_and_reinitialize(char buffer[], uint32_t len,
                                                 std::string newString) {
+  if (buffer == nullptr || len == 0) {
+    return AMDSMI_STATUS_INVAL;
+  }
   char* begin = &buffer[0];
   char* end = &buffer[len];
   std::fill(begin, end, 0);
@@ -136,6 +139,7 @@ amdsmi_status_t smi_clear_char_and_reinitialize(char buffer[], uint32_t len,
 
 int openFileAndModifyBuffer(std::string path, char* buff, size_t sizeOfBuff,
                             bool trim_whitespace = true) {
+  if (buff == nullptr || sizeOfBuff == 0) return -1;
   bool errorDiscovered = false;
   std::ifstream file(path, std::ifstream::in);
   std::string contents = {std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
@@ -659,6 +663,7 @@ amdsmi_status_t smi_amdgpu_get_driver_version(amd::smi::AMDSmiGPUDevice* device,
 
   std::string empty = "";
   std::strncpy(version, empty.c_str(), len - 1);
+  version[len - 1] = '\0';
   openFileAndModifyBuffer("/sys/module/amdgpu/version", version, static_cast<size_t>(len));
   if (version[0] == '\0') {
     std::strncpy(version, "N/A", len - 1);
@@ -731,6 +736,7 @@ amdsmi_status_t smi_amdgpu_get_market_name_from_dev_id(amd::smi::AMDSmiGPUDevice
   // initialize the market_name to empty string
   std::string empty = "";
   std::strncpy(market_name, empty.c_str(), AMDSMI_MAX_STRING_LENGTH - 1);
+  market_name[AMDSMI_MAX_STRING_LENGTH - 1] = '\0';
 
   std::ostringstream ss;
   std::string render_name = device->get_gpu_path();

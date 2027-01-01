@@ -946,8 +946,8 @@ int32_t goamdsmi_gpu_uma_carveout_info_get(uint32_t dv_ind, uint32_t* current_in
   *num_options = uma_info.num_options;
 
   for (uint32_t i = 0; i < uma_info.num_options && i < AMDSMI_MAX_CARVEOUT_OPTIONS; i++) {
-    strncpy(options[i], uma_info.options[i].description, 255);
-    options[i][255] = '\0';
+    strncpy(options[i], uma_info.options[i].description, sizeof(options[i]) - 1);
+    options[i][sizeof(options[i]) - 1] = '\0';
   }
 
   if (enable_debug_level(GOAMDSMI_DEBUG_LEVEL_1)) {

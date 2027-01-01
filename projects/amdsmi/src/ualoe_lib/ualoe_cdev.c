@@ -65,6 +65,7 @@ static int ualoe_cdev_connect(int fd, const char* pci_addr, int* dev_id) {
   int rc;
 
   strncpy(cmd.pci_addr, pci_addr, sizeof(cmd.pci_addr) - 1);
+  cmd.pci_addr[sizeof(cmd.pci_addr) - 1] = '\0';
   rc = ioctl(fd, CFG_CONNECT, &cmd);
   if (rc == -1) return errno;
   *dev_id = cmd.dev_id;
