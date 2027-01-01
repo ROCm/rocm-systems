@@ -600,6 +600,8 @@ struct ncclKernelPlanner {
       struct ncclIntruQueue<struct ncclWorkBatchList, &ncclWorkBatchList::next> workBatchQueue;
       struct ncclIntruQueue<struct ncclProxyOp, &ncclProxyOp::enqNext> proxyOpQueue;
     } channels[MAXCHANNELS];
+    // Only channels [0, nChannelsUsed) can be non-zero: writers go through rcclWipPlanChannel().
+    int nChannelsUsed;
   } wipPlan;
 
   //////////////////////////////////////////////////////////////////////////////
@@ -611,6 +613,27 @@ struct ncclKernelPlanner {
   // First of the unlaunched kernels in `planQueue`
   struct ncclKernelPlan* unlaunchedPlansHead;
 };
+
+// Channel of the plan being built, for writing.
+inline ncclKernelPlanner::WipPlan::Channel* rcclWipPlanChannel(struct ncclKernelPlanner* planner, int channelId) {
+  if (planner->wipPlan.nChannelsUsed <= channelId) planner->wipPlan.nChannelsUsed = channelId + 1;
+  return &planner->wipPlan.channels[channelId];
+}
+
+// Zero the plan being built: the channels written since the last reset.
+inline void rcclWipPlanReset(struct ncclKernelPlanner* planner) {
+  memset(planner->wipPlan.channels, 0, planner->wipPlan.nChannelsUsed * sizeof(planner->wipPlan.channels[0]));
+  planner->wipPlan.nChannelsUsed = 0;
+}
+
+// Zero the planner, same result as a memset of the whole struct.
+inline void rcclPlannerReset(struct ncclKernelPlanner* planner) {
+  char* const wipBegin = (char*)&planner->wipPlan;
+  char* const wipEnd = (char*)(&planner->wipPlan + 1);
+  memset(planner, 0, wipBegin - (char*)planner);
+  rcclWipPlanReset(planner);
+  memset(wipEnd, 0, (char*)(planner + 1) - wipEnd);
+}
 
 #define NCCL_MAGIC 0x0280028002800280 // Nickel atomic number is 28.
 

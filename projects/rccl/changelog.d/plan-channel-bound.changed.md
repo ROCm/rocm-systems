@@ -1,0 +1,1 @@
+* Building a kernel plan now clears and scans only the channels that the plan uses instead of all `MAXCHANNELS` slots, and a kernel stops reading the plan's channel mask at the word that holds its channel. This shortens every collective and point-to-point call; the difference is largest for small messages and for builds with `-DENABLE_WARP_SPEED=ON`, where `MAXCHANNELS` is 512.
