@@ -2476,8 +2476,10 @@ void ResourceCache::removeLast() {
     }
   }
 
-  // Destroy PAL resource
-  entry.second->release();
+  // Destroy PAL resource; another thread can empty the cache after free() saw it non-empty
+  if (entry.second != nullptr) {
+    entry.second->release();
+  }
 }
 
 }  // namespace amd::pal
