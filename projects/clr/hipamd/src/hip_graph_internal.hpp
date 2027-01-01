@@ -33,6 +33,7 @@ namespace hip {
 class Graph;
 class GraphNode;
 class GraphExecBase;
+struct GraphLaunchCleanup;
 class GraphExecClassic;
 class GraphExecSegmented;
 class ChildGraphNode;
@@ -1213,12 +1214,22 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   ~GraphExecBase() {
     for (auto& streams : parallel_streams_) {
       for (auto stream : streams.second) {
-        if (stream != nullptr) {
-          stream->finish();
-          stream->vdev()->UnpinQueue();
-          constexpr bool kForceDestroy = true;
-          hip::Stream::Destroy(stream, kForceDestroy);
+        if (stream == nullptr) {
+          continue;
         }
+        if (InLaunchComplete()) {
+          // finish() and Destroy() wait for a barrier on the stream's HW queue. Other streams
+          // share that queue, and their work ahead of the barrier can need this thread, such as
+          // a pending hipLaunchHostFunc. Every launch has completed, so the stream is idle:
+          // keep it for the next exec.
+          stream->vdev()->UnpinQueue();
+          stream->GetDevice()->ParkGraphStream(stream);
+          continue;
+        }
+        stream->finish();
+        stream->vdev()->UnpinQueue();
+        constexpr bool kForceDestroy = true;
+        hip::Stream::Destroy(stream, kForceDestroy);
       }
     }
     parallel_streams_.clear();
@@ -1235,6 +1246,12 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   // Completion callback for a graph launch: re-arms and returns the launch's
   // pooled signals, then drops the launch's reference on the GraphExecBase.
   static void OnLaunchComplete(cl_event event, cl_int command_exec_status, void* user_data);
+
+  //! True on a thread while OnLaunchComplete drops a launch's reference, usually the ROCr async
+  //! events thread. An exec deleted there must not wait for queue work: that work can need the
+  //! same thread, for a pending hipLaunchHostFunc, or on gfx90x (not gfx90a) for an SDMA copy
+  //! with pending dependencies.
+  static bool InLaunchComplete();
 
   Node GetClonedNode(Node node) {
     auto it = clonedNodes_.find(node);
@@ -1270,6 +1287,10 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   }
 
  protected:
+  //! Creates the state OnLaunchComplete needs for a launch of this exec, and counts the launch
+  //! as in flight on the devices deleting the exec uses.
+  GraphLaunchCleanup* NewLaunchCleanup();
+
   uint64_t flags_ = 0;
   bool repeatLaunch_ = false;
   //! MemAlloc nodes of topoOrder_, in order. Filled by TopologicalOrder() at Init time.
@@ -3839,24 +3860,39 @@ class GraphMemAllocNode final : public GraphNode {
     auto sub_obj = amd::MemObjMap::FindMemObj(node_params_.dptr);
     if (sub_obj != nullptr) {
       auto* phys = sub_obj->getUserData().phys_mem_obj;
-      hip::Stream* stream = launch_stream;
-      if (stream == nullptr) {
-        auto device_id = phys ? phys->getUserData().deviceId : 0;
-        // wait=false: skip WaitActiveStreams — not needed since GPU is already done
-        // when called from the async events loop callback (DecrementRefCount), and
-        // waiting deadlocks if called from the async events loop thread.
-        stream = g_devices[device_id]->NullStream(false);
+      auto device_id = phys ? phys->getUserData().deviceId : 0;
+      // In a launch completion, nothing may wait for work that can need this thread.
+      const bool in_launch_complete = launch_stream == nullptr && GraphExecBase::InLaunchComplete();
+      if (in_launch_complete) {
+        // The unmap command below waits for a barrier on the null stream's HW queue. Every
+        // launch of the exec has completed, so nothing uses the mapping: unmap it directly,
+        // with the call hipMemUnmap makes after it synchronizes the streams.
+        if (g_devices[device_id]->devices()[0]->virtualUnmap(
+                node_params_.dptr, sub_obj->getSize()) != CL_SUCCESS) {
+          LogPrintfError("Graph MemAlloc: failed to unmap %p", node_params_.dptr);
+        }
+      } else {
+        hip::Stream* stream = launch_stream;
+        if (stream == nullptr) {
+          // wait=false: skip WaitActiveStreams, which waits for other streams' work.
+          stream = g_devices[device_id]->NullStream(false);
+        }
+        auto cmd = new amd::VirtualMapCommand(
+            *stream, amd::Command::EventWaitList{},
+            node_params_.dptr, sub_obj->getSize(), nullptr);
+        cmd->enqueue();
+        if (!AMD_DIRECT_DISPATCH) {
+          cmd->awaitCompletion();
+        }
+        cmd->release();
       }
-      auto cmd = new amd::VirtualMapCommand(
-          *stream, amd::Command::EventWaitList{},
-          node_params_.dptr, sub_obj->getSize(), nullptr);
-      cmd->enqueue();
-      if (!AMD_DIRECT_DISPATCH) {
-        cmd->awaitCompletion();
-      }
-      cmd->release();
       if (phys != nullptr && pool != nullptr) {
-        pool->DecrementRefCount(phys);
+        if (in_launch_complete) {
+          // The pool lock's holder can wait for GPU work that needs this thread.
+          pool->DeferDecrementRefCount(phys);
+        } else {
+          pool->DecrementRefCount(phys);
+        }
       }
     }
     mapped_ = false;

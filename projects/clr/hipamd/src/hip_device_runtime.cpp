@@ -729,7 +729,10 @@ hipError_t hipDeviceSynchronize() {
   HIP_INIT_API(hipDeviceSynchronize);
   CHECK_SUPPORTED_DURING_CAPTURE();
   constexpr bool kDoWaitForCpu = false;
-  hip::getCurrentDevice()->SyncAllStreams(kDoWaitForCpu);
+  auto* device = hip::getCurrentDevice();
+  device->SyncAllStreams(kDoWaitForCpu);
+  // Graph execs destroyed in flight leave their streams; this thread can wait to destroy them.
+  device->FreeSurplusGraphStreams();
   HIP_RETURN_DURATION(hipSuccess);
 }
 

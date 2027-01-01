@@ -1362,7 +1362,8 @@ class VirtualGPU : public device::VirtualDevice {
   const std::vector<uint32_t> cuMask_;
   amd::CommandQueue::Priority priority_;  //!< The priority for the hsa queue
   bool dedicated_queue_;                  //!< TRUE if this VirtualGPU has a dedicated queue (e.g., null stream)
-  bool queue_pinned_ = false;             //!< TRUE if queue is pinned by graph (blocks ReleaseHwQueue)
+  //! TRUE if queue is pinned by graph (blocks ReleaseHwQueue)
+  std::atomic<bool> queue_pinned_{false};
   hsa_queue_t* last_hwq_ = nullptr;       //!< Last HW queue used, for preferred re-acquisition hint
   //! Threads in CompleteCpuWait() (several can sync one stream); ReleaseHwQueue() skips while > 0
   std::atomic<uint32_t> cpu_waits_in_progress_{0};
