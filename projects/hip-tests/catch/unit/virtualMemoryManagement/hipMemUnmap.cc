@@ -16,6 +16,7 @@
 #include <hip_test_common.hh>
 
 #include <chrono>
+#include <vector>
 
 #include "hip_vmm_common.hh"
 
@@ -397,6 +398,93 @@ HIP_TEST_CASE(Unit_hipMemUnmap_DirectPath_InFlightKernelDrained) {
   HIP_CHECK(hipMemRelease(handle));
   HIP_CHECK(hipMemAddressFree(ptr, size_mem));
 }
+
+#ifdef __linux__
+/**
+ * Test Description
+ * ------------------------
+ *    - Tests hipMemSetAccess and hipMemUnmap on a range of two mappings when
+ * memory from hipHostRegister starts right after the range.
+ * ------------------------
+ *    - unit/virtualMemoryManagement/hipMemUnmap.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 6.1
+ */
+HIP_TEST_CASE(Unit_hipMemUnmap_RegisteredHostMemoryAfterRange) {
+  hipDevice_t device;
+  HIP_CHECK(hipDeviceGet(&device, 0));
+  checkVMMSupported(device);
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = device;
+  size_t granularity = 0;
+  HIP_CHECK(
+      hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityRecommended));
+  REQUIRE(granularity > 0);
+  const size_t size_mem = granularity;
+  const size_t size_range = 2 * size_mem;
+  const size_t host_size = sysconf(_SC_PAGESIZE);
+
+  // Place host memory right after the range. The address is a hint for mmap, so if it's in use
+  // already, then try again with a new range
+  constexpr int kMaxTries = 16;
+  std::vector<void*> reserved;
+  char* ptr = nullptr;
+  char* host = nullptr;
+  while (host == nullptr && reserved.size() < kMaxTries) {
+    HIP_CHECK(hipMemAddressReserve(reinterpret_cast<void**>(&ptr), size_range, 0, nullptr, 0));
+    reserved.push_back(ptr);
+    void* mapped = mmap(ptr + size_range, host_size, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(mapped != MAP_FAILED);
+    if (mapped == ptr + size_range) {
+      host = static_cast<char*>(mapped);
+    } else {
+      munmap(mapped, host_size);
+    }
+  }
+  if (host == nullptr) {
+    for (void* range : reserved) {
+      HIP_CHECK(hipMemAddressFree(range, size_range));
+    }
+    HIP_SKIP_TEST("Could not allocate host memory right after a virtual address range.");
+  }
+
+  hipMemGenericAllocationHandle_t handles[2];
+  for (int i = 0; i < 2; ++i) {
+    HIP_CHECK(hipMemCreate(&handles[i], size_mem, &prop, 0));
+    HIP_CHECK(hipMemMap(ptr + i * size_mem, size_mem, 0, handles[i], 0));
+  }
+  HIP_CHECK(hipHostRegister(host, host_size, hipHostRegisterDefault));
+
+  hipMemAccessDesc desc{};
+  desc.location.type = hipMemLocationTypeDevice;
+  desc.location.id = device;
+  desc.flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(ptr + size_mem, size_mem, &desc, 1));
+  HIP_CHECK(hipMemSetAccess(ptr, size_range, &desc, 1));
+
+  // The registered memory isn't a part of the range
+  HIP_CHECK_ERROR(hipMemSetAccess(ptr, size_range + host_size, &desc, 1), hipErrorInvalidValue);
+  HIP_CHECK_ERROR(hipMemUnmap(ptr, size_range + host_size), hipErrorInvalidValue);
+
+  HIP_CHECK(hipMemUnmap(ptr, size_range));
+  // Both mappings are gone
+  HIP_CHECK_ERROR(hipMemUnmap(ptr, size_mem), hipErrorInvalidValue);
+  HIP_CHECK_ERROR(hipMemUnmap(ptr + size_mem, size_mem), hipErrorInvalidValue);
+
+  HIP_CHECK(hipHostUnregister(host));
+  munmap(host, host_size);
+  for (auto& handle : handles) {
+    HIP_CHECK(hipMemRelease(handle));
+  }
+  for (void* range : reserved) {
+    HIP_CHECK(hipMemAddressFree(range, size_range));
+  }
+}
+#endif
 
 /**
  * End doxygen group VirtualMemoryManagementTest.
