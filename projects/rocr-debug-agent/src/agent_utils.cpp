@@ -140,6 +140,8 @@ parse_code_object_uri (const std::string &uri)
                    if (delim != std::string::npos)
                      result.params.emplace (token.substr (0, delim),
                                             token.substr (delim + 1));
+                   else if (!token.empty ())
+                     result.params.emplace (token, "");
                  });
 
   return result;
