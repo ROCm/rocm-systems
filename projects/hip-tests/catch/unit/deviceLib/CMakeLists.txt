@@ -261,3 +261,13 @@ elseif(HIP_PLATFORM MATCHES "nvidia")
 endif()
 
 add_dependencies(UnitDeviceTests kerDevAllocMultCO_code kerDevWriteMultCO_code kerDevFreeMultCO_code kerDevAllocSingleKer_code)
+
+find_package(Threads REQUIRED)
+add_executable(hipMemcpyToSymbolFirstLaunch_Exe EXCLUDE_FROM_ALL hipMemcpyToSymbolFirstLaunch_Exe.cc)
+set_source_files_properties(hipMemcpyToSymbolFirstLaunch_Exe.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
+target_link_libraries(hipMemcpyToSymbolFirstLaunch_Exe ${GPGPU_LINKER_LIBRARIES} Threads::Threads)
+add_dependencies(UnitDeviceTests hipMemcpyToSymbolFirstLaunch_Exe)
+if(TARGET hipTestDeviceSymbol)
+  add_dependencies(hipTestDeviceSymbol hipMemcpyToSymbolFirstLaunch_Exe)
+endif()
+set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipMemcpyToSymbolFirstLaunch_Exe)
