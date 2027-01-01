@@ -71,7 +71,13 @@ executionControl:
   Unit_hipLaunchByPtr_Positive_Basic:
     <<: *level_default
     tags: [kernel, launch]
+  Unit_hipLaunchByPtr_Positive_DefaultStreams:
+    <<: *level_default
+    tags: [kernel, launch]
   Unit_hipLaunchByPtr_Negative_Parameters:
+    <<: *level_default
+    tags: [kernel, launch]
+  Unit_hipLaunchByPtr_Negative_InvalidStream:
     <<: *level_default
     tags: [kernel, launch]
   Unit___hipPushCallConfiguration_Positive_Basic:

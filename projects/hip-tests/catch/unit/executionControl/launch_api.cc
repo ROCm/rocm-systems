@@ -27,9 +27,68 @@ HIP_TEST_CASE(Unit_hipLaunchByPtr_Positive_Basic) {
   REQUIRE(alloc.ptr()[0] == 42);
 }
 
+HIP_TEST_CASE(Unit_hipLaunchByPtr_Positive_DefaultStreams) {
+  LinearAllocGuard<int> alloc(LinearAllocs::hipMallocManaged, 4);
+  hipStream_t stream = nullptr;
+
+  SECTION("hipStreamPerThread") { stream = hipStreamPerThread; }
+
+  SECTION("hipStreamLegacy") { stream = hipStreamLegacy; }
+
+  HIP_CHECK(hipConfigureCall(dim3{1}, dim3{1}, 0, stream));
+
+  int* arg = alloc.ptr();
+  HIP_CHECK(hipSetupArgument(&arg, sizeof(int*), 0));
+
+  HIP_CHECK(hipLaunchByPtr(reinterpret_cast<void*>(kernel_42)));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  REQUIRE(alloc.ptr()[0] == 42);
+}
+
 HIP_TEST_CASE(Unit_hipLaunchByPtr_Negative_Parameters) {
   HIP_CHECK(hipConfigureCall(dim3{1}, dim3{1}, 0, nullptr));
   HIP_CHECK_ERROR(hipLaunchByPtr(nullptr), hipErrorInvalidDeviceFunction);
+}
+
+HIP_TEST_CASE(Unit_hipLaunchByPtr_Negative_InvalidStream) {
+  LinearAllocGuard<int> alloc(LinearAllocs::hipMallocManaged, 4);
+  hipStream_t stream = nullptr;
+
+  SECTION("Not a stream") {
+    stream = reinterpret_cast<hipStream_t>(0xDEADBEEF);
+    HIP_CHECK(hipConfigureCall(dim3{1}, dim3{1}, 0, stream));
+  }
+
+  SECTION("Destroyed before hipConfigureCall") {
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamDestroy(stream));
+    HIP_CHECK(hipConfigureCall(dim3{1}, dim3{1}, 0, stream));
+  }
+
+  SECTION("Destroyed after hipConfigureCall") {
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipConfigureCall(dim3{1}, dim3{1}, 0, stream));
+    HIP_CHECK(hipStreamDestroy(stream));
+  }
+
+  SECTION("Destroyed before __hipPushCallConfiguration") {
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamDestroy(stream));
+    HIP_CHECK(__hipPushCallConfiguration(dim3{1}, dim3{1}, 0, stream));
+  }
+
+  int* arg = alloc.ptr();
+  HIP_CHECK(hipSetupArgument(&arg, sizeof(int*), 0));
+  HIP_CHECK_ERROR(hipLaunchByPtr(reinterpret_cast<void*>(kernel_42)), hipErrorInvalidValue);
+  (void)hipGetLastError();
+
+  HIP_CHECK(hipConfigureCall(dim3{1}, dim3{1}, 0, nullptr));
+  HIP_CHECK(hipSetupArgument(&arg, sizeof(int*), 0));
+  HIP_CHECK(hipLaunchByPtr(reinterpret_cast<void*>(kernel_42)));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  REQUIRE(alloc.ptr()[0] == 42);
 }
 
 HIP_TEST_CASE(Unit___hipPushCallConfiguration_Positive_Basic) {
