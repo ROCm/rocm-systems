@@ -28,6 +28,8 @@ stress:
   Stress_hipHostMalloc_MaxAllocation_AllGpu: *level_default
   Stress_hipHostRegister_Oversubscription: *level_default
   Stress_hipMalloc_HighSizeAlloc: *level_default
+  Stress_hipMalloc_Exhaust_NoLaunchFailure: *level_default
+  Stress_hipHostMalloc_Exhaust_NoLaunchFailure: *level_default
   Stress_HMM_OverSubscriptionTst: *level_default
   Stress_hipModuleLoadUnload: *level_default
   Stress_printf_ComplexKernelMultStream: *level_default

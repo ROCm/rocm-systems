@@ -25,13 +25,15 @@ class VirtualGPU;
  */
 class GpuMemoryReference : public amd::ReferenceCountedObject {
  public:
-  static GpuMemoryReference* Create(const Device& dev, const Pal::GpuMemoryCreateInfo& createInfo);
+  static GpuMemoryReference* Create(const Device& dev, const Pal::GpuMemoryCreateInfo& createInfo,
+                                    bool host = false);
 
   static GpuMemoryReference* Create(const Device& dev,
                                     const Pal::PinnedGpuMemoryCreateInfo& createInfo);
 
   static GpuMemoryReference* Create(const Device& dev,
-                                    const Pal::SvmGpuMemoryCreateInfo& createInfo);
+                                    const Pal::SvmGpuMemoryCreateInfo& createInfo,
+                                    bool host = false);
 
   static GpuMemoryReference* Create(const Device& dev,
                                     const Pal::ExternalGpuMemoryOpenInfo& openInfo);
