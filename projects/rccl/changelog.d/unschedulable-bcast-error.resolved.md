@@ -1,0 +1,1 @@
+* Fixed a hang in group launch with `NCCL_ALLGATHERV_ENABLE=1` when a batched broadcast needs more work batches than the kernel arguments can hold. The launch now fails with `ncclInvalidUsage` and a warning.

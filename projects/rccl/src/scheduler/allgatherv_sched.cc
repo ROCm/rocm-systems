@@ -48,6 +48,13 @@ ncclResult_t ncclScheduleBcastTasksToPlan(struct ncclComm* comm, struct ncclKern
       if (!ncclTestBudget(budget, nChannels * DIVUP(batchTasks + 1, 64),
                           nChannels * (batchTasks + 1) * sizeof(struct ncclDevWorkBcast)) ||
           batchTasks + 1 == maxitem) {
+        // Nothing scheduled yet: this bcast will never fit.
+        if (batchTasks == 0) {
+          WARN("Broadcast with %d channels does not fit an empty kernel plan (%u bytes of kernel args); "
+               "lower NCCL_MAX_NCHANNELS",
+               nChannels, comm->workArgsBytes);
+          return ncclInvalidUsage;
+        }
         break;
       }
       sumBcastBytes += t->count;
