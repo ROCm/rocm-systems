@@ -6,6 +6,7 @@ Run from projects/rccl/ci/scripts:  python3 -m unittest discover -s tests
 import contextlib
 import json
 import os
+import subprocess
 import re
 import stat
 import sys
@@ -326,6 +327,7 @@ class AllocationScriptTest(TempWork):
         phases = [(tm.BASELINE, self.work / "ab" / tm.BASELINE)]
         with mock.patch.dict(os.environ, env), \
                 mock.patch.object(tm.subprocess, "Popen", popen), \
+                mock.patch.object(tm.os, "killpg"), \
                 mock.patch.object(tm.subprocess, "run"):
             tm.run_ab_in_one_allocation(
                 phases, self.work, 4, workload, tm.WORKLOAD_CONFIGS[workload],
@@ -360,13 +362,164 @@ class AllocationScriptTest(TempWork):
     def test_host_memory_released_before_each_sglang_phase(self):
         _, script = self.run_allocation(WORKLOAD, {})
         lines = script.splitlines()
-        release = next(i for i, line in enumerate(lines) if "release_host_memory.sh" in line)
+        release = next(i for i, line in enumerate(lines) if "release_node.sh" in line)
         self.assertLess(release, next(i for i, line in enumerate(lines)
                                       if line.startswith("madengine run")))
         self.assertIn('--ntasks="${SLURM_JOB_NUM_NODES}" --ntasks-per-node=1', lines[release])
-        self.assertTrue((self.work / "ab" / "release_host_memory.sh").is_file())
+        self.assertTrue((self.work / "ab" / "release_node.sh").is_file())
         _, script = self.run_allocation("llama-3.1-405b-maxtext", {})
-        self.assertNotIn("release_host_memory.sh", script)
+        self.assertNotIn("release_node.sh", script)
+
+    def test_leftover_containers_removed_before_each_phase_and_at_the_end(self):
+        images = ["ours:1", "ours:2"]
+        _, script = self.run_allocation(WORKLOAD, {}, built_images=images)
+        release = next(line for line in script.splitlines() if "release_node.sh" in line)
+        self.assertTrue(release.endswith("release_node.sh ours:1 ours:2"))
+        stubs, calls = self.work / "bin", self.work / "calls"
+        stubs.mkdir()
+        for name, body in {
+            "docker": f'echo "$@" >> {calls}\n[ "$1" = ps ] && echo "c-${{4#ancestor=}}"; exit 0',
+            "sudo": "exit 1",
+        }.items():
+            (stubs / name).write_text(f"#!/bin/bash\n{body}\n")
+            (stubs / name).chmod(0o755)
+        env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "SLURM_JOB_ID": ""}
+        for name, args in (("release_node.sh", images), ("cleanup_images.sh", ["base:1", *images])):
+            calls.write_text("")
+            subprocess.run(["bash", str(self.work / "ab" / name), *args], env=env, check=True,
+                           stdout=subprocess.DEVNULL, timeout=60)
+            removed = [c for c in calls.read_text().splitlines() if c.startswith("rm ")]
+            self.assertEqual(removed, ["rm -f c-ours:1", "rm -f c-ours:2"], name)
+
+    def run_script(self, server_log_line: str) -> tuple[str, dict[str, str]]:
+        """Run the generated script on stub commands: (output, phase exit codes).
+
+        The stub madengine logs *server_log_line*, then runs until its step is
+        cancelled or, when the line is no KV failure, ends by itself.
+        """
+        tenths = 200 if tm.KV_FAILURE.decode() in server_log_line else 40
+        phases = [(p, self.work / "ab" / p) for p in (tm.BASELINE, tm.CANDIDATE)]
+        for _, run_dir in phases:
+            (run_dir / "slurm_output" / "run_logs").mkdir(parents=True)
+        with mock.patch.object(tm.subprocess, "Popen") as popen, \
+                mock.patch.object(tm.os, "killpg"), \
+                mock.patch.object(tm.subprocess, "run"), \
+                mock.patch.dict(os.environ, {"MADENGINE_SLURM_EXCLUDE": ""}):
+            popen.return_value.wait.return_value = 0
+            tm.run_ab_in_one_allocation(
+                phases, self.work, 4, WORKLOAD, tm.WORKLOAD_CONFIGS[WORKLOAD],
+                RUBY, timeout_minutes=1, built_images=["ours:1"])
+        stubs, cancelled = self.work / "bin", self.work / "cancelled"
+        stubs.mkdir()
+        for name, body in {
+            "srun": "exit 0",
+            "squeue": 'printf "77.batch\\n77.extern\\n77.3\\n"',
+            "scancel": f'echo "$@" >> {cancelled}',
+            "madengine": (
+                "d=slurm_output/run_logs/$SLURM_JOB_ID; mkdir -p $d\n"
+                f"echo '{server_log_line}' > $d/decode_NODE3.log\n"
+                f"for i in $(seq {tenths}); do [ -e {cancelled} ] && exit 3; sleep 0.1; done"),
+        }.items():
+            (stubs / name).write_text(f"#!/bin/bash\n{body}\n")
+            (stubs / name).chmod(0o755)
+        done = subprocess.run(
+            ["bash", str(self.work / "ab" / "run_phases.sh")],
+            env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "SLURM_JOB_ID": "77",
+                 "SLURM_JOB_NODELIST": "n[1-4]", "SLURM_JOB_NUM_NODES": "4",
+                 "KV_WATCH_INTERVAL": "0.2"},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        self.cancelled = cancelled.read_text().split() if cancelled.exists() else []
+        return done.stdout, {p: (d / "exit_code").read_text().strip()
+                             for p, d in phases if (d / "exit_code").exists()}
+
+    def test_kv_transfer_failure_stops_the_phase_and_skips_the_next(self):
+        out, codes = self.run_script("nixlBackendError: NIXL_ERR_BACKEND")
+        self.assertEqual(self.cancelled, ["77.3"])  # the step, never the allocation
+        self.assertEqual(codes, {tm.BASELINE: "3"})
+        self.assertEqual((self.work / "ab" / "kv_transfer_failed").read_text(), tm.BASELINE)
+        self.assertIn("::error::KV transfer failed (NIXL_ERR_BACKEND in decode_NODE3.log)", out)
+        self.assertIn("skipped: KV transfer failed", out)
+        self.assertIn("===== cleanup", out)
+
+    def test_a_stopped_phase_fails_even_if_madengine_exited_zero(self):
+        phases = [(p, self.work / "ab" / p) for p in (tm.BASELINE, tm.CANDIDATE)]
+        for _, run_dir in phases:
+            run_dir.mkdir(parents=True)
+        marker = self.work / "ab" / "kv_transfer_failed"
+
+        def allocation(timeout=None):
+            for _, run_dir in phases:
+                (run_dir / "exit_code").write_text("0\n")
+            marker.write_text(tm.CANDIDATE)
+            return 0
+
+        with mock.patch.object(tm.subprocess, "Popen") as popen, \
+                mock.patch.object(tm.os, "killpg"), \
+                mock.patch.object(tm.subprocess, "run"), \
+                mock.patch.dict(os.environ, {"MADENGINE_SLURM_EXCLUDE": ""}):
+            popen.return_value.wait.side_effect = allocation
+            result = tm.run_ab_in_one_allocation(
+                phases, self.work, 4, WORKLOAD, tm.WORKLOAD_CONFIGS[WORKLOAD],
+                RUBY, timeout_minutes=1)
+        self.assertEqual(result["exit_codes"], {tm.BASELINE: 0, tm.CANDIDATE: 1})
+
+    def test_a_failed_cancel_is_tried_again(self):
+        def done(stdout=""):
+            return subprocess.CompletedProcess([], 0, stdout=stdout)
+
+        error = subprocess.CalledProcessError(1, "slurm")
+        answers = [error,                         # squeue fails
+                   done("77.batch\n77.extern\n"),  # no step to cancel yet
+                   done("77.extern\n77.3\n"), error,  # scancel fails
+                   subprocess.TimeoutExpired("squeue", 60),
+                   done("77.3\n"), done()]
+        failed = self.work / "failed"
+        with mock.patch.dict(os.environ, {"SLURM_JOB_ID": "77"}), \
+                mock.patch.object(tm, "kv_transfer_failure", return_value="decode_NODE3.log"), \
+                mock.patch.object(tm.time, "sleep") as sleep, \
+                mock.patch("sys.stdout"), \
+                mock.patch.object(tm.subprocess, "run", side_effect=answers) as run:
+            tm.watch_kv_transfer(self.work, failed, 60)
+        self.assertEqual(run.call_count, len(answers))
+        self.assertEqual(run.call_args.args[0], ["scancel", "77.3"])
+        self.assertEqual(sleep.call_count, 5)  # the first look, then one per failure
+        self.assertEqual(failed.read_text(), self.work.name)
+
+    def test_a_log_this_run_did_not_write_stops_nothing(self):
+        job_dir = self.work / "slurm_output" / "run_logs" / "77"
+        job_dir.mkdir(parents=True)
+        planted = self.work / "planted.log"
+        planted.write_text("NIXL_ERR_BACKEND\n")
+        (job_dir / "decode_NODE1.log").symlink_to(planted)
+        os.mkfifo(job_dir / "decode_NODE2.log")
+        self.assertIsNone(tm.kv_transfer_failure(self.work, "77"))
+        log_file = job_dir / "decode_NODE3.log"
+        log_file.write_text("NIXL_ERR_BACKEND\n")
+        self.assertEqual(tm.kv_transfer_failure(self.work, "77"), log_file.name)
+        with mock.patch.object(tm, "server_log_owners", return_value={os.getuid() + 1}):
+            self.assertIsNone(tm.kv_transfer_failure(self.work, "77"))
+
+    def test_a_prefill_log_can_report_the_failure(self):
+        job_dir = self.work / "slurm_output" / "run_logs" / "77"
+        job_dir.mkdir(parents=True)
+        (job_dir / "decode_NODE1.log").write_text("Decode batch\n")
+        (job_dir / "prefill_NODE0.log").write_text("NIXL_ERR_BACKEND\n")
+        self.assertEqual(tm.kv_transfer_failure(self.work, "77"), "prefill_NODE0.log")
+
+    def test_healthy_phases_both_run_to_the_end(self):
+        out, codes = self.run_script("Decode batch, #running-req: 1")
+        self.assertEqual(self.cancelled, [])
+        self.assertEqual(codes, {tm.BASELINE: "0", tm.CANDIDATE: "0"})
+        self.assertNotIn("KV transfer failed", out)
+        self.assertNotIn("Killed", out)
+
+    def test_kv_transfer_watched_for_sglang_only(self):
+        _, script = self.run_allocation(WORKLOAD, {})
+        self.assertIn("watch_kv_transfer", script)
+        self.assertIn(f"export SLURM_WAIT={tm.SGLANG_SRUN_WAIT_SECONDS}", script)
+        _, script = self.run_allocation("llama-3.1-405b-maxtext", {})
+        self.assertNotIn("watch_kv_transfer", script)
+        self.assertNotIn("SLURM_WAIT", script)
 
     def test_exclude_from_environment(self):
         cmd, _ = self.run_allocation(WORKLOAD, {"MADENGINE_SLURM_EXCLUDE": "n[01-02],n07"})
