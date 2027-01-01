@@ -483,6 +483,15 @@ if(HIP_PLATFORM MATCHES "amd")
   target_link_libraries(hipFatBinMismatch_exe ${GPGPU_LINKER_LIBRARIES})
   add_dependencies(ModuleTest hipFatBinMismatch_exe)
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipFatBinMismatch_exe)
+  # Loads get_function_module.code with an unknown amdhsa.version, with and without logging
+  add_executable(hipModuleLoadUnknownMetadataVersion_exe EXCLUDE_FROM_ALL
+                 hipModuleLoadUnknownMetadataVersion_exe.cc)
+  set_source_files_properties(hipModuleLoadUnknownMetadataVersion_exe.cc PROPERTIES
+                              LANGUAGE ${GPGPU_LANGUAGE})
+  target_link_libraries(hipModuleLoadUnknownMetadataVersion_exe ${GPGPU_LINKER_LIBRARIES})
+  add_dependencies(ModuleTest hipModuleLoadUnknownMetadataVersion_exe)
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS
+               hipModuleLoadUnknownMetadataVersion_exe)
   # TODO - Rock build failure from clang
   if(NOT WIN32)
     add_dependencies(ModuleTest addKernel_spv)

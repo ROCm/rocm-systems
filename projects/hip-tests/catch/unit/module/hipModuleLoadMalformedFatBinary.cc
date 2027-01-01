@@ -7,6 +7,7 @@
 #include <hip/hip_runtime_api.h>
 #include <hip_test_common.hh>
 #include <hip_test_defgroups.hh>
+#include <hip_test_process.hh>
 
 #include <array>
 #include <chrono>
@@ -105,4 +106,36 @@ HIP_TEST_CASE(Unit_hipModuleLoad_Negative_MalformedFatBinaryBounds) {
     bundle.resize(kComgrHeaderWindow);
     ExpectFileLoadRejected(bundle);
   }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Loads a code object whose amdhsa.version metadata has a minor number the runtime does
+ *    not know, in a child process, without logging and with AMD_LOG_LEVEL=1. The runtime logs
+ *    an error for the unknown version: the log must not crash the process or change the result
+ *    of the load.
+ * Test source
+ * ------------------------
+ *  - unit/module/hipModuleLoadMalformedFatBinary.cc
+ *  - unit/module/hipModuleLoadUnknownMetadataVersion_exe.cc
+ */
+HIP_TEST_CASE(Unit_hipModuleLoadData_UnknownMetadataVersion_WithLogging) {
+  constexpr int kNotPatched = 2;  // exit code of the helper
+
+  hip::SpawnProc no_logging("hipModuleLoadUnknownMetadataVersion_exe", true);
+  no_logging.setEnv("AMD_LOG_LEVEL", "0");
+  const int expected = no_logging.run();
+  INFO("Output without logging: " << no_logging.getOutput());
+  if (expected == kNotPatched) {
+    HIP_SKIP_TEST("get_function_module.code has no plain amdhsa.version metadata");
+    return;
+  }
+  REQUIRE(expected < 128);  // 128 + signal number when a signal ended the process
+
+  hip::SpawnProc logging("hipModuleLoadUnknownMetadataVersion_exe", true);
+  logging.setEnv("AMD_LOG_LEVEL", "1");
+  const int result = logging.run();
+  INFO("Output with AMD_LOG_LEVEL=1: " << logging.getOutput());
+  REQUIRE(result == expected);
 }
