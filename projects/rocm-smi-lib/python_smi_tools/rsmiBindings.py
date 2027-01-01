@@ -123,6 +123,8 @@ notification_type_names = [
     "QUEUE_EVICTION",
     "QUEUE_RESTORE",
     "UNMAP_FROM_GPU",
+    "PROCESS_START",
+    "PROCESS_END",
 ]
 
 
@@ -140,7 +142,9 @@ class rsmi_evt_notification_type_t(c_int):
     RSMI_EVT_NOTIF_QUEUE_EVICTION = 9
     RSMI_EVT_NOTIF_QUEUE_RESTORE = 10
     RSMI_EVT_NOTIF_UNMAP_FROM_GPU = 11
-    RSMI_EVT_NOTIF_LAST = RSMI_EVT_NOTIF_UNMAP_FROM_GPU
+    RSMI_EVT_NOTIF_PROCESS_START = 12
+    RSMI_EVT_NOTIF_PROCESS_END = 13
+    RSMI_EVT_NOTIF_LAST = RSMI_EVT_NOTIF_PROCESS_END
 
 
 class rsmi_voltage_metric_t(c_int):
