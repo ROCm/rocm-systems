@@ -208,6 +208,11 @@ hsa_status_t MemoryRegion::IPCFragmentExport(void* address) const {
   return HSA_STATUS_SUCCESS;
 }
 
+bool MemoryRegion::IsFragmentAllocation(void* address) const {
+  std::lock_guard<std::recursive_mutex> lock(owner()->agent_memory_lock_);
+  return fragment_allocator_.block_base(address) != nullptr;
+}
+
 hsa_status_t MemoryRegion::GetInfo(hsa_region_info_t attribute,
                                    void* value) const {
   switch (attribute) {

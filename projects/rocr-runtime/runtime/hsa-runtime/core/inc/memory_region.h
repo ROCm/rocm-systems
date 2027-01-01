@@ -125,6 +125,9 @@ class MemoryRegion : public Checked<0x9C961F19EE175BB3> {
   // Prepares suballocated memory for IPC export.
   virtual hsa_status_t IPCFragmentExport(void* address) const = 0;
 
+  // True if address was served by this region's fragment allocator.
+  virtual bool IsFragmentAllocation(void* address) const { return false; }
+
   // Translate memory properties into HSA region attribute.
   virtual hsa_status_t GetInfo(hsa_region_info_t attribute,
                                void* value) const = 0;
