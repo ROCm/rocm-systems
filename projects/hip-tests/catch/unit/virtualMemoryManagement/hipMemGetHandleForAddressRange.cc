@@ -87,6 +87,7 @@ hipMemGenericAllocationHandle_t GetPhysicalMemory(hipDevice_t device, size_t siz
  *  - 6) With device pointer as already freed memory
  *  - 7) With Host Memory
  *  - 8) With Unmapped Virtual memory
+ *  - 9) With the handle output pointer as nullptr
  * Test source
  * ------------------------
  *  - unit/virtualMemoryManagement/hipMemGetHandleForAddressRange.cc
@@ -119,6 +120,17 @@ HIP_TEST_CASE(Unit_hipMemGetHandleForAddressRange_Negative) {
                                        0, hipMemRangeHandleTypeDmaBufFd, 0),
         hipErrorInvalidValue);
   }
+
+#if HT_AMD
+  // The handle is the only output of the call: without it there is nowhere to return the
+  // DMA-BUF descriptor, so the call must be rejected before anything is exported.
+  SECTION("nullptr handle") {
+    HIP_CHECK_ERROR(
+        hipMemGetHandleForAddressRange(nullptr, reinterpret_cast<hipDeviceptr_t>(dptr),
+                                       sizeBytes, hipMemRangeHandleTypeDmaBufFd, 0),
+        hipErrorInvalidValue);
+  }
+#endif
 
   SECTION("Invalid Handle type") {
     HIP_CHECK_ERROR(hipMemGetHandleForAddressRange(&handle,
