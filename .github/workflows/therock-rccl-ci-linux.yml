@@ -339,6 +339,13 @@ jobs:
           - workload: deepseek-r1-sglang-disagg
             nodes: '4'
             job_timeout_minutes: '330'
+          # 1 node: single-node servers. 330 = 60 + 180 (3 h time_limit) + 90.
+          - workload: glm-5.2-dcp-sglang
+            nodes: '1'
+            job_timeout_minutes: '330'
+          - workload: deepseek-v4.1-flash-dp-sglang
+            nodes: '1'
+            job_timeout_minutes: '330'
     uses: ./.github/workflows/therock-rccl-test-madengine.yml
     secrets: inherit
     with:
@@ -355,8 +362,8 @@ jobs:
   # The weekly workloads on Crusoe, after its own nightly job, as above. A job
   # of its own rather than a cluster axis on the matrix above: max-parallel
   # would then also queue each cluster behind the other.
-  # deepseek-r1-sglang-disagg is left out: its WORKLOAD_CONFIGS entry is for
-  # Ruby only.
+  # The three sglang workloads are left out: their WORKLOAD_CONFIGS entries are
+  # for Ruby only.
   therock-test-madengine-weekly-crusoe:
     name: "Test MADEngine workloads on Crusoe (weekly)"
     if: ${{ !cancelled() && contains(fromJSON(needs.test-plan.outputs.suites || '[]'), 'madengine') && (needs.therock-build-linux.result == 'success' || needs.therock-build-linux.result == 'skipped') && inputs.amdgpu_families == 'gfx950-dcgpu' && inputs.test_scope == 'all' && (inputs.event_name == 'schedule' || inputs.event_name == 'workflow_dispatch') }}
