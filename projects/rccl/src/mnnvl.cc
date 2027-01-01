@@ -17,7 +17,10 @@ ncclResult_t ncclMnnvlCheck(struct ncclComm* comm) {
 
   // MNNVL also requires FABRIC handle support
   for (int i = 0; i < comm->nRanks; i++) {
-    if (!comm->peerInfo[i].fabricHandleSupport) return ncclSuccess;
+    if (!comm->peerInfo[i].fabricHandleSupport) {
+      WARN("MNNVL disabled: rank %d does not support FABRIC handles; falling back to RDMA", i);
+      return ncclSuccess;
+    }
   }
 
   // RCCL: querying CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_FABRIC_SUPPORTED leaves a pending HIP error
@@ -27,7 +30,11 @@ ncclResult_t ncclMnnvlCheck(struct ncclComm* comm) {
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
   // Check that all ranks have initialized the fabric fully
   for (int i = 0; i < comm->nRanks; i++) {
-    if (comm->peerInfo[i].fabricInfo.state != NVML_GPU_FABRIC_STATE_COMPLETED) return ncclSuccess;
+    if (comm->peerInfo[i].fabricInfo.state != NVML_GPU_FABRIC_STATE_COMPLETED) {
+      WARN("MNNVL disabled: rank %d fabric state %d is not COMPLETED; falling back to RDMA", i,
+           comm->peerInfo[i].fabricInfo.state);
+      return ncclSuccess;
+    }
   }
 #else
   // Require ACTIVE or READY state on all ranks before enabling MNNVL.
@@ -36,7 +43,7 @@ ncclResult_t ncclMnnvlCheck(struct ncclComm* comm) {
   for (int i = 0; i < comm->nRanks; i++) {
     if ((comm->peerInfo[i].fabricInfo.state != AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ACTIVE) &&
         (comm->peerInfo[i].fabricInfo.state != AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_READY)) {
-      INFO(NCCL_INIT, "MNNVL disabled: peer %d fabric state %d is not ACTIVE or READY; falling back to RDMA", i,
+      WARN("MNNVL disabled: rank %d fabric state %d is not ACTIVE or READY; falling back to RDMA", i,
            comm->peerInfo[i].fabricInfo.state);
       return ncclSuccess;
     }
@@ -56,7 +63,10 @@ ncclResult_t ncclMnnvlCheck(struct ncclComm* comm) {
     unsigned long uuid1 = 0;
     memcpy(&uuid0, fabricInfo2->clusterUuid, sizeof(uuid0));
     memcpy(&uuid1, fabricInfo2->clusterUuid + sizeof(uuid0), sizeof(uuid1));
-    if ((uuid0 | uuid1) == 0) return ncclSuccess;
+    if ((uuid0 | uuid1) == 0) {
+      WARN("MNNVL disabled: rank %d has no FABRIC cluster UUID; falling back to RDMA", i);
+      return ncclSuccess;
+    }
     // Check if same NVL domain (clusterUuid match)
     if (memcmp(fabricInfo1->clusterUuid, fabricInfo2->clusterUuid, NVML_GPU_FABRIC_UUID_LEN) == 0) {
       comm->nvlDomainSize++;
