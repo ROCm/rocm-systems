@@ -5,6 +5,7 @@
 
 #include "common/env_vars.hpp"
 #include "core/config.hpp"
+#include "core/setting_value.hpp"
 #include "core/state.hpp"
 
 #include <optional>

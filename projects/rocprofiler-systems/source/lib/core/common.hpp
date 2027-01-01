@@ -8,12 +8,11 @@
 #include "core/concepts.hpp"
 
 #include <timemory/api.hpp>
-#include <timemory/api/macros.hpp>
-#include <timemory/backends/process.hpp>
-#include <timemory/backends/threading.hpp>
-#include <timemory/environment/types.hpp>
 #include <timemory/mpl/types.hpp>
+#include <timemory/process/process.hpp>
+#include <timemory/process/threading.hpp>
 #include <timemory/utility/locking.hpp>
+#include <timemory/utility/types.hpp>
 
 #include <cassert>
 #include <cstdint>

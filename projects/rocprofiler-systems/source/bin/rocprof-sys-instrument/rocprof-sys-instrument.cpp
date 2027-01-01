@@ -19,16 +19,17 @@
 #include <fmt/ranges.h>
 
 #include <algorithm>
-#include <timemory/backends/process.hpp>
 #include <timemory/config.hpp>
-#include <timemory/environment/types.hpp>
-#include <timemory/hash.hpp>
+#include <timemory/log/color.hpp>
+#include <timemory/log/logger.hpp>
 #include <timemory/log/macros.hpp>
 #include <timemory/manager.hpp>
-#include <timemory/settings.hpp>
-#include <timemory/signals/signal_mask.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/signals/signal_handlers.hpp>
+#include <timemory/signals/signal_settings.hpp>
+#include <timemory/signals/types.hpp>
+#include <timemory/utility/argparse.hpp>
 #include <timemory/utility/console.hpp>
-#include <timemory/utility/signals.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -157,7 +158,6 @@ std::unique_ptr<std::ofstream> log_ofs = {};
 
 namespace
 {
-namespace process = tim::process;  // NOLINT
 namespace signals = tim::signals;
 namespace path    = rocprofsys::common::path;
 

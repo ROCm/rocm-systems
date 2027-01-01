@@ -24,6 +24,7 @@
 #include "core/output/output_summary.hpp"
 #include "core/sdk/tracing-config-deps.hpp"
 #include "core/sdk/tracing-config.hpp"
+#include "core/setting_value.hpp"
 #include "core/state.hpp"
 #include "core/trace_cache/cache_manager.hpp"
 #include "core/trace_cache/cacheable.hpp"
@@ -41,6 +42,9 @@
 #include "rocprofiler-sdk.hpp"
 
 #include <timemory/hash/types.hpp>
+#include <timemory/manager/manager.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/unwind/processed_entry.hpp>
 #include <timemory/utility/backtrace.hpp>
 

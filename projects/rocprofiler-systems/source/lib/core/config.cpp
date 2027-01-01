@@ -12,6 +12,7 @@
 #include "common/path.hpp"
 #include "common/static_object.hpp"
 #include "common/string_utility.hpp"
+#include "core/setting_value.hpp"
 #include "gpu.hpp"
 #include "logger/logger.hpp"
 #include "mproc.hpp"
@@ -23,21 +24,21 @@
 
 #include <algorithm>
 #include <timemory/backends/dmp.hpp>
-#include <timemory/backends/mpi.hpp>
-#include <timemory/backends/process.hpp>
-#include <timemory/backends/threading.hpp>
+#include <timemory/config.hpp>
+#include <timemory/environment.hpp>
 #include <timemory/log/color.hpp>
-#include <timemory/log/logger.hpp>
 #include <timemory/manager.hpp>
-#include <timemory/mpl/types.hpp>
 #include <timemory/process/process.hpp>
-#include <timemory/sampling/allocator.hpp>
+#include <timemory/process/threading.hpp>
 #include <timemory/settings.hpp>
-#include <timemory/settings/types.hpp>
+#include <timemory/signals/signal_handlers.hpp>
+#include <timemory/signals/signal_mask.hpp>
+#include <timemory/signals/signal_settings.hpp>
+#include <timemory/signals/types.hpp>
 #include <timemory/utility/argparse.hpp>
-#include <timemory/utility/declaration.hpp>
-#include <timemory/utility/signals.hpp>
+#include <timemory/utility/backtrace.hpp>
 #include <timemory/utility/types.hpp>
+#include <timemory/utility/utility.hpp>
 
 #include "logger/debug.hpp"
 
@@ -57,6 +58,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -130,7 +132,7 @@ get_available_categories()
     auto _v = Tp{};
     for(auto const itr : { ROCPROFSYS_PERFETTO_CATEGORIES })
     {
-        tim::utility::emplace(_v, itr.name);
+        _v.insert(_v.end(), itr.name);
     }
     return _v;
 }

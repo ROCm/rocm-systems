@@ -9,10 +9,12 @@
 
 #include <fmt/format.h>
 #include <timemory/log/color.hpp>
+#include <timemory/mpl/concepts.hpp>
 #include <timemory/mpl/policy.hpp>
-#include <timemory/settings.hpp>
-#include <timemory/settings/types.hpp>
-#include <timemory/tpls/cereal/cereal.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/tpls/cereal/cereal/archives/json.hpp>
+#include <timemory/tpls/cereal/cereal/archives/xml.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
 
 static inline void
 dump_info(std::ostream& _os, const fmodset_t& _data)

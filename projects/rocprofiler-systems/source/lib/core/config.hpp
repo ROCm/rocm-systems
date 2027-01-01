@@ -7,15 +7,17 @@
 #include "common/defines.h"
 #include "common/environment.hpp"
 #include "state.hpp"
-#include "timemory.hpp"
+
 #include <cstdint>
-
-#include <timemory/backends/threading.hpp>
-
 #include <fstream>
+#include <functional>
+#include <iostream>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <vector>
 
 #if(defined(ROCPROFSYS_USE_MPI_HEADERS) && ROCPROFSYS_USE_MPI_HEADERS > 0) ||            \
@@ -24,6 +26,17 @@
 #else
 #    define ROCPROFSYS_MPI_OR_MPI_HEADERS_ENABLED 0
 #endif
+
+// Forward declaration: timemory/settings.hpp is expensive to parse.
+namespace tim
+{
+struct settings;
+}
+
+namespace rocprofsys
+{
+using settings = ::tim::settings;  // NOLINT
+}  // namespace rocprofsys
 
 //
 //      Initialization routines
@@ -89,86 +102,6 @@ get_exe_name();
 
 std::string&
 get_exe_realpath();
-
-template <typename Tp>
-bool
-set_setting_value(const std::string& _name, Tp&& _v,
-                  settings::update_type _upd = settings::update_type::user)
-{
-    auto* _instance = tim::settings::instance();
-    if(!_instance)
-    {
-        return false;
-    }
-
-    auto const _setting = _instance->find(_name);
-    if(_setting == _instance->end())
-    {
-        return false;
-    }
-    if(!_setting->second)
-    {
-        return false;
-    }
-
-    auto const& itr      = _setting->second;
-    auto const  _old_upd = itr->get_updated_type();
-
-    auto const _success = itr->set(std::forward<Tp>(_v), _upd);
-    if(!_success)
-    {
-        itr->set_updated(_old_upd);
-    }
-
-    return _success;
-}
-
-template <typename Tp>
-bool
-set_default_setting_value(const std::string& _name, Tp&& _v)
-{
-    auto* _instance = tim::settings::instance();
-    if(!_instance)
-    {
-        return false;
-    }
-
-    auto const _setting = _instance->find(_name);
-    if(_setting == _instance->end())
-    {
-        return false;
-    }
-    if(!_setting->second)
-    {
-        return false;
-    }
-
-    if(_setting->second->get_config_updated() || _setting->second->get_environ_updated())
-    {
-        return false;
-    }
-    return _setting->second->set(std::forward<Tp>(_v));
-}
-
-template <typename Tp>
-std::optional<Tp>
-get_setting_value(const std::string& _name)
-{
-    auto* _instance = tim::settings::instance();
-    if(!_instance)
-    {
-        return std::nullopt;
-    }
-
-    auto const _setting = _instance->find(_name);
-    if(_setting == _instance->end() || !_setting->second)
-    {
-        return std::optional<Tp>{};
-    }
-
-    auto&& _ret = _setting->second->get<Tp>();
-    return _ret.first ? std::optional<Tp>{ _ret.second } : std::optional<Tp>{};
-}
 
 //
 //      User-configurable settings

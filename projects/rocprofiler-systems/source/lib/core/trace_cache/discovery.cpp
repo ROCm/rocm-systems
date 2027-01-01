@@ -4,7 +4,7 @@
 #include "core/trace_cache/discovery.hpp"
 
 #include "common/string_utility.hpp"
-#include "core/timemory.hpp"
+#include "core/common.hpp"
 #include "core/trace_cache/cacheable.hpp"
 #include "logger/debug.hpp"
 

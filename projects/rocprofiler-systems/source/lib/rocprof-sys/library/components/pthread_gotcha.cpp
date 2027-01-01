@@ -10,8 +10,10 @@
 #include "library/runtime.hpp"
 #include "library/thread_data.hpp"
 
-#include <timemory/backends/threading.hpp>
-#include <timemory/utility/types.hpp>
+#include <timemory/operations/types/stop.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
+#include <timemory/variadic/definition.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include <pthread.h>
 

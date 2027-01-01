@@ -8,8 +8,7 @@
 #include "core/components/fwd.hpp"
 #include "core/timemory.hpp"
 
-#include <timemory/components/base.hpp>
-#include <timemory/mpl/concepts.hpp>
+#include <timemory/components/base/declaration.hpp>
 
 #include <chrono>
 #include <cstdint>

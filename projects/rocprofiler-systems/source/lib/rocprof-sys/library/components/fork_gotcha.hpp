@@ -6,6 +6,9 @@
 #include "common/defines.h"
 #include "core/common.hpp"
 #include "core/timemory.hpp"
+#include <timemory/components/base/declaration.hpp>
+#include <timemory/components/gotcha/backends.hpp>
+#include <timemory/components/gotcha/components.hpp>
 
 namespace rocprofsys
 {

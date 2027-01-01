@@ -9,11 +9,8 @@
 #include <cstdint>
 
 #include <timemory/components/base.hpp>
-#include <timemory/components/gotcha/backends.hpp>
 #include <timemory/components/gotcha/types.hpp>
 #include <timemory/manager/declaration.hpp>
-#include <timemory/mpl/apply.hpp>
-#include <timemory/mpl/types.hpp>
 #include <timemory/variadic/types.hpp>
 
 #include "logger/debug.hpp"
@@ -145,7 +142,8 @@ private:
 //
 //======================================================================================//
 //
-#include <timemory/timemory.hpp>
+#include <timemory/components/gotcha/components.hpp>
+#include <timemory/variadic/component_tuple.hpp>
 //
 //======================================================================================//
 //

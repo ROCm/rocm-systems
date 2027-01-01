@@ -6,10 +6,10 @@
 #include "core/binary/fwd.hpp"
 #include "core/common.hpp"
 
-#include <timemory/hash/types.hpp>
-
 #include <cstdint>
 #include <limits>
+
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
 
 namespace rocprofsys
 {

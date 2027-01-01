@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "core/config.hpp"
+#include <timemory/log/logger.hpp>
 
 #if !defined(TIMEMORY_USE_BFD)
 #    error "BFD support not enabled"
@@ -27,9 +28,11 @@
 #include "symbol.hpp"
 
 #include <timemory/log/macros.hpp>
+#include <timemory/process/process.hpp>
 #include <timemory/unwind/bfd.hpp>
-#include <timemory/unwind/dlinfo.hpp>
-#include <timemory/unwind/types.hpp>
+#include <timemory/unwind/cache.hpp>
+#include <timemory/unwind/entry.hpp>
+#include <timemory/unwind/processed_entry.hpp>
 #include <timemory/utility/procfs/maps.hpp>
 
 #include "logger/debug.hpp"

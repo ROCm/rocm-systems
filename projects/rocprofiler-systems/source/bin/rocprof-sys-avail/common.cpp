@@ -8,9 +8,8 @@
 #include <algorithm>
 #include <cstdint>
 
-#include <timemory/mpl/apply.hpp>
 #include <timemory/settings/settings.hpp>
-#include <timemory/variadic/macros.hpp>
+#include <timemory/settings/vsettings.hpp>
 
 #include <array>
 #include <string>

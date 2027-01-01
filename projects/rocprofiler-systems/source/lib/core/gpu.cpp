@@ -20,7 +20,8 @@
 #include "core/gpu_visibility.hpp"
 #include "gpu.hpp"
 
-#include <timemory/manager.hpp>
+#include <timemory/manager/manager.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
 
 #include <set>
 #include <string>

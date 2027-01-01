@@ -6,7 +6,16 @@
 #include <cstdint>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+// extern templates: without them every timemory component is instantiated here
+#include <timemory/components/extern.hpp>  // IWYU pragma: keep
+#include <timemory/components/timing/wall_clock.hpp>
+#include <timemory/components/user_bundle/components.hpp>
+#include <timemory/enum.h>
 #include <timemory/log/color.hpp>
+#include <timemory/operations/types/start.hpp>
+#include <timemory/operations/types/stop.hpp>
+#include <timemory/runtime/properties.hpp>
+#include <timemory/settings/settings.hpp>
 #include <timemory/tpls/cereal/cereal/cereal.hpp>
 #include <vector>
 //
@@ -44,6 +53,7 @@
 #include "core/process_environment_info.hpp"
 #include "core/progress/bar.hpp"
 #include "core/progress/callback.hpp"
+#include "core/setting_value.hpp"
 #include "core/timemory.hpp"
 #include "core/trace_cache/cache_manager.hpp"
 #include "core/trace_cache/cacheable.hpp"
@@ -77,19 +87,19 @@
 #include "services/papi_counter/probe_interface.hpp"
 #include "services/threads/thread_registry.hpp"
 
+#include <timemory/backends/dmp.hpp>
+#include <timemory/config.hpp>
 #include <timemory/hash/types.hpp>
-#include <timemory/log/logger.hpp>
 #include <timemory/manager/manager.hpp>
 #include <timemory/mpl/type_traits.hpp>
-#include <timemory/operations/types/file_output_message.hpp>
-#include <timemory/process/process.hpp>
 #include <timemory/process/threading.hpp>
-#include <timemory/settings/types.hpp>
 #include <timemory/signals/signal_handlers.hpp>
 #include <timemory/signals/signal_mask.hpp>
 #include <timemory/signals/types.hpp>
 #include <timemory/utility/backtrace.hpp>
+#include <timemory/utility/locking.hpp>
 #include <timemory/utility/procfs/maps.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/registration.h>

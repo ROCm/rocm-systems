@@ -13,12 +13,10 @@
 #include "library/causal/data.hpp"
 #include "library/causal/selected_entry.hpp"
 
+#include <timemory/data/statistics.hpp>
 #include <timemory/hash/types.hpp>
-#include <timemory/mpl/concepts.hpp>
-#include <timemory/tpls/cereal/cereal.hpp>
-#include <timemory/tpls/cereal/cereal/cereal.hpp>
-#include <timemory/unwind/types.hpp>
-#include <timemory/utility/unwind.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/unwind/processed_entry.hpp>
 
 #include <atomic>
 #include <cstdint>

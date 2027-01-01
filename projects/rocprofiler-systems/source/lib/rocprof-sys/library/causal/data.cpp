@@ -13,7 +13,9 @@
 #include "core/config.hpp"
 #include "core/containers/c_array.hpp"
 #include "core/demangler.hpp"
+#include "core/setting_value.hpp"
 #include "core/state.hpp"
+#include "core/timemory.hpp"
 #include "core/utility.hpp"
 #include "library/causal/delay.hpp"
 #include "library/causal/experiment.hpp"
@@ -26,14 +28,15 @@
 #include "library/thread_info.hpp"
 
 #include <algorithm>
-#include <timemory/data/atomic_ring_buffer.hpp>
 #include <timemory/hash/types.hpp>
-#include <timemory/log/logger.hpp>
-#include <timemory/mpl/concepts.hpp>
+#include <timemory/operations/definition.hpp>
+#include <timemory/operations/types/file_output_message.hpp>
+#include <timemory/process/process.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/unwind/addr2line.hpp>
 #include <timemory/unwind/dlinfo.hpp>
 #include <timemory/unwind/processed_entry.hpp>
-#include <timemory/utility/procfs/maps.hpp>
-#include <timemory/utility/types.hpp>
+#include <timemory/variadic/component_bundle.hpp>
 
 #include "logger/debug.hpp"
 

@@ -14,10 +14,13 @@
 #include "mpip.hpp"
 
 #include <mutex>
-#include <timemory/backends/process.hpp>
-#include <timemory/mpl/types.hpp>
+#include <timemory/components/macros.hpp>
+#include <timemory/process/process.hpp>
+#include <timemory/settings/settings.hpp>
 #include <timemory/signals/signal_mask.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/utility/locking.hpp>
+#include <timemory/variadic/component_tuple.hpp>
 
 #include "logger/debug.hpp"
 

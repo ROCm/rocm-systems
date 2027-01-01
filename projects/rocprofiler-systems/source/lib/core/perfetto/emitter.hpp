@@ -9,6 +9,7 @@
 #include "core/node_info.hpp"
 #include "core/perfetto/category_registry.hpp"
 #include "core/perfetto/engine.hpp"
+#include "core/timemory.hpp"
 #include "core/utility.hpp"
 #include "logger/debug.hpp"
 

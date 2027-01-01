@@ -13,8 +13,14 @@
 #include <mutex>
 #include <unordered_map>
 
+#include <timemory/components/timing/wall_clock.hpp>
 #include <timemory/hash/types.hpp>
+#include <timemory/mpl/quirks.hpp>
+#include <timemory/process/process.hpp>
 #include <timemory/process/threading.hpp>
+#include <timemory/utility/locking.hpp>
+#include <timemory/utility/types.hpp>
+#include <timemory/variadic/definition.hpp>
 
 #include <unistd.h>
 

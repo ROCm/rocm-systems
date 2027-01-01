@@ -19,7 +19,11 @@
 #include "library/thread_data.hpp"
 #include <cstdint>
 
-#include <timemory/backends/threading.hpp>
+#include <timemory/components/rusage/backends.hpp>
+#include <timemory/components/rusage/components.hpp>
+#include <timemory/components/timing/components.hpp>
+#include <timemory/process/threading.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include <memory>
 #include <set>

@@ -5,6 +5,10 @@
 #include "common/clocks.hpp"
 #include "library/thread_info.hpp"
 #include <cstdint>
+#include <timemory/components/macros.hpp>
+#include <timemory/operations.hpp>
+#include <timemory/process/threading.hpp>
+#include <timemory/storage.hpp>
 
 namespace rocprofsys::component
 {

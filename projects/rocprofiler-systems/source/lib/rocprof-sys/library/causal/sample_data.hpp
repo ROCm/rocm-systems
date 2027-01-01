@@ -5,6 +5,7 @@
 
 #include "common/defines.h"
 #include "core/timemory.hpp"
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
 
 #include <chrono>
 #include <cstdint>

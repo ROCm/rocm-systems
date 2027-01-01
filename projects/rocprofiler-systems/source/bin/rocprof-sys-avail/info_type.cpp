@@ -13,6 +13,7 @@
 
 #include <timemory/components/definition.hpp>
 #include <timemory/enum.h>
+#include <timemory/utility/type_list.hpp>
 
 #include <utility>
 

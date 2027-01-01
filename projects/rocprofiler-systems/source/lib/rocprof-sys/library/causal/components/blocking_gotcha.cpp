@@ -11,9 +11,10 @@
 #include "library/runtime.hpp"
 
 #include <timemory/components/macros.hpp>
-#include <timemory/hash/types.hpp>
+#include <timemory/macros.hpp>
+#include <timemory/operations/types/storage_initializer.hpp>
 #include <timemory/process/process.hpp>
-#include <timemory/utility/types.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 
 #include <atomic>
 #include <cerrno>

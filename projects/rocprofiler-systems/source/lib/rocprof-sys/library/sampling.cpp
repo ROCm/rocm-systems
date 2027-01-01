@@ -12,6 +12,7 @@
 #include "core/demangler.hpp"
 #include "core/node_info.hpp"
 #include "core/perf.hpp"
+#include "core/setting_value.hpp"
 #include "core/state.hpp"
 #include "core/trace_cache/cache_manager.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
@@ -29,27 +30,28 @@
 #include <algorithm>
 #include <cstdint>
 
-#include <timemory/backends/threading.hpp>
 #include <timemory/components/data_tracker/components.hpp>
 #include <timemory/components/macros.hpp>
+#include <timemory/components/trip_count/components.hpp>
 #include <timemory/components/trip_count/extern.hpp>
-#include <timemory/macros.hpp>
-#include <timemory/math.hpp>
-#include <timemory/mpl.hpp>
+#include <timemory/data/ring_buffer.hpp>
 #include <timemory/mpl/quirks.hpp>
 #include <timemory/mpl/type_traits.hpp>
+#include <timemory/mpl/types.hpp>
 #include <timemory/operations.hpp>
 #include <timemory/process/threading.hpp>
 #include <timemory/sampling/allocator.hpp>
 #include <timemory/sampling/overflow.hpp>
 #include <timemory/sampling/sampler.hpp>
 #include <timemory/sampling/timer.hpp>
+#include <timemory/signals/signal_settings.hpp>
+#include <timemory/signals/types.hpp>
 #include <timemory/storage.hpp>
 #include <timemory/unwind/processed_entry.hpp>
-#include <timemory/utility/backtrace.hpp>
-#include <timemory/utility/procfs/maps.hpp>
+#include <timemory/utility/locking.hpp>
 #include <timemory/utility/types.hpp>
 #include <timemory/variadic.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include "logger/debug.hpp"
 #include <nlohmann/json.hpp>

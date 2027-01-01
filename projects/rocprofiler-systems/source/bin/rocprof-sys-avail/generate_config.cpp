@@ -16,16 +16,18 @@
 #include <algorithm>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
+#include <timemory/enum.h>
 #include <timemory/mpl/concepts.hpp>
 #include <timemory/mpl/policy.hpp>
-#include <timemory/settings.hpp>
+#include <timemory/settings/macros.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/settings/tsettings.hpp>
 #include <timemory/settings/types.hpp>
-#include <timemory/tpls/cereal/archives.hpp>
-#include <timemory/tpls/cereal/cereal.hpp>
+#include <timemory/settings/vsettings.hpp>
 #include <timemory/tpls/cereal/cereal/archives/json.hpp>
 #include <timemory/tpls/cereal/cereal/archives/xml.hpp>
 #include <timemory/tpls/cereal/cereal/cereal.hpp>
-#include <timemory/utility/types.hpp>
+#include <timemory/utility/type_list.hpp>
 
 #include <cstddef>
 #include <cstdlib>

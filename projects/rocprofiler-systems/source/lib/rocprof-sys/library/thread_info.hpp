@@ -7,7 +7,7 @@
 
 #include <pthread.h>
 #include <thread>
-#include <timemory/backends/threading.hpp>
+#include <timemory/process/threading.hpp>
 
 #include <atomic>
 #include <cstdint>

@@ -8,13 +8,10 @@
 #include "core/common.hpp"
 
 #include <timemory/api.hpp>
-#include <timemory/api/macros.hpp>
 #include <timemory/components/base/types.hpp>
 #include <timemory/components/data_tracker/types.hpp>
 #include <timemory/components/macros.hpp>
-#include <timemory/components/user_bundle/types.hpp>
-#include <timemory/enum.h>
-#include <timemory/mpl/concepts.hpp>
+#include <timemory/macros.hpp>
 #include <timemory/mpl/type_traits.hpp>
 #include <timemory/mpl/types.hpp>
 

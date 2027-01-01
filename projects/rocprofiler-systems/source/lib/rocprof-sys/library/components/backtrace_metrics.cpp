@@ -18,24 +18,16 @@
 #include <cstdint>
 
 #include <fmt/format.h>
-#include <timemory/backends/threading.hpp>
+#include <timemory/api.hpp>
 #include <timemory/components/data_tracker/components.hpp>
 #include <timemory/components/macros.hpp>
-#include <timemory/components/rusage/components.hpp>
-#include <timemory/components/rusage/types.hpp>
+#include <timemory/components/rusage/backends.hpp>
 #include <timemory/components/trip_count/components.hpp>
-#include <timemory/components/trip_count/extern.hpp>
-#include <timemory/macros.hpp>
-#include <timemory/math.hpp>
-#include <timemory/mpl.hpp>
-#include <timemory/mpl/quirks.hpp>
 #include <timemory/mpl/type_traits.hpp>
-#include <timemory/mpl/types.hpp>
 #include <timemory/operations.hpp>
+#include <timemory/process/threading.hpp>
 #include <timemory/storage.hpp>
-#include <timemory/utility/backtrace.hpp>
-#include <timemory/utility/types.hpp>
-#include <timemory/variadic.hpp>
+#include <timemory/utility/type_list.hpp>
 
 #include "logger/debug.hpp"
 

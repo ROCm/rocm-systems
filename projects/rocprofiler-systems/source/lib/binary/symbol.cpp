@@ -44,6 +44,9 @@ typedef Elf64_Xword Elf64_Relr;
 #include "symbol.hpp"
 
 #include <timemory/mpl/concepts.hpp>
+#include <timemory/tpls/cereal/cereal/archives/json.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
+#include <timemory/tpls/cereal/cereal/types/string.hpp>
 
 namespace rocprofsys::binary
 {

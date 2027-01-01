@@ -4,6 +4,9 @@
 #include "library/causal/selected_entry.hpp"
 #include "core/common.hpp"
 #include "core/timemory.hpp"
+#include <timemory/tpls/cereal/cereal/archives/json.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
+#include <timemory/tpls/cereal/cereal/types/string.hpp>
 
 namespace rocprofsys::causal
 {

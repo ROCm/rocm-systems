@@ -7,6 +7,7 @@
 #include "common/string_utility.hpp"
 #include "core/config.hpp"
 #include "core/gpu_visibility.hpp"
+#include "core/setting_value.hpp"
 #include "library/pmc/common/types.hpp"
 #include "library/pmc/readers/cpu/types.hpp"
 #include "library/pmc/readers/gpu/types.hpp"

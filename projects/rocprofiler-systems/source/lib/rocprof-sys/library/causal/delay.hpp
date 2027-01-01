@@ -8,11 +8,12 @@
 #include "core/components/fwd.hpp"
 #include "library/thread_data.hpp"
 
-#include <timemory/components/base.hpp>
-#include <timemory/mpl/concepts.hpp>
-
 #include <atomic>
 #include <cstdint>
+
+#include <timemory/process/threading.hpp>
+
+#include <timemory/components/base/declaration.hpp>
 
 namespace rocprofsys::causal
 {

@@ -7,9 +7,11 @@
 #include "core/common.hpp"
 #include "core/timemory.hpp"
 
-#include <timemory/components/gotcha/backends.hpp>
-#include <timemory/mpl/macros.hpp>
-#include <timemory/utility/types.hpp>
+#include <csignal>
+#include <timemory/components/base.hpp>
+#include <timemory/components/gotcha/components.hpp>
+#include <timemory/mpl/type_traits.hpp>
+#include <timemory/utility/type_list.hpp>
 
 #include <array>
 #include <cstddef>

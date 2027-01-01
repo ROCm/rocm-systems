@@ -4,6 +4,7 @@
 #include "link_map.hpp"
 #include "common/path.hpp"
 #include "core/config.hpp"
+#include <regex>
 
 #include "logger/debug.hpp"
 

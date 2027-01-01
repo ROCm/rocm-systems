@@ -12,6 +12,7 @@
 #include "library/tracing.hpp"
 #include <cstdint>
 #include <optional>
+#include <timemory/variadic/definition.hpp>
 
 using rocprofsys::common::units::bytes;
 using rocprofsys::common::units::data_size_cast;

@@ -8,16 +8,15 @@
 
 #pragma once
 
-#include <timemory/timemory.hpp>
-
 #include "common/environment.hpp"
-#include <timemory/utility/types.hpp>
 
 #include "common/env_vars.hpp"
 #include "logger/debug.hpp"
 
 #include <cstdint>
 #include <map>
+#include <timemory/api.hpp>
+#include <timemory/process/threading.hpp>
 #include <unordered_map>
 
 #if !defined(ROCPROFSYS_USE_MPI) && defined(ROCPROFSYS_USE_MPI_HEADERS) &&               \

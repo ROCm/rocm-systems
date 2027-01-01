@@ -5,8 +5,9 @@
 
 #include "common/defines.h"
 #include "core/common.hpp"
-#include "core/timemory.hpp"
 #include "library/thread_data.hpp"
+#include <timemory/components/base.hpp>
+#include <timemory/components/gotcha/components.hpp>
 
 #include <atomic>
 #include <cstdint>

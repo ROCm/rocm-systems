@@ -7,6 +7,7 @@
 #include "common/spin_mutex.hpp"
 #include "core/config.hpp"
 #include "core/state.hpp"
+#include "core/timemory.hpp"
 #include "core/utility.hpp"
 #include "library/causal/delay.hpp"
 #include "library/components/category_region.hpp"
@@ -20,12 +21,20 @@
 #include "services/threads/types.hpp"
 #include <cstdint>
 
-#include <timemory/backends/threading.hpp>
-#include <timemory/components/macros.hpp>
+#include <timemory/backends/dmp.hpp>
 #include <timemory/components/timing/wall_clock.hpp>
-#include <timemory/mpl/types.hpp>
-#include <timemory/sampling/allocator.hpp>
+#include <timemory/manager/manager.hpp>
+#include <timemory/mpl/quirks.hpp>
+#include <timemory/process/process.hpp>
+#include <timemory/process/threading.hpp>
+#include <timemory/settings/macros.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/signals/signal_mask.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
+#include <timemory/utility/backtrace.hpp>
 #include <timemory/utility/types.hpp>
+#include <timemory/variadic/definition.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include "logger/debug.hpp"
 

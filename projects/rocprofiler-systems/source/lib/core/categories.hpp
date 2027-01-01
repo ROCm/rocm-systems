@@ -12,7 +12,6 @@
 
 #include <timemory/api.hpp>
 #include <timemory/api/macros.hpp>
-#include <timemory/mpl/macros.hpp>
 #include <timemory/mpl/types.hpp>
 
 #define ROCPROFSYS_DEFINE_NAME_TRAIT(NAME, DESC, ...)                                    \

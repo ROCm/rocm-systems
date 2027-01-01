@@ -9,9 +9,10 @@
 
 #include <timemory/components/base.hpp>
 #include <timemory/hash/types.hpp>
-#include <timemory/mpl/concepts.hpp>
 #include <timemory/mpl/type_traits.hpp>
-#include <timemory/tpls/cereal/cereal.hpp>
+#include <timemory/operations/types.hpp>
+#include <timemory/process/threading.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
 #include <timemory/utility/types.hpp>
 
 #include <cstdint>

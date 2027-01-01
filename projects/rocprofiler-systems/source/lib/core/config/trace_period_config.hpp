@@ -28,6 +28,7 @@
 #include "common/delimit.hpp"
 #include "common/env_vars.hpp"
 #include "core/config.hpp"
+#include "core/setting_value.hpp"
 #include "core/utility.hpp"
 #include "logger/debug.hpp"
 

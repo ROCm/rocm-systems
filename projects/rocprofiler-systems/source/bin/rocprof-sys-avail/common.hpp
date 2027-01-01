@@ -7,7 +7,7 @@
 #include <cstdint>
 
 #include <timemory/components/types.hpp>
-#include <timemory/mpl/concepts.hpp>
+#include <timemory/log/color.hpp>
 #include <timemory/settings/types.hpp>
 #include <timemory/utility/argparse.hpp>
 #include <timemory/utility/type_list.hpp>

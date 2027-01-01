@@ -11,10 +11,8 @@
 #include "library/thread_data.hpp"
 
 #include <timemory/components/base/declaration.hpp>
-#include <timemory/mpl/concepts.hpp>
 #include <timemory/unwind/cache.hpp>
 #include <timemory/unwind/processed_entry.hpp>
-#include <timemory/unwind/stack.hpp>
 
 #include <array>
 #include <chrono>

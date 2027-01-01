@@ -6,9 +6,10 @@
 #include "library/causal/components/blocking_gotcha.hpp"
 #include "library/causal/components/unblocking_gotcha.hpp"
 
-#include <timemory/backends/threading.hpp>
-#include <timemory/signals/signal_mask.hpp>
-#include <timemory/utility/types.hpp>
+#include <timemory/operations.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
+#include <timemory/variadic.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include <array>
 #include <vector>

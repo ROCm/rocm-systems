@@ -12,13 +12,13 @@
 #include <cstdint>
 #include <stdexcept>
 
-#include <timemory/settings/types.hpp>
-
 #include "logger/debug.hpp"
 
 #include <fmt/ranges.h>
 
 #include <cstdint>
+#include <timemory/settings/settings.hpp>
+#include <timemory/settings/vsettings.hpp>
 
 namespace rocprofsys::argparse
 {

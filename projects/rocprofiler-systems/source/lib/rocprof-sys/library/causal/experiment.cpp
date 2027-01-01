@@ -11,6 +11,7 @@
 #include "core/config.hpp"
 #include "core/demangler.hpp"
 #include "core/output/output_summary.hpp"
+#include "core/setting_value.hpp"
 #include "core/state.hpp"
 #include "library/causal/components/backtrace.hpp"
 #include "library/causal/components/progress_point.hpp"
@@ -23,13 +24,15 @@
 #include <algorithm>
 #include <cstdint>
 
+#include <timemory/data/statistics.hpp>
 #include <timemory/hash/types.hpp>
+#include <timemory/mpl/concepts.hpp>
 #include <timemory/mpl/policy.hpp>
-#include <timemory/tpls/cereal/archives.hpp>
-#include <timemory/tpls/cereal/cereal.hpp>
+#include <timemory/operations/types/file_output_message.hpp>
+#include <timemory/settings/settings.hpp>
 #include <timemory/tpls/cereal/cereal/archives/json.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
 #include <timemory/tpls/cereal/types.hpp>
-#include <timemory/unwind/dlinfo.hpp>
 
 #include "logger/debug.hpp"
 

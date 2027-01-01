@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <timemory/components/rusage/components.hpp>
 #include <timemory/components/timing/wall_clock.hpp>
+#include <timemory/log/color.hpp>
+#include <timemory/process/process.hpp>
+#include <timemory/utility/utility.hpp>
 
 #include <InstructionCategories.h>
 #include <Symbol.h>
@@ -853,8 +856,6 @@ error_func_real(error_level_t level, int num, const char* const* params)
 //
 
 #include "internal_libs.hpp"
-
-#include <timemory/components/timing/wall_clock.hpp>
 
 //======================================================================================//
 //

@@ -8,15 +8,13 @@
 #include "core/binary/fwd.hpp"
 #include "core/containers/c_array.hpp"
 #include "core/containers/static_vector.hpp"
+#include "core/timemory.hpp"
 #include "core/utility.hpp"
 #include "library/causal/fwd.hpp"
 #include "library/thread_data.hpp"
 #include <cstdint>
 
-#include <timemory/hash/types.hpp>
-#include <timemory/tpls/cereal/cereal/cereal.hpp>
-#include <timemory/utility/procfs/maps.hpp>
-#include <timemory/utility/unwind.hpp>
+#include <timemory/settings/settings.hpp>
 
 #include <deque>
 #include <dlfcn.h>

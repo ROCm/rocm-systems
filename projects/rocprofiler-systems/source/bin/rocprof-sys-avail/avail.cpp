@@ -31,17 +31,15 @@
 
 #include <timemory/backends/hardware_counters.hpp>
 #include <timemory/components.hpp>
-#include <timemory/components/definition.hpp>
-#include <timemory/components/placeholder.hpp>
-#include <timemory/components/properties.hpp>
-#include <timemory/components/skeletons.hpp>
+#include <timemory/enum.h>
 #include <timemory/hash/types.hpp>
+#include <timemory/log/color.hpp>
 #include <timemory/manager/manager.hpp>
-#include <timemory/mpl/types.hpp>
-#include <timemory/timemory.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/settings/vsettings.hpp>
 #include <timemory/unwind/bfd.hpp>
+#include <timemory/utility/console.hpp>
 #include <timemory/utility/types.hpp>
-#include <timemory/utility/utility.hpp>
 
 #include <algorithm>
 #include <array>

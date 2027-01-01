@@ -7,6 +7,7 @@
 
 #include <timemory/components/base.hpp>
 #include <timemory/components/gotcha/backends.hpp>
+#include <timemory/components/gotcha/components.hpp>
 
 #include <csignal>
 #include <sys/types.h>

@@ -12,10 +12,8 @@
 
 #include <timemory/components/metadata.hpp>
 #include <timemory/components/properties.hpp>
-#include <timemory/enum.h>
 #include <timemory/mpl/type_traits.hpp>
 #include <timemory/utility/type_list.hpp>
-#include <timemory/variadic/macros.hpp>
 
 //--------------------------------------------------------------------------------------//
 

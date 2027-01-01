@@ -4,14 +4,13 @@
 #include "library/perf.hpp"
 #include "common/clocks.hpp"
 #include "common/result.hpp"
+#include "core/common.hpp"
 #include "core/state.hpp"
-#include "core/timemory.hpp"
 #include "core/utility.hpp"
 #include "library/thread_data.hpp"
 #include <cstdint>
 
-#include <timemory/log/logger.hpp>
-#include <timemory/log/macros.hpp>
+#include <timemory/utility/types.hpp>
 
 #include "logger/debug.hpp"
 

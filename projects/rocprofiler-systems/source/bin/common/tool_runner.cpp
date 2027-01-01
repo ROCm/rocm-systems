@@ -16,8 +16,10 @@
 #include <fmt/ranges.h>
 
 #include <algorithm>
-#include <timemory/log/macros.hpp>
+#include <timemory/log/color.hpp>
+#include <timemory/settings.hpp>
 #include <timemory/signals/signal_handlers.hpp>
+#include <timemory/signals/signal_settings.hpp>
 #include <timemory/utility/argparse.hpp>
 
 #include <algorithm>
