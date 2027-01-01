@@ -255,18 +255,18 @@ def test_unreported_candidate_is_skipped_everywhere():
     for archs in AGENT_SETS:
         data = make_json(archs, grid(ABSENT), unreported=(TARGET,))
         assert constant(data) == "skip", archs
-        assert outcome(validate().test_expected_counters_present, data, COMMON) == "pass"
+        assert outcome(validate().test_expected_counters_present, data, COMMON, None) == "pass"
         assert outcome(validate().test_some_common_counter_usable, data, COMMON) == "pass"
 
 
 def test_unreported_non_common_counter_still_required():
     data = make_json(("gfx1201",), grid(NONZERO), unreported=("GRBM_COUNT",))
-    assert outcome(validate().test_expected_counters_present, data, COMMON) == "fail"
+    assert outcome(validate().test_expected_counters_present, data, COMMON, None) == "fail"
 
 
 def test_reported_common_counter_still_required():
     data = make_json(("gfx1201",), grid(ABSENT))
-    assert outcome(validate().test_expected_counters_present, data, COMMON) == "fail"
+    assert outcome(validate().test_expected_counters_present, data, COMMON, None) == "fail"
 
 
 def test_wave_check_still_runs_when_target_skipped():
@@ -306,7 +306,7 @@ def test_baseline_passes_every_validator_check():
             (v.test_each_pass_collects_distinct_batch, data, 5, COMMON),
             (v.test_counters_differ_between_kernels, data, COMMON),
             (v.test_replayed_kernels_present, data),
-            (v.test_expected_counters_present, data, COMMON),
+            (v.test_expected_counters_present, data, COMMON, None),
             (v.test_launch_dimensions, data),
         ]
         for check in checks:
