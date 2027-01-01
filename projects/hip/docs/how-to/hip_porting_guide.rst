@@ -706,6 +706,28 @@ warp sizes. The ``warpSize`` built-in should be used in device code, while the h
 query it during runtime via the device properties. See the :ref:`HIP language extension for warpSize <warp_size>`
 for information on how to write warpSize-aware code.
 
+Warp shuffle argument order
+===========================
+
+Keep the participation mask as the first argument when porting a call to
+``__shfl_xor_sync``. HIP uses an ``unsigned long long`` mask even on 32-lane
+warps. For example, when every lane in the warp participates, the following
+calls exchange values with the same XOR partner.
+
+.. code-block:: cpp
+
+  // Called by all lanes in the warp.
+  const unsigned long long mask = ~0ull >> (64 - warpSize);
+  const float synchronized = __shfl_xor_sync(mask, value, xor_offset, warpSize);
+  const float exchanged = __shfl_xor(value, xor_offset, warpSize);
+
+The non-sync form takes the value in its first argument. Dropping only the
+``_sync`` suffix from ``__shfl_xor_sync(mask, value, xor_offset)`` can still
+compile through implicit conversions. The first argument then supplies the
+value to exchange, the second supplies the integer XOR lane selector, and the
+third supplies the subgroup width. See :ref:`warp-cross-lane` for width and
+participation requirements.
+
 Lane masks bit-shift
 ====================
 
