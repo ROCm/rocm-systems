@@ -97,6 +97,15 @@ static inline size_t AllGatherResolveSdmaThreshold() {
   return ginSdmaResolveSdmaThreshold<AllGatherSdmaColl>();
 }
 
+static inline bool AllGatherSdmaPutsFromOneWave() {
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+  return false;
+#else
+  static const bool oneWave = gin_sdma_allgather::parseOneWaveEnv();
+  return oneWave;
+#endif
+}
+
 template <typename T>
 __device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int rank, int lsaRanks, int tid, int nthreads) {
   T* src = (T*)ncclGetLocalPointer(sendwin, sendoffset);
@@ -114,13 +123,14 @@ __device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, nccl
 // kernel and the device-timing kernel share one implementation:
 //   chunkBytes <= sdmaThreshold: direct LSA (all CTAs).
 //   chunkBytes >  sdmaThreshold: one GIN put per peer, issued by a single thread
-//     (peer p is sent by CTA p % gridDim.x, thread p / gridDim.x); only the
-//     receiving CTA waits on its signal (AllToAll pattern).
+//     (peer p is sent by CTA p % gridDim.x, thread p / gridDim.x, or with
+//     putsFromOneWave by thread p of CTA 0); only the receiving CTA waits on its
+//     signal (AllToAll pattern).
 // Each invocation re-derives its entry barrier (LSA barrier for the small tier,
 // GIN world barrier + signal read for the large tier), so back-to-back calls are
 // self-synchronizing -- the timed kernel loops this body with no extra bookkeeping.
 template <typename T>
-__device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, size_t sdmaThreshold, const struct ncclDevComm& devComm) {
+__device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, size_t sdmaThreshold, const struct ncclDevComm& devComm, bool putsFromOneWave) {
   const size_t chunkBytes = count * sizeof(T);
 
   if (gin_sdma_allgather::chunkUsesLsaTier(chunkBytes, sdmaThreshold)) {
@@ -156,13 +166,19 @@ __device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWi
   // thread (r / gridDim.x). Dropping the threadIdx.x term would submit blockDim.x
   // duplicate puts per peer onto that peer's single SDMA queue and inflate its
   // signal by blockDim.x, making waitSignal return before the data landed.
-  const int peerStride = gridDim.x;
-  for (int r = blockIdx.x + (int)threadIdx.x * peerStride; r < devComm.nRanks;
-       r += peerStride * (int)blockDim.x) {
-    gin.put(ncclTeamWorld(devComm), r,
-        recvwin, recvoffset + (size_t)devComm.rank * chunkBytes,
-        sendwin, sendoffset,
-        chunkBytes, TEST_GIN_WEAK_SIGNAL_INC(signalIndex));
+  //
+  // putsFromOneWave (RCCL_TESTS_AG_SDMA_ONE_WAVE=1) narrows the stride to CTA 0, whose
+  // lanes then issue every put: the Anvil backend orders the pieces of puts split
+  // over shared SDMA queues only across the lanes of one wave (ginSplitPostRound).
+  const int peerStride = putsFromOneWave ? 1 : (int)gridDim.x;
+  if ((int)blockIdx.x < peerStride) {
+    for (int r = blockIdx.x + (int)threadIdx.x * peerStride; r < devComm.nRanks;
+         r += peerStride * (int)blockDim.x) {
+      gin.put(ncclTeamWorld(devComm), r,
+          recvwin, recvoffset + (size_t)devComm.rank * chunkBytes,
+          sendwin, sendoffset,
+          chunkBytes, TEST_GIN_WEAK_SIGNAL_INC(signalIndex));
+    }
   }
   // No exit barrier: waitSignal completes the inbound chunks (each SignalInc lands
   // after its put's data) and flush completes this rank's outbound puts. Both open
@@ -174,9 +190,9 @@ __device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWi
 
 // Single-node hybrid AllGather (-D 3): one AllGather via the shared body.
 template <typename T>
-__global__ void GinHybridAllGatherKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, size_t sdmaThreshold, struct ncclDevComm devComm) {
+__global__ void GinHybridAllGatherKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, size_t sdmaThreshold, struct ncclDevComm devComm, bool putsFromOneWave) {
   (void)root;
-  ginAllGatherBody<T>(sendwin, sendoffset, recvwin, recvoffset, count, sdmaThreshold, devComm);
+  ginAllGatherBody<T>(sendwin, sendoffset, recvwin, recvoffset, count, sdmaThreshold, devComm, putsFromOneWave);
 }
 
 // Device-timing kernel (shared gin_devtime methodology): run skip+loop back-to-back
@@ -184,14 +200,14 @@ __global__ void GinHybridAllGatherKernel(ncclWindow_t sendwin, size_t sendoffset
 // with wall_clock64() per CTA. Every body re-derives its entry barrier (a full
 // inter-iteration sync), so looping is correct with no extra bookkeeping.
 template <typename T>
-__global__ void GinHybridAllGatherTimedKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, size_t sdmaThreshold, struct ncclDevComm devComm, int loop, int skip, long long* start_time, long long* end_time) {
+__global__ void GinHybridAllGatherTimedKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, size_t sdmaThreshold, struct ncclDevComm devComm, bool putsFromOneWave, int loop, int skip, long long* start_time, long long* end_time) {
   (void)root;
   for (int i = 0; i < skip + loop; i++) {
     if (i == skip) {
       __syncthreads();
       if (threadIdx.x == 0) start_time[blockIdx.x] = wall_clock64();
     }
-    ginAllGatherBody<T>(sendwin, sendoffset, recvwin, recvoffset, count, sdmaThreshold, devComm);
+    ginAllGatherBody<T>(sendwin, sendoffset, recvwin, recvoffset, count, sdmaThreshold, devComm, putsFromOneWave);
   }
   __syncthreads();
   if (threadIdx.x == 0) end_time[blockIdx.x] = wall_clock64();
@@ -217,7 +233,8 @@ testResult_t AllGatherRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
         const size_t agSdmaThreshold = AllGatherResolveSdmaThreshold();
         const size_t agChunkBytes = gin_sdma_allgather::chunkBytes(count, (size_t)wordSize(type));
         const int agGridCtas = ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(agChunkBytes, agSdmaThreshold);
-        TESTCHECK(ginSdmaLaunchDeviceKernel(SPECIALIZE_KERNEL(GinHybridAllGatherKernel, type, op), sendbuff, sendoffset, recvbuff, recvoffset, count, root, comm, stream, agSdmaThreshold, agGridCtas));
+        TESTCHECK(ginSdmaLaunchDeviceKernel(SPECIALIZE_KERNEL(GinHybridAllGatherKernel, type, op), sendbuff, sendoffset, recvbuff, recvoffset, count, root, comm, stream, agSdmaThreshold, agGridCtas,
+                                            AllGatherSdmaPutsFromOneWave()));
         return testSuccess;
       }
 #endif
@@ -258,6 +275,7 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
 
   const size_t sdmaThreshold = AllGatherResolveSdmaThreshold();
   const int gridCtas = ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(chunkBytes, sdmaThreshold);
+  const bool putsFromOneWave = AllGatherSdmaPutsFromOneWave();
   double devUs = 0.0;
   TESTCHECK(gin_devtime::measure(args, gridCtas, loop,
       [&](int i, long long* d_start, long long* d_end) {
@@ -267,7 +285,7 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
         size_t sendoff = in_place ? args->sendInplaceOffset * (size_t)devComm->rank : 0;
         size_t recvoff = in_place ? args->recvInplaceOffset * (size_t)devComm->rank : 0;
         kernel<<<gridCtas, 512, 0, args->streams[i]>>>(sendwin, sendoff, recvwin, recvoff, count, root, sdmaThreshold, *devComm,
-                 loop, skip, d_start, d_end);
+                 putsFromOneWave, loop, skip, d_start, d_end);
       },
       &devUs));
 

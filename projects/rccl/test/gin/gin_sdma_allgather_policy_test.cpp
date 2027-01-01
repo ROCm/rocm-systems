@@ -490,6 +490,19 @@ TEST(AllGatherPolicyEnv, ParseAllGatherCtasEnv) {
   unsetenv(kAllGatherCtasEnv);
 }
 
+TEST(AllGatherPolicyEnv, OneWaveIsOptIn) {
+  EXPECT_STREQ(kOneWaveEnv, "RCCL_TESTS_AG_SDMA_ONE_WAVE");
+  unsetenv(kOneWaveEnv);
+  EXPECT_FALSE(parseOneWaveEnv());
+  setenv(kOneWaveEnv, "1", 1);
+  EXPECT_TRUE(parseOneWaveEnv());
+  for (const char* other : {"0", "", "2", "01", "yes"}) {
+    setenv(kOneWaveEnv, other, 1);
+    EXPECT_FALSE(parseOneWaveEnv()) << "'" << other << "'";
+  }
+  unsetenv(kOneWaveEnv);
+}
+
 TEST(GatherPolicyEnv, ResolveThresholdReadsGatherEnv) {
   const size_t archDefault = gatherArchSdmaThreshold("gfx1250-strict");
   unsetenv(kGatherSdmaThresholdEnv);
