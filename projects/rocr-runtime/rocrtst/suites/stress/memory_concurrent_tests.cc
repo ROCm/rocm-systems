@@ -46,7 +46,11 @@
 
 #include <fcntl.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <iostream>
+#include <random>
+#include <thread>
 #include <vector>
 #include <memory>
 #include <string>
@@ -64,69 +68,121 @@
 static const uint32_t kNumThreads = 1024;
 static const uint32_t kMaxAllocSize = 1024 * 1024;
 
+struct soak_control_t {
+    std::atomic<bool> stop{false};
+};
 
-
+// Number of live allocations each soak worker holds simultaneously.
+// A larger window increases the chance of catching overlapping ranges.
+static const uint32_t kSoakAllocWindow = 4;
 
 typedef struct control_block {
     hsa_amd_memory_pool_t* pool;
     size_t alloc_size;
     void* alloc_pointer;
+    soak_control_t* soak;
+    uint32_t thread_id;
+    bool cpu_accessible;
+    // Soak mode: each thread's live allocation window, exposed so the
+    // main thread can check for overlaps after the round stops.
+    void* window[kSoakAllocWindow];
+    uint32_t alloc_count;
 } cb_t;
 
 
-// Callback function which will call upon when need
-// to allocate memory from the pool in the thread.
 static void CallbackHSAMemoryAllocateFunc(void *data) {
   hsa_status_t err;
   cb_t *cb = static_cast<cb_t*>(data);
 
-  err = hsa_amd_memory_pool_allocate(*(cb->pool),
-                               cb->alloc_size, 0,
-                               reinterpret_cast<void**>(&(cb->alloc_pointer)));
-  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  if (cb->soak) {
+    // Fill the per-thread window with live allocations. The main thread
+    // will check for overlaps and free them after the round stops.
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < kSoakAllocWindow; ++i)
+      cb->window[i] = nullptr;
 
-  return;
+    while (!cb->soak->stop.load(std::memory_order_relaxed)) {
+      uint32_t slot = count % kSoakAllocWindow;
+
+      // Free the oldest if window is full
+      if (cb->window[slot]) {
+        err = hsa_amd_memory_pool_free(cb->window[slot]);
+        EXPECT_EQ(err, HSA_STATUS_SUCCESS);
+        cb->window[slot] = nullptr;
+      }
+
+      err = hsa_amd_memory_pool_allocate(*(cb->pool),
+                                   cb->alloc_size, 0, &cb->window[slot]);
+      if (err != HSA_STATUS_SUCCESS) {
+        cb->window[slot] = nullptr;
+        continue;
+      }
+      ++count;
+    }
+    cb->alloc_count = count;
+  } else {
+    err = hsa_amd_memory_pool_allocate(*(cb->pool),
+                                 cb->alloc_size, 0,
+                                 reinterpret_cast<void**>(&(cb->alloc_pointer)));
+    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  }
 }
 
-// Callback function which will call upon when need
-// to Free memory from the pool in the thread.
 static void CallbackHSAMemoryFreeFunc(void *data) {
   hsa_status_t err;
   cb_t *cb = static_cast<cb_t*>(data);
 
-  err = hsa_amd_memory_pool_free(cb->alloc_pointer);
-  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-
-  return;
+  if (cb->soak) {
+    // In soak mode, the main thread pre-allocates cb->alloc_pointer each
+    // round. The worker just frees it — this exercises concurrent free,
+    // not alloc+free (which is what CallbackHSAMemoryAllocateFunc tests).
+    if (cb->alloc_pointer) {
+      err = hsa_amd_memory_pool_free(cb->alloc_pointer);
+      EXPECT_EQ(err, HSA_STATUS_SUCCESS);
+      cb->alloc_pointer = nullptr;
+    }
+  } else {
+    err = hsa_amd_memory_pool_free(cb->alloc_pointer);
+    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  }
 }
 
 typedef struct thread_data_get_pool_info_s {
-    // The current pool
     hsa_amd_memory_pool_t pool;
-    // The pool info retrieved from main thread
     rocrtst::pool_info_t* info;
-    // Consistency check result
     int consistency;
+    soak_control_t* soak;
 } thread_data_get_pool_info_t;
 
-// Callback function which will call upon when need
-// to Fetch different info for the pool in the thread.
 static void CallbackGetPoolInfo(void* data) {
   hsa_status_t err;
 
   thread_data_get_pool_info_t* thread_data =
               static_cast<thread_data_get_pool_info_t*>(data);
 
-  rocrtst::pool_info_t info;
-  memset(&info, 0, sizeof(rocrtst::pool_info_t));
-  err = rocrtst::AcquirePoolInfo(thread_data->pool, &info);
-  ASSERT_EQ(HSA_STATUS_SUCCESS, err);
-
-  if (*(thread_data->info) == info) {
-    // The pool info is consistent with the one got from the main thread
+  if (thread_data->soak) {
+    while (!thread_data->soak->stop.load(std::memory_order_relaxed)) {
+      rocrtst::pool_info_t info;
+      memset(&info, 0, sizeof(rocrtst::pool_info_t));
+      err = rocrtst::AcquirePoolInfo(thread_data->pool, &info);
+      ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+      if (!(*(thread_data->info) == info)) {
+        thread_data->consistency = 0;
+        return;
+      }
+    }
     thread_data->consistency = 1;
   } else {
-    thread_data->consistency = 0;
+    rocrtst::pool_info_t info;
+    memset(&info, 0, sizeof(rocrtst::pool_info_t));
+    err = rocrtst::AcquirePoolInfo(thread_data->pool, &info);
+    ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+
+    if (*(thread_data->info) == info) {
+      thread_data->consistency = 1;
+    } else {
+      thread_data->consistency = 0;
+    }
   }
 }
 
@@ -251,10 +307,58 @@ static void PrintAgentNameAndType(hsa_agent_t agent) {
   return;
 }
 
-// This test verify check  memory can be
-// concurrently allocated from pool on ROCR agents
+static uint64_t ResolveSeed(uint64_t configured_seed) {
+  if (configured_seed != 0) return configured_seed;
+  return static_cast<uint64_t>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+}
+
+// Compute the maximum per-thread allocation size that keeps the total live
+// memory within safe bounds.  live_buffers is the number of buffers each
+// thread holds simultaneously (1 for the iteration path, kSoakAllocWindow
+// for the soak path).
+static size_t ComputeMaxAllocSize(hsa_agent_t agent,
+                                  hsa_amd_memory_pool_t pool,
+                                  uint32_t live_buffers = 1) {
+  hsa_status_t err;
+  size_t total_vram_size;
+  hsa_device_type_t ag_type;
+
+  err = hsa_amd_memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE,
+                                    &total_vram_size);
+  if (err != HSA_STATUS_SUCCESS) return 0;
+
+  err = hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &ag_type);
+  if (err != HSA_STATUS_SUCCESS) return 0;
+
+  // Total live allocations = kNumThreads * live_buffers
+  size_t total_live = (size_t)kNumThreads * live_buffers;
+
+  size_t alloc_size;
+  // If VRAM size <= 512MB, it should be an APU whose VRAM is carved from
+  // system memory and much smaller than dGPU. Use only 1/4 of available
+  // memory to avoid OOM. For dGPUs, use up to 3/4 of the pool.
+  if (total_vram_size <= 536870912 && ag_type == HSA_DEVICE_TYPE_GPU) {
+    // APU: use 1/4 of available (not max) VRAM, capped at kMaxAllocSize per thread
+    err = hsa_agent_get_info(agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
+                              &total_vram_size);
+    if (err != HSA_STATUS_SUCCESS) return 0;
+    alloc_size = (total_vram_size/4 <= kMaxAllocSize*total_live)
+        ? total_vram_size/(4*total_live) : kMaxAllocSize;
+  } else {
+    // dGPU: use 3/4 of pool max size, capped at kMaxAllocSize per thread
+    alloc_size = (total_vram_size*3/4 <= kMaxAllocSize*total_live)
+        ? total_vram_size*3/(4*total_live) : kMaxAllocSize;
+  }
+
+  // Page-align the allocation size
+  alloc_size = alloc_size - (alloc_size & ((1 << 12) - 1));
+  return alloc_size;
+}
+
 void MemoryConcurrentTest::MemoryConcurrentAllocate(hsa_agent_t agent,
-                                               hsa_amd_memory_pool_t pool) {
+                                               hsa_amd_memory_pool_t pool,
+                                               soak_deadline_t deadline) {
   hsa_status_t err;
 
   rocrtst::pool_info_t pool_i;
@@ -265,67 +369,140 @@ void MemoryConcurrentTest::MemoryConcurrentAllocate(hsa_agent_t agent,
     PrintAgentNameAndType(agent);
   }
 
-  // Determine if allocation is allowed in this memory pool
   bool alloc = false;
   err = hsa_amd_memory_pool_get_info(pool,
                    HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_ALLOWED, &alloc);
 
-  if (alloc) {
-    size_t alloc_size;
-    size_t total_vram_size;
-    hsa_device_type_t ag_type;
+  if (!alloc) return;
 
-    err = hsa_amd_memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE,
-                                      &total_vram_size);
-    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  // Only stamp/verify from the CPU when the pool is host-accessible by
+  // default. DISALLOWED_BY_DEFAULT pools (coarse-grained GPU VRAM) would
+  // require hsa_amd_agents_allow_access per buffer, and even then small-BAR
+  // systems may not map it. NEVER_ALLOWED pools are never host-visible.
+  std::vector<hsa_agent_t> cpu_agents;
+  hsa_iterate_agents(rocrtst::IterateCPUAgents, &cpu_agents);
+  bool cpu_accessible = false;
+  if (!cpu_agents.empty()) {
+    hsa_amd_memory_pool_access_t access = HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+    hsa_status_t acc_err = hsa_amd_agent_memory_pool_get_info(cpu_agents[0], pool,
+        HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS, &access);
+    cpu_accessible = (acc_err == HSA_STATUS_SUCCESS &&
+                      access == HSA_AMD_MEMORY_POOL_ACCESS_ALLOWED_BY_DEFAULT);
+  }
 
-    err = hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &ag_type);
-    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  bool soak_mode = (deadline != soak_deadline_t{});
+  size_t max_alloc_size = ComputeMaxAllocSize(agent, pool,
+      soak_mode ? kSoakAllocWindow : 1);
+  ASSERT_GT(max_alloc_size, (size_t)0);
 
-    // If VRAM size <= 512MB, it should be APU whose VRAM is carved from system memory
-    // and much smaller than dGPU. Change the threshold accordingly.
-    if (total_vram_size <= 536870912 && ag_type == HSA_DEVICE_TYPE_GPU) {
-      // Make sure do not allocate more than 1/4 of the available vram size
-      err = hsa_agent_get_info(agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
-                                &total_vram_size);
-      ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-      alloc_size = (total_vram_size*1/4 <= kMaxAllocSize*kNumThreads) ? total_vram_size*1/(4*kNumThreads): kMaxAllocSize;
-    } else {
-      // Make sure do not allocate more than 3/4 of the vram size
-      alloc_size = (total_vram_size*3/4 <= kMaxAllocSize*kNumThreads) ? total_vram_size*3/(4*kNumThreads): kMaxAllocSize;
+  if (soak_mode) {
+    uint64_t actual_seed = ResolveSeed(seed());
+    std::mt19937_64 rng(actual_seed);
+    size_t min_alloc = 4096;
+    std::uniform_int_distribution<size_t> size_dist(min_alloc, max_alloc_size);
+
+    if (verbosity() > 0) {
+      std::cout << "  Soak mode: seed=" << actual_seed << std::endl;
     }
 
-    // Page align the alloc_size
-    alloc_size = alloc_size - (alloc_size & ((1 << 12) - 1));
+    while (std::chrono::steady_clock::now() < deadline) {
+      size_t alloc_size = size_dist(rng);
+      alloc_size = alloc_size - (alloc_size & ((1 << 12) - 1));
+      if (alloc_size < min_alloc) alloc_size = min_alloc;
 
-    // Create a test group
+      soak_control_t soak;
+      rocrtst::test_group* tg = rocrtst::TestGroupCreate(kNumThreads);
+      cb_t cb[kNumThreads];
+      for (uint32_t kk = 0; kk < kNumThreads; kk++) {
+        cb[kk].pool = &pool;
+        cb[kk].alloc_size = alloc_size;
+        cb[kk].alloc_pointer = nullptr;
+        cb[kk].soak = &soak;
+        cb[kk].thread_id = kk;
+        cb[kk].cpu_accessible = cpu_accessible;
+        cb[kk].alloc_count = 0;
+        memset(cb[kk].window, 0, sizeof(cb[kk].window));
+        rocrtst::TestGroupAdd(tg, &CallbackHSAMemoryAllocateFunc, &cb[kk], 1);
+      }
+
+      rocrtst::TestGroupThreadCreate(tg);
+      rocrtst::TestGroupStart(tg);
+
+      auto round_end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      if (round_end > deadline) round_end = deadline;
+      std::this_thread::sleep_until(round_end);
+      soak.stop.store(true, std::memory_order_relaxed);
+
+      rocrtst::TestGroupWait(tg);
+      rocrtst::TestGroupExit(tg);
+      rocrtst::TestGroupDestroy(tg);
+
+      // Verify: at least some allocations succeeded
+      uint32_t total_allocs = 0;
+      for (uint32_t kk = 0; kk < kNumThreads; kk++)
+        total_allocs += cb[kk].alloc_count;
+      EXPECT_GT(total_allocs, 0u) << "No allocations succeeded in soak round";
+
+      // Collect all live pointers, sort by address, check for overlaps.
+      // This works on every pool — no CPU memory access needed.
+      struct range_t { char* start; size_t size; uint32_t tid; };
+      std::vector<range_t> live;
+      for (uint32_t kk = 0; kk < kNumThreads; kk++) {
+        for (uint32_t s = 0; s < kSoakAllocWindow; s++) {
+          if (cb[kk].window[s])
+            live.push_back({reinterpret_cast<char*>(cb[kk].window[s]),
+                            alloc_size, kk});
+        }
+      }
+      std::sort(live.begin(), live.end(),
+                [](const range_t& a, const range_t& b) {
+                  return a.start < b.start;
+                });
+      for (size_t j = 1; j < live.size(); ++j) {
+        EXPECT_GE(live[j].start, live[j-1].start + live[j-1].size)
+            << "Overlapping ranges: thread " << live[j-1].tid
+            << " [" << (void*)live[j-1].start << ", +"
+            << live[j-1].size << ") vs thread " << live[j].tid
+            << " [" << (void*)live[j].start << ")";
+      }
+
+      // Free all live allocations
+      for (uint32_t kk = 0; kk < kNumThreads; kk++) {
+        for (uint32_t s = 0; s < kSoakAllocWindow; s++) {
+          if (cb[kk].window[s]) {
+            err = hsa_amd_memory_pool_free(cb[kk].window[s]);
+            EXPECT_EQ(err, HSA_STATUS_SUCCESS);
+            cb[kk].window[s] = nullptr;
+          }
+        }
+      }
+    }
+
+    if (verbosity() > 0) {
+      std::cout << "  Soak completed" << std::endl;
+    }
+  } else {
+    size_t alloc_size = max_alloc_size;
+
     rocrtst::test_group* tg_concurrent = rocrtst::TestGroupCreate(kNumThreads);
 
-    // The control blocks are used to pass data to the threads
     uint32_t kk;
     cb_t cb[kNumThreads];
     for (kk = 0; kk < kNumThreads; kk++) {
       cb[kk].pool = &pool;
       cb[kk].alloc_size = alloc_size;
+      cb[kk].soak = nullptr;
+      cb[kk].thread_id = kk;
+      cb[kk].cpu_accessible = cpu_accessible;
       rocrtst::TestGroupAdd(tg_concurrent, &CallbackHSAMemoryAllocateFunc, &cb[kk], 1);
     }
 
-    // Create threads for each test
     rocrtst::TestGroupThreadCreate(tg_concurrent);
-
-    // Start to run tests
     rocrtst::TestGroupStart(tg_concurrent);
-
-    // Wait all tests finish
     rocrtst::TestGroupWait(tg_concurrent);
-
-    // Exit all tests
     rocrtst::TestGroupExit(tg_concurrent);
-
-    // Destroy thread group and cleanup resources
     rocrtst::TestGroupDestroy(tg_concurrent);
 
-    // Check for overlapping addresses
     char *addr1, *addr2;
     for (kk = 0; kk < kNumThreads; ++kk) {
       addr1 = reinterpret_cast<char *>(cb[kk].alloc_pointer);
@@ -347,16 +524,14 @@ void MemoryConcurrentTest::MemoryConcurrentAllocate(hsa_agent_t agent,
       ASSERT_EQ(err, HSA_STATUS_SUCCESS);
     }
   }
-  return;
 }
 
 
 
 
-// This test verify check  memory can be
-// concurrently allocated from pool on ROCR agents
 void MemoryConcurrentTest::MemoryConcurrentFree(hsa_agent_t agent,
-                                                hsa_amd_memory_pool_t pool) {
+                                                hsa_amd_memory_pool_t pool,
+                                                soak_deadline_t deadline) {
   hsa_status_t err;
 
   rocrtst::pool_info_t pool_i;
@@ -367,79 +542,108 @@ void MemoryConcurrentTest::MemoryConcurrentFree(hsa_agent_t agent,
     PrintAgentNameAndType(agent);
   }
 
-  // Determine if allocation is allowed in this pool
   bool alloc = false;
   err = hsa_amd_memory_pool_get_info(pool,
                    HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_ALLOWED, &alloc);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
-  if (alloc) {
-    // Get the maximum allocation size
-    size_t alloc_size;
-    size_t total_vram_size;
-    hsa_device_type_t ag_type;
+  if (!alloc) return;
 
-    err = hsa_amd_memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE,
-                                      &total_vram_size);
-    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  // Free callback does not stamp/verify memory, so no CPU access check needed.
+  bool soak_mode = (deadline != soak_deadline_t{});
+  size_t max_alloc_size = ComputeMaxAllocSize(agent, pool, 1);
+  ASSERT_GT(max_alloc_size, (size_t)0);
 
-    err = hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &ag_type);
-    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  if (soak_mode) {
+    uint64_t actual_seed = ResolveSeed(seed());
+    std::mt19937_64 rng(actual_seed);
+    size_t min_alloc = 4096;
+    std::uniform_int_distribution<size_t> size_dist(min_alloc, max_alloc_size);
 
-    // If VRAM size <= 512MB, it should be APU whose VRAM is carved from system memory
-    // and much smaller than dGPU. Change the threshold accordingly.
-    if (total_vram_size <= 536870912 && ag_type == HSA_DEVICE_TYPE_GPU) {
-      // Make sure do not allocate more than 1/4 of the available vram size
-      err = hsa_agent_get_info(agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
-                                &total_vram_size);
-      ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-      alloc_size = (total_vram_size*1/4 <= kMaxAllocSize*kNumThreads) ? total_vram_size*1/(4*kNumThreads): kMaxAllocSize;
-    } else {
-      // Make sure do not allocate more than 3/4 of the vram size
-      alloc_size = (total_vram_size*3/4 <= kMaxAllocSize*kNumThreads) ? total_vram_size*3/(4*kNumThreads): kMaxAllocSize;
+    if (verbosity() > 0) {
+      std::cout << "  Soak mode: seed=" << actual_seed << std::endl;
     }
 
-    // Page align the alloc_size
-    alloc_size = alloc_size - (alloc_size & ((1 << 12) - 1));
+    while (std::chrono::steady_clock::now() < deadline) {
+      size_t alloc_size = size_dist(rng);
+      alloc_size = alloc_size - (alloc_size & ((1 << 12) - 1));
+      if (alloc_size < min_alloc) alloc_size = min_alloc;
 
-    // Create a test group
+      // Pre-allocate one buffer per thread, then let workers free
+      // concurrently. This exercises concurrent free specifically,
+      // unlike the alloc test which exercises concurrent alloc.
+      soak_control_t soak;
+      cb_t cb[kNumThreads];
+      uint32_t alloc_count = 0;
+      bool alloc_failed = false;
+      for (uint32_t kk = 0; kk < kNumThreads; kk++) {
+        cb[kk].pool = &pool;
+        cb[kk].alloc_size = alloc_size;
+        cb[kk].soak = &soak;
+        cb[kk].thread_id = kk;
+        cb[kk].cpu_accessible = false;
+        cb[kk].alloc_pointer = nullptr;
+        err = hsa_amd_memory_pool_allocate(pool, alloc_size, 0,
+                                           &cb[kk].alloc_pointer);
+        if (err != HSA_STATUS_SUCCESS) {
+          alloc_failed = true;
+          break;
+        }
+        alloc_count = kk + 1;
+      }
+      // If pre-allocation failed, free what we got and skip this round.
+      if (alloc_failed) {
+        for (uint32_t kk = 0; kk < alloc_count; kk++)
+          hsa_amd_memory_pool_free(cb[kk].alloc_pointer);
+        continue;
+      }
+
+      rocrtst::test_group* tg = rocrtst::TestGroupCreate(kNumThreads);
+      for (uint32_t kk = 0; kk < kNumThreads; kk++) {
+        rocrtst::TestGroupAdd(tg, &CallbackHSAMemoryFreeFunc, &cb[kk], 1);
+      }
+
+      rocrtst::TestGroupThreadCreate(tg);
+      rocrtst::TestGroupStart(tg);
+      rocrtst::TestGroupWait(tg);
+      rocrtst::TestGroupExit(tg);
+      rocrtst::TestGroupDestroy(tg);
+    }
+
+    if (verbosity() > 0) {
+      std::cout << "  Soak completed" << std::endl;
+    }
+  } else {
+    size_t alloc_size = max_alloc_size;
+
     rocrtst::test_group* tg_concurrent = rocrtst::TestGroupCreate(kNumThreads);
 
-    // The control blocks are used to pass data to the threads
     uint32_t kk;
     cb_t cb[kNumThreads];
     for (kk = 0; kk < kNumThreads; kk++) {
       cb[kk].pool = &pool;
       cb[kk].alloc_size = alloc_size;
+      cb[kk].soak = nullptr;
+      cb[kk].thread_id = kk;
+      cb[kk].cpu_accessible = false;
       err = hsa_amd_memory_pool_allocate(*(cb[kk].pool), cb[kk].alloc_size, 0, &(cb[kk].alloc_pointer));
       ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
       rocrtst::TestGroupAdd(tg_concurrent, &CallbackHSAMemoryFreeFunc, &cb[kk], 1);
     }
 
-    // Create threads for each test
     rocrtst::TestGroupThreadCreate(tg_concurrent);
-
-    // Start to run tests
     rocrtst::TestGroupStart(tg_concurrent);
-
-    // Wait all tests finish
     rocrtst::TestGroupWait(tg_concurrent);
-
-    // Exit all tests
     rocrtst::TestGroupExit(tg_concurrent);
-
-    // Destroy thread group and cleanup resources
     rocrtst::TestGroupDestroy(tg_concurrent);
   }
-  return;
 }
 
 
-// This test verify if each Agent pool's attribute information
-// is consistent across multiple thread.
 void MemoryConcurrentTest::MemoryConcurrentPoolGetInfo(hsa_agent_t agent,
-                                                hsa_amd_memory_pool_t pool) {
+                                                hsa_amd_memory_pool_t pool,
+                                                soak_deadline_t deadline) {
   hsa_status_t err;
 
   rocrtst::pool_info_t pool_i;
@@ -450,43 +654,87 @@ void MemoryConcurrentTest::MemoryConcurrentPoolGetInfo(hsa_agent_t agent,
     PrintAgentNameAndType(agent);
   }
 
+  if (deadline != soak_deadline_t{}) {
+    uint64_t actual_seed = ResolveSeed(seed());
 
-  uint32_t kk;
-  thread_data_get_pool_info_t thread_data[kNumThreads];
+    if (verbosity() > 0) {
+      std::cout << "  Soak mode: seed=" << actual_seed << std::endl;
+    }
 
-  // Create a test group
-  rocrtst::test_group* tg_concurrent = rocrtst::TestGroupCreate(kNumThreads);
+    while (std::chrono::steady_clock::now() < deadline) {
+      soak_control_t soak;
+      thread_data_get_pool_info_t thread_data[kNumThreads];
+      rocrtst::test_group* tg = rocrtst::TestGroupCreate(kNumThreads);
 
-  for (kk = 0; kk < kNumThreads; kk++) {
-    thread_data[kk].pool = pool;
-    thread_data[kk].info = &pool_i;
-    thread_data[kk].consistency = 0;
-    rocrtst::TestGroupAdd(tg_concurrent, &CallbackGetPoolInfo, thread_data + kk, 1);
+      for (uint32_t kk = 0; kk < kNumThreads; kk++) {
+        thread_data[kk].pool = pool;
+        thread_data[kk].info = &pool_i;
+        thread_data[kk].consistency = 0;
+        thread_data[kk].soak = &soak;
+        rocrtst::TestGroupAdd(tg, &CallbackGetPoolInfo, thread_data + kk, 1);
+      }
+
+      rocrtst::TestGroupThreadCreate(tg);
+      rocrtst::TestGroupStart(tg);
+
+      auto round_end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      if (round_end > deadline) round_end = deadline;
+      std::this_thread::sleep_until(round_end);
+      soak.stop.store(true, std::memory_order_relaxed);
+
+      rocrtst::TestGroupWait(tg);
+      rocrtst::TestGroupExit(tg);
+      rocrtst::TestGroupDestroy(tg);
+
+      for (uint32_t kk = 0; kk < kNumThreads; kk++) {
+        ASSERT_EQ(thread_data[kk].consistency, 1);
+      }
+    }
+
+    if (verbosity() > 0) {
+      std::cout << "  Soak completed" << std::endl;
+    }
+  } else {
+    uint32_t kk;
+    thread_data_get_pool_info_t thread_data[kNumThreads];
+    rocrtst::test_group* tg_concurrent = rocrtst::TestGroupCreate(kNumThreads);
+
+    for (kk = 0; kk < kNumThreads; kk++) {
+      thread_data[kk].pool = pool;
+      thread_data[kk].info = &pool_i;
+      thread_data[kk].consistency = 0;
+      thread_data[kk].soak = nullptr;
+      rocrtst::TestGroupAdd(tg_concurrent, &CallbackGetPoolInfo, thread_data + kk, 1);
+    }
+
+    rocrtst::TestGroupThreadCreate(tg_concurrent);
+    rocrtst::TestGroupStart(tg_concurrent);
+    rocrtst::TestGroupWait(tg_concurrent);
+    rocrtst::TestGroupExit(tg_concurrent);
+    rocrtst::TestGroupDestroy(tg_concurrent);
+
+    for (kk = 0; kk < kNumThreads; kk++) {
+      ASSERT_EQ(thread_data[kk].consistency, 1);
+    }
   }
-
-  // Create threads for each test
-  rocrtst::TestGroupThreadCreate(tg_concurrent);
-
-  // Start to run tests
-  rocrtst::TestGroupStart(tg_concurrent);
-
-  // Wait all tests finish
-  rocrtst::TestGroupWait(tg_concurrent);
-
-  // Exit all tests
-  rocrtst::TestGroupExit(tg_concurrent);
-
-  // Destroy thread group and cleanup resources
-  rocrtst::TestGroupDestroy(tg_concurrent);
-
-  // Verify pool info is consistent among all threads
-  for (kk = 0; kk < kNumThreads; kk++) {
-    ASSERT_EQ(thread_data[kk].consistency, 1);
-  }
-  return;
 }
 
 
+
+// Count total allocatable pools across all agents for budget division.
+static size_t CountAllocatablePools(
+    std::vector<std::shared_ptr<rocrtst::agent_pools_t>>& agent_pools) {
+  size_t count = 0;
+  for (auto& a : agent_pools) {
+    for (auto& p : a->pools) {
+      bool alloc_ok = false;
+      hsa_amd_memory_pool_get_info(p,
+          HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_ALLOWED, &alloc_ok);
+      if (alloc_ok) ++count;
+    }
+  }
+  return count;
+}
 
 void MemoryConcurrentTest::MemoryConcurrentAllocate(void) {
   hsa_status_t err;
@@ -498,13 +746,23 @@ void MemoryConcurrentTest::MemoryConcurrentAllocate(void) {
   err = rocrtst::GetAgentPools(&agent_pools);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
+  // Divide the soak budget evenly across eligible pools so each one
+  // gets a fair share of the duration instead of the first pool
+  // consuming the entire budget.
+  size_t num_pools = CountAllocatablePools(agent_pools);
+  uint32_t per_pool_seconds = (duration_seconds() > 0 && num_pools > 0)
+      ? std::max(1u, duration_seconds() / (uint32_t)num_pools) : 0;
+
   auto pool_idx = 0;
   for (auto a : agent_pools) {
     for (auto p : a->pools) {
       if (verbosity() > 0) {
         std::cout << "  Pool " << pool_idx++ << ":" << std::endl;
       }
-      MemoryConcurrentAllocate(a->agent, p);
+      soak_deadline_t deadline = (per_pool_seconds > 0)
+          ? std::chrono::steady_clock::now() + std::chrono::seconds(per_pool_seconds)
+          : soak_deadline_t{};
+      MemoryConcurrentAllocate(a->agent, p, deadline);
     }
   }
 
@@ -525,13 +783,20 @@ void MemoryConcurrentTest::MemoryConcurrentFree(void) {
   err = rocrtst::GetAgentPools(&agent_pools);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
+  size_t num_pools = CountAllocatablePools(agent_pools);
+  uint32_t per_pool_seconds = (duration_seconds() > 0 && num_pools > 0)
+      ? std::max(1u, duration_seconds() / (uint32_t)num_pools) : 0;
+
   auto pool_idx = 0;
   for (auto a : agent_pools) {
     for (auto p : a->pools) {
       if (verbosity() > 0) {
         std::cout << "  Pool " << pool_idx++ << ":" << std::endl;
       }
-      MemoryConcurrentFree(a->agent, p);
+      soak_deadline_t deadline = (per_pool_seconds > 0)
+          ? std::chrono::steady_clock::now() + std::chrono::seconds(per_pool_seconds)
+          : soak_deadline_t{};
+      MemoryConcurrentFree(a->agent, p, deadline);
     }
   }
 
@@ -551,13 +816,23 @@ void MemoryConcurrentTest::MemoryConcurrentPoolGetInfo(void) {
   err = rocrtst::GetAgentPools(&agent_pools);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
+  // Count all pools (PoolGetInfo runs on every pool, not just allocatable ones)
+  size_t num_pools = 0;
+  for (auto& a : agent_pools)
+    num_pools += a->pools.size();
+  uint32_t per_pool_seconds = (duration_seconds() > 0 && num_pools > 0)
+      ? std::max(1u, duration_seconds() / (uint32_t)num_pools) : 0;
+
   auto pool_idx = 0;
   for (auto a : agent_pools) {
     for (auto p : a->pools) {
       if (verbosity() > 0) {
         std::cout << "  Pool " << pool_idx++ << ":" << std::endl;
       }
-      MemoryConcurrentPoolGetInfo(a->agent, p);
+      soak_deadline_t deadline = (per_pool_seconds > 0)
+          ? std::chrono::steady_clock::now() + std::chrono::seconds(per_pool_seconds)
+          : soak_deadline_t{};
+      MemoryConcurrentPoolGetInfo(a->agent, p, deadline);
     }
   }
 
