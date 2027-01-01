@@ -16,7 +16,7 @@ payoff to a downstream tool is proportional to how many times that tool runs the
 | --- | --- | --- |
 | rocprofiler-compute | Between roughly 13 and 20, depending on architecture | Large |
 | rocprofiler-systems | 1 | Small |
-| rocprofv3 lite trace | Not applicable — collects no counters | None by design |
+| rocprofv3 lite trace | Not applicable — collects no counters | None for kernel replay. Host range replay is allowed |
 
 rocprofiler-compute is where the work belongs. rocprofiler-systems already collects everything in a
 single run and would only benefit in the case where a user asks for more counters than fit in one
@@ -119,35 +119,47 @@ someone hits the counters-exceed-one-pass case.
 ## rocprofv3 lite trace
 
 "Lite trace" is not a separate library or project — there is no `rocprofiler-lite` in the tree. It is
-an unmerged rocprofiler-sdk runtime mode on the `rocprofv3-lite-trace-fast-path` branch, reached by
-`ROCPROF_LITE_TRACE=1` or `rocprofv3 --lite-trace`. The name comes from the record file it writes,
-`rocprofiler-lite-trace-<pid>.records`.
+the rocprofiler-sdk runtime mode reached by `ROCPROF_LITE_TRACE=1` or `rocprofv3 --lite-trace`. The
+name comes from the record file it writes, `rocprofiler-lite-trace-<pid>.records`. On the host
+range-replay branch it coexists with range replay: the fast path yields instead of rejecting the
+replay service.
 
 Its purpose is to collect kernel dispatch names and timestamps and nothing else, at the lowest
-overhead reachable. It allows exactly one buffer tracing kind
-(`ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH`) and one callback kind (code object), writes compact
-records straight into an mmap store that bypasses the normal buffer pipeline, and uses a separate
-`FastPathWriteInterceptor` that accepts only single-packet kernel dispatch submissions. Counter
-collection is refused outright: `rocprofiler_configure_callback_dispatch_counting_service` returns
-`ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT` when lite trace is on, and the tool config treats
-`ROCPROF_COUNTERS` as a fatal combination.
+overhead reachable. Buffer tracing stays kernel-dispatch only
+(`ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH`). Callback tracing accepts code object, kernel replay,
+and range replay (`ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT`,
+`ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY`, `ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY`). It writes
+compact records straight into an mmap store that bypasses the normal buffer pipeline, and uses a
+separate `FastPathWriteInterceptor` that accepts only single-packet kernel dispatch submissions.
+Counter collection is refused outright: `rocprofiler_configure_callback_dispatch_counting_service`
+returns `ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT` when lite trace is on, and the tool config treats
+`ROCPROF_COUNTERS` as a fatal combination. Host range replay does not use the counting service, so
+lite does not fatal on range replay itself.
 
-**Kernel replay should not be added to lite trace.** The two are opposed by construction. Replay
+**Kernel replay should not be built into lite trace.** The two are opposed by construction. Replay
 requires counter collection, multi-pass re-submission, a memory snapshot and restore around every
 dispatch, and per-pass context toggling — which is precisely the machinery lite trace exists to
-avoid. Supporting it would mean linking the whole `kernel_replay/` subsystem, relaxing every service
-block that defines the mode, and disabling the fast path for any dispatch that gets replayed. At
-that point the mode is no longer lite, and the user is better served by the full SDK with
+avoid. Building it into the lite tool path would mean relaxing every service block that defines the
+mode. At that point the mode is no longer lite, and the user is better served by the full SDK with
 `--replay-mode kernel --kernel-replay-beta-enabled`.
 
-The one thing that *will* be needed when lite trace merges is a guard. The fast path's entry
-condition is currently a check on notifiers:
+**Host range replay is allowed.** While a range-replay context is active
+(`range_replay::has_active_range_replay_contexts()`) or a range is open
+(`range_replay::any_range_open()`), `WriteInterceptor` does not enter `FastPathWriteInterceptor`.
+The submission stays on the instrumented path so `range_replay::submission_hook` still runs.
+`ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY` is accepted by `is_allowed_callback_tracing_kind`. The
+same yield applies if a kernel-replay context is active
+(`kernel_replay::has_active_replay_contexts()`): the fast path steps aside so that context is not
+silently dropped, even though lite itself does not configure kernel replay.
 
 ```cpp
-if(kernel_trace_fast_path_enabled() && queue.get_notifiers() == 0)
+if(kernel_trace_fast_path_enabled() && no_real_consumers && !graph_launch_active &&
+   !has_kernel_replay && !has_range_replay && !hip::event::is_active())
+{
+    if(FastPathWriteInterceptor(packets, pkt_count, queue, writer)) return;
+}
 ```
 
-Replay is gated separately, on `kernel_replay::has_active_replay_contexts()`. Whichever lands
-second has to make the fast path yield to an active replay context, or a run with both enabled would
-take the single-shot path and silently collect no replay at all — the same failure mode as HIP
-graphs, and just as quiet.
+`has_range_replay` is `range_replay::has_active_range_replay_contexts() ||
+range_replay::any_range_open()`. `has_kernel_replay` is
+`kernel_replay::has_active_replay_contexts()`.

@@ -92,6 +92,7 @@ output_config::parse_env()
     annotate_kfd        = common::get_env("ROCPROF_ANNOTATE_KFD", false);
     annotate_pmc        = common::get_env("ROCPROF_ANNOTATE_PMC", false);
     complete_isa_decode = common::get_env("ROCPROF_COMPLETE_ISA_DECODE", complete_isa_decode);
+    rocpd_fast_path     = common::get_env("ROCPROF_LITE_TRACE", false);
     auto to_upper       = [](std::string val) {
         for(auto& vitr : val)
             vitr = toupper(vitr);
