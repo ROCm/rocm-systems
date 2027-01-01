@@ -13,6 +13,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amd-smi` reporting `driver not loaded` for NIC and GPU drivers that are built into the kernel**.  
+  - On hosts with a built-in driver such as `bnxt_en`, `amd-smi` no longer prints `Note: NIC ...: bnxt_en driver not loaded`, and `amd-smi version` no longer shows the driver as not loaded.
+
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 
