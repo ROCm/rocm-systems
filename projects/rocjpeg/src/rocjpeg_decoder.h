@@ -28,6 +28,8 @@ THE SOFTWARE.
 #include <mutex>
 #include <atomic>
 #include <unordered_map>
+#include <hsa/hsa.h>
+#include <hsa/hsa_ext_amd.h>
 #include "../api/rocjpeg/rocjpeg.h"
 #include "rocjpeg_api_stream_handle.h"
 #include "rocjpeg_parser.h"
@@ -267,6 +269,30 @@ private:
     */
    RocJpegStatus CopyChannel(HipInteropDeviceMem& hip_interop, uint16_t channel_width, uint16_t channel_height, uint8_t channel_index, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid);
 
+   /**
+    * @brief Records destination channels that a batched kernel of the current group writes, for CheckKernelDestinations.
+    * @param destination The destination image, which must stay valid until the group's kernels are launched.
+    * @param channel_mask The channels the kernel writes: bit c stands for destination->channel[c].
+    */
+   void AddKernelDestination(const RocJpegImage *destination, uint32_t channel_mask) {
+       kernel_destinations_.emplace_back(destination, channel_mask);
+   }
+
+   /**
+    * @brief Checks that device_id_ can write the destination channels recorded for the current group.
+    * @return ROCJPEG_STATUS_INVALID_PARAMETER if a recorded channel is in device memory of another device that the
+    *         runtime reports device_id_ cannot write; ROCJPEG_STATUS_OUTOF_MEMORY, or ROCJPEG_STATUS_RUNTIME_ERROR, if
+    *         the runtime cannot list the devices that can access such a channel because it ran out of memory, or for
+    *         another reason; ROCJPEG_STATUS_SUCCESS otherwise, including for memory that is not checked.
+    */
+   RocJpegStatus CheckKernelDestinations();
+
+   /**
+    * @brief Returns the runtime agent of device_id_, which is looked up when first needed, and again on later calls
+    *        while allocating on device_id_ fails. Its handle is 0 if the lookup failed.
+    */
+   hsa_agent_t GetHsaAgent();
+
    // Per-image output producers for the group loop in FinalizeDecodeBatched. Instead of
    // launching a kernel per image, they append params to the per-kernel scratch buffers
    // below, which LaunchBatchedParams then issues in one launch each. Memcpy work
@@ -294,12 +320,18 @@ private:
    int device_id_; // ID of the device to be used
    hipDeviceProp_t hip_dev_prop_; // HIP device properties
    hipStream_t hip_stream_; // HIP stream
+   hsa_agent_t hsa_agent_ = {}; // Runtime agent of device_id_ (see GetHsaAgent); handle 0 until found
+   void *hsa_agent_probe_ = nullptr; // Memory on device_id_ that GetHsaAgent allocates to find hsa_agent_; freed on destroy
    std::mutex mutex_; // Mutex for thread safety
    std::mutex finalize_mutex_; // Serializes FinalizeDecodeBatched (shared param buffers + hip_stream_) across concurrent syncs
    RocJpegBackend backend_; // RocJpeg backend
    std::atomic<bool> initialized_; // Set only when InitializeDecoder succeeds; read without a lock by GetDecoderCaps
    RocJpegVappiDecoder jpeg_vaapi_decoder_; // RocJpeg VAAPI decoder object
    std::unordered_map<RocJpegImage*, AsyncDecodeState> pending_decodes_; // Map of pending asynchronous decodes keyed by destination
+
+   // Destination channels that the current group's batched kernels write (see AddKernelDestination). Filled and cleared
+   // with the scratch buffers below.
+   std::vector<std::pair<const RocJpegImage *, uint32_t>> kernel_destinations_;
 
    // Per-kernel scratch buffers for the batched output path, one per batched kernel.
    // Filled per group in FinalizeDecodeBatched; each device buffer grows on demand.

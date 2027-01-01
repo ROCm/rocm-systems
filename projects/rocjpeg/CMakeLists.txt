@@ -148,6 +148,7 @@ option(ROCJPEG_ENABLE_ROCPROFILER_REGISTER "Enable rocprofiler-register support"
 
 set (HIP_PLATFORM amd CACHE STRING "HIP platform")
 find_package(HIP QUIET)
+find_package(hsa-runtime64 QUIET)
 find_package(Libva QUIET)
 find_package(Libdrm_amdgpu QUIET)
 find_package(Threads QUIET)
@@ -158,9 +159,11 @@ if(ROCJPEG_ENABLE_ROCPROFILER_REGISTER)
     PATHS ${ROCM_PATH})
 endif()
 
-if(HIP_FOUND AND Libva_FOUND AND Libdrm_amdgpu_FOUND AND Threads_FOUND)
+if(HIP_FOUND AND hsa-runtime64_FOUND AND Libva_FOUND AND Libdrm_amdgpu_FOUND AND Threads_FOUND)
   # HIP
   set(LINK_LIBRARY_LIST ${LINK_LIBRARY_LIST} hip::device)
+  # ROCr, to check which devices can access an output buffer
+  set(LINK_LIBRARY_LIST ${LINK_LIBRARY_LIST} hsa-runtime64::hsa-runtime64)
   # LibVA - headers only, needed for VA-API type definitions.
   # libva is loaded at runtime via dlopen with RTLD_LOCAL | RTLD_DEEPBIND
   # (see rocjpeg_vaapi_loader.cpp) to prevent symbol collision with any system
@@ -432,6 +435,9 @@ else()
   message("-- ${Red}AMD ROCm rocjpeg -- unmet dependencies${ColourReset}")
   if(NOT HIP_FOUND)
     message(FATAL_ERROR "-- ERROR!: HIP Not Found!")
+  endif()
+  if(NOT hsa-runtime64_FOUND)
+    message(FATAL_ERROR "-- ERROR!: hsa-runtime64 Not Found!")
   endif()
   if(NOT Libva_FOUND)
     message(FATAL_ERROR "-- ERROR!: libva Not Found!")
