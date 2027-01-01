@@ -1059,6 +1059,19 @@ class SetValueCommands:
                     error_msg += f" (Writable AMPP Profiles: [{available_str}])"
                 results.append(error_msg)
                 self.helpers.error_collector.record_library_error(e.get_error_code())
+            except amdsmi_exception.AmdSmiParameterException as e:
+                # amdsmi_configure_ampp_profile() enforces a strict int type on
+                # field values; a JSON string/float/bool passes
+                # _is_valid_ampp_field's int()-based pre-check (which never
+                # coerces the stored value) and only fails here. Skip just
+                # this profile so later valid profiles in the file still get
+                # applied, instead of letting this abort the whole restore.
+                results.append(
+                    f"{profile_name}: [Invalid parameter: expected "
+                    f"{e.expectedType.__name__}, got {e.actualType.__name__}] "
+                    "Unable to configure"
+                )
+                self.helpers.error_collector.record(int(AmdSmiExitCode.INVALID_PARAMETER_VALUE))
 
         self.logger.store_output(args.gpu, "ampp_configure", results)
         self.logger.print_output()

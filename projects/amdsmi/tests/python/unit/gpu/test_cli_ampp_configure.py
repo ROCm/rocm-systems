@@ -174,6 +174,23 @@ class _FakeLibraryException(Exception):
         return self._message
 
 
+class _FakeParameterException(Exception):
+    """Stand-in for ``amdsmi_exception.AmdSmiParameterException``.
+
+    Mirrors the real exception's ``(receivedValue, expectedType)``
+    constructor and its ``actualType``/``expectedType`` attributes -- the
+    ones ``_configure_ampp_from_file``'s per-profile error handling reads --
+    so a fake ``amdsmi_configure_ampp_profile`` can replicate the real
+    interface's strict ``isinstance(value, int) and not bool`` check
+    (ROCM-36420).
+    """
+
+    def __init__(self, received_value, expected_type):
+        super().__init__()
+        self.actualType = type(received_value)
+        self.expectedType = expected_type
+
+
 _RealAMDSMIHelpers = _import_real_amdsmi_helpers()
 
 
@@ -203,7 +220,11 @@ def _build_fake_modules():
         amdsmi_configure_ampp_profile=lambda *a, **k: None,
         amdsmi_get_ampp_profiles=lambda _h: ("1.0", []),
     )
-    exception = fake_module("amdsmi.amdsmi_exception", AmdSmiLibraryException=_FakeLibraryException)
+    exception = fake_module(
+        "amdsmi.amdsmi_exception",
+        AmdSmiLibraryException=_FakeLibraryException,
+        AmdSmiParameterException=_FakeParameterException,
+    )
     amdsmi_pkg = fake_module("amdsmi", amdsmi_interface=interface, amdsmi_exception=exception)
 
     # amdsmi_parser.py and set_value.py additionally import this sibling
@@ -1143,6 +1164,76 @@ class TestSetGpuAmppConfigureFromFile(unittest.TestCase):
         self.assertIn("profile_5: Successfully configured", results[0])
         self.assertIn("profile_6:", results[1])
         self.assertIn("Unable to configure", results[1])
+
+    def test_non_strict_int_in_middle_profile_does_not_abort_later_profiles(self):
+        # Regression test for ROCM-36420. The real amdsmi_configure_ampp_profile()
+        # (py-interface/amdsmi_interface.py) enforces a strict
+        # `isinstance(value, int) and not bool` check on field values and
+        # raises AmdSmiParameterException otherwise. _is_valid_ampp_field's
+        # int()-based pre-check does not catch this: int("1500"),
+        # int(1500.0), and int(True) all succeed, so a JSON string/float/bool
+        # value sails past the pre-check and only fails at the library call.
+        # Before the fix, _configure_ampp_from_file only caught
+        # AmdSmiLibraryException, so this aborted the whole restore and
+        # left later valid profiles (e.g. profile_7 below) unapplied.
+        bad_values = {"string": "1500", "float": 1500.0, "bool": True}
+        for value_type, bad_value in bad_values.items():
+            with self.subTest(value_type=value_type):
+
+                def _configure(gpu, name, fields=None):
+                    for field in fields:
+                        value = field["value"]
+                        if not isinstance(value, int) or isinstance(value, bool):
+                            raise _FakeParameterException(value, int)
+
+                self.interface.amdsmi_configure_ampp_profile = _configure
+
+                # self._write_json()/self._tmp are single-use per test
+                # method (set up once in setUp()); this test needs a fresh
+                # file per subTest iteration, so write one directly instead.
+                data = {
+                    "gpu_data": [
+                        {
+                            "gpu": 0,
+                            "ampp": {
+                                "profiles": [
+                                    {
+                                        "name": "profile_5",
+                                        "is_writable": True,
+                                        "fields": [{"name": "PPT0_Limit", "value": 550}],
+                                    },
+                                    {
+                                        "name": "profile_6",
+                                        "is_writable": True,
+                                        "fields": [{"name": "MaxGfxclkFreq", "value": bad_value}],
+                                    },
+                                    {
+                                        "name": "profile_7",
+                                        "is_writable": True,
+                                        "fields": [{"name": "PPT0_Limit", "value": 700}],
+                                    },
+                                ]
+                            },
+                        }
+                    ]
+                }
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".json", delete=False, encoding="utf-8"
+                ) as tmp:
+                    json.dump(data, tmp)
+                    file_path = tmp.name
+                self.addCleanup(lambda p=file_path: os.unlink(p))
+
+                # Must not raise (the pre-fix behavior was an unhandled
+                # AmdSmiParameterException aborting the whole restore).
+                logger = self._run_set_gpu(file_path)
+                results = logger.last_output("ampp_configure")
+
+                self.assertEqual(len(results), 3)
+                self.assertIn("profile_5: Successfully configured", results[0])
+                self.assertIn("profile_6:", results[1])
+                self.assertIn("Unable to configure", results[1])
+                self.assertIn("profile_7: Successfully configured", results[2])
 
     def test_inval_on_restore_lists_current_writable_profiles(self):
         def _configure(gpu, name, fields=None):
