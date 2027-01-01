@@ -172,6 +172,11 @@ static HSAKMT_STATUS init_vars_from_env(void)
 	envvar = getenv("HSA_FORCE_MBIND");
 	if (envvar)
 		hsakmt_force_mbind = hsakmt_safe_env_to_int(envvar, 0);
+
+	envvar = getenv("HSA_APU_SPLIT_LOCAL_MEM");
+	if (envvar)
+		hsakmt_split_local_mem = MIN(MAX(hsakmt_safe_env_to_int(envvar, 1), 0), 2);
+
 	return HSAKMT_STATUS_SUCCESS;
 }
 
