@@ -210,8 +210,10 @@ TEST_F(GinAllReduceEligibilityTest, RejectsGpuOnlyMultiSegment)
                                               ncclSum));
 }
 
-// MNNVL folds a fabric pod to one node, so the host count has to reject it.
-TEST_F(GinAllReduceEligibilityTest, RejectsPodAcrossHosts)
+// MNNVL folds a fabric pod to one node, and Anvil SDMA stays active across hosts
+// only when the pod vote keeps it. A 4x4 pod fills kGinAllReduceMaxRanks; twice
+// that many ranks, or the same comm without Anvil SDMA, falls back.
+TEST_F(GinAllReduceEligibilityTest, PodAcrossHosts)
 {
     Gfx1250EligibleStandIn standIn;
     std::memset(standIn.arch_, 0, sizeof(standIn.arch_));
@@ -219,10 +221,19 @@ TEST_F(GinAllReduceEligibilityTest, RejectsPodAcrossHosts)
     const size_t count = kGinAllReduceGinTwoShotMinBytes / sizeof(float);
     auto topo          = std::make_unique<ncclTopoSystem>();
     standIn.comm.topo  = topo.get();
-    topo->nHosts       = 1;
+    topo->nHosts       = 4;
+    auto setRanks      = [&standIn](int nRanks) {
+        standIn.comm.nRanks                = nRanks;
+        standIn.comm.devrState.lsaTeamSize = nRanks;
+    };
+    setRanks(kGinAllReduceMaxRanks);
     EXPECT_TRUE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
                                              ncclSum));
-    topo->nHosts = 2;
+    setRanks(2 * kGinAllReduceMaxRanks);
+    EXPECT_FALSE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
+                                              ncclSum));
+    setRanks(kGinAllReduceMaxRanks);
+    standIn.comm.ginState.backends[0].ginType = static_cast<ncclGinType_t>(NCCL_NET_DEVICE_GIN_PROXY);
     EXPECT_FALSE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
                                               ncclSum));
     standIn.comm.topo = nullptr;

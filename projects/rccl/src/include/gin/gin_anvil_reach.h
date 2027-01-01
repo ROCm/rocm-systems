@@ -83,9 +83,7 @@ bool ginAnvilFabricMemCapable(struct ncclComm* comm);
 bool ginAnvilUseFabricMem(struct ncclComm* comm);
 
 // True when comm spans more than one host. MNNVL folds a fabric pod to
-// nNodes == 1, so the host-API GIN SDMA AllToAll, AllGather and AllReduce check
-// this too: they are measured on one host only, and in a pod they are slower
-// than the regular algorithms on 4P16G and below 32 MB.
+// nNodes == 1, so this reads topo->nHosts instead.
 bool ginAnvilCommSpansHosts(struct ncclComm* comm);
 
 #endif  // _GIN_ANVIL_REACH_H_

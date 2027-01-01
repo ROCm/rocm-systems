@@ -133,15 +133,19 @@ TEST_F(GinAlltoAllEligibilityTest, MultiNode)
     EXPECT_FALSE(eligible(kCount));
 }
 
-// MNNVL folds a fabric pod to one node, so the host count has to reject it.
+// MNNVL folds a fabric pod to one node, and Anvil SDMA stays active across hosts
+// only when the pod vote keeps it: a 4-host pod runs this path, and the same comm
+// without Anvil SDMA does not.
 TEST_F(GinAlltoAllEligibilityTest, PodAcrossHosts)
 {
     if (paramRejectsAll()) GTEST_SKIP() << "a pinned param rejects every size";
-    auto topo                = std::make_unique<ncclTopoSystem>();
-    mockComm_.comm.topo      = topo.get();
-    topo->nHosts             = 1;
+    auto topo                            = std::make_unique<ncclTopoSystem>();
+    mockComm_.comm.topo                  = topo.get();
+    topo->nHosts                         = 4;
+    mockComm_.comm.nRanks                = 16;
+    mockComm_.comm.devrState.lsaTeamSize = mockComm_.comm.nRanks;
     EXPECT_TRUE(eligible(kCount));
-    topo->nHosts = 2;
+    mockComm_.setBackends({NCCL_GIN_TYPE_PROXY});
     EXPECT_FALSE(eligible(kCount));
     mockComm_.comm.topo = nullptr;
 }

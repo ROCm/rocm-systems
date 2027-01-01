@@ -31,7 +31,7 @@ TEST(GinAllReducePolicy, ThresholdsMatchDocumentedBands) {
   EXPECT_EQ(kGinAllReduceGinScatterMinBytes, 64ull * kMiB);
   EXPECT_EQ(kGinAllReduceGinScatterPipelineMinBytes, 512ull * kMiB);
   EXPECT_EQ(kGinAllReduceGinScatterMaxBytes, 4ull * 1024ull * kMiB);
-  EXPECT_EQ(kGinAllReduceMaxRanks, 8);
+  EXPECT_EQ(kGinAllReduceMaxRanks, 16);
   EXPECT_EQ(kGinAllReduceMinPutBytes, 128u);
   EXPECT_EQ(kGinAllReduceTwoShotScratchBytes, 512ull * kMiB);
   EXPECT_EQ(kGinAllReduceGinScatterChunkBytes, 64ull * kMiB);
@@ -295,6 +295,33 @@ TEST(GinAllReducePolicy, GinScatterChunksTilePerRankBytesUnstaged) {
   EXPECT_EQ(lastBytes, 64ull * kMiB);
   const bool overlap = (nChunks > 1) && !(ginAllReduceGinScatterStaged(perRank, nRanks, scratch) && nPhases <= 1);
   EXPECT_TRUE(overlap);
+}
+
+// A 16-rank fabric pod at both GinScatter bounds: the default scratch holds 64 MiB
+// unstaged, and 4 GiB stages through 16 MiB ping-pong slots.
+TEST(GinAllReducePolicy, GinScatterSixteenRanks) {
+  constexpr int nRanks = kGinAllReduceMaxRanks;
+  const size_t scratch = kGinAllReduceTwoShotScratchBytes;
+  const size_t perRankMin = kGinAllReduceGinScatterMinBytes / nRanks;
+  const size_t perRankMax = kGinAllReduceGinScatterMaxBytes / nRanks;
+  EXPECT_TRUE(ginAllReduceGinScatterLaunch(kGinAllReduceGinScatterMinBytes, perRankMin, nRanks, scratch));
+  EXPECT_TRUE(ginAllReduceGinScatterLaunch(kGinAllReduceGinScatterMaxBytes, perRankMax, nRanks, scratch));
+
+  int nChunks = 0;
+  int nPhases = 0;
+  size_t uniformBytes = 0;
+  size_t lastBytes = 0;
+  ginAllReduceGinScatterChunkPlan(perRankMin, nRanks, scratch, &nChunks, &uniformBytes, &lastBytes, &nPhases);
+  EXPECT_FALSE(ginAllReduceGinScatterStaged(perRankMin, nRanks, scratch));
+  EXPECT_EQ(nChunks, 1);
+  EXPECT_EQ(nPhases, 1);
+
+  ginAllReduceGinScatterChunkPlan(perRankMax, nRanks, scratch, &nChunks, &uniformBytes, &lastBytes, &nPhases);
+  EXPECT_TRUE(ginAllReduceGinScatterStaged(perRankMax, nRanks, scratch));
+  EXPECT_EQ(nPhases, 2);
+  EXPECT_EQ(uniformBytes, 16ull * kMiB);
+  EXPECT_EQ(nChunks, 16);
+  EXPECT_EQ(uniformBytes * static_cast<size_t>(nChunks - 1) + lastBytes, perRankMax);
 }
 
 TEST(GinAllReducePolicy, GinScatterScratchLayout) {

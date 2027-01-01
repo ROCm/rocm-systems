@@ -12,6 +12,7 @@
 
 #include "algorithms/gin/gin_alltoall.h"
 
+#include "archinfo.h"
 #include "checks.h"
 #include "comm.h"
 #include "debug.h"
@@ -27,9 +28,9 @@
 NCCL_PARAM(GinA2AEnable, "GIN_A2A_ENABLE", 1)
 NCCL_PARAM(GinA2AMinBytes, "GIN_A2A_MIN_BYTES", 0)
 
-// Per-peer bytes at or above which SDMA beats direct LSA stores.
-// On 8 ranks that is a 64 MiB message, so LSA covers everything up to 32 MiB.
-NCCL_PARAM(GinA2ASdmaMinBytes, "GIN_A2A_SDMA_MIN_BYTES", 8 * 1024 * 1024)
+// Per-peer bytes at or above which SDMA beats direct LSA stores. The default (-1)
+// picks the measured value for the arch; see ginA2ASdmaMinBytes.
+NCCL_PARAM(GinA2ASdmaMinBytes, "GIN_A2A_SDMA_MIN_BYTES", -1)
 
 namespace {
 
@@ -54,6 +55,15 @@ constexpr int kGinA2ASdmaMaxThreads = 256;
 inline int ginA2ASdmaThreads(int nRanks) {
   int threads = nRanks < kGinA2ASdmaMinThreads ? kGinA2ASdmaMinThreads : nRanks;
   return threads > kGinA2ASdmaMaxThreads ? kGinA2ASdmaMaxThreads : threads;
+}
+
+// gfx950: 8 MiB per peer, so on 8 ranks LSA covers everything up to a 32 MiB message.
+// gfx1250: LSA through 256 KiB per peer, measured on 4 ranks (one host) and 8 ranks
+// (2-host pod).
+inline size_t ginA2ASdmaMinBytes(ncclComm* comm) {
+  const int64_t param = ncclParamGinA2ASdmaMinBytes();
+  if (param >= 0) return static_cast<size_t>(param);
+  return IsArchMatch(comm->archName, "gfx1250") ? 256 * 1024 + 1 : 8 * 1024 * 1024;
 }
 
 // Best measured LSA geometry per size range.
@@ -180,8 +190,9 @@ bool ncclAllToAllGinSdmaEligible(ncclComm* comm, const void* sendbuff, void* rec
   if (comm == nullptr || comm->bootstrap == nullptr) return false;
   if (count == 0) return false;
 
-  // Scaleup on one host only.
-  if (comm->nNodes != 1 || ginAnvilCommSpansHosts(comm)) return false;
+  // Multi-node on one host is never scaleup. Across hosts, the ncclGinTypeActive
+  // check below admits only a fabric pod whose ranks all opted in.
+  if (comm->nNodes != 1 && !ginAnvilCommSpansHosts(comm)) return false;
   if (comm->nRanks > kGinA2AMaxRanks) return false;
 
   if (!comm->symmetricSupport) return false;
@@ -212,7 +223,7 @@ bool ncclAllToAllGinSdmaEligible(ncclComm* comm, const void* sendbuff, void* rec
 
   // The LSA copy stores 16B vectors, so the window offsets and the per-peer stride
   // have to be aligned. Below one vector the loop never runs, and SDMA is exempt.
-  if (bytesPerPeer < (size_t)ncclParamGinA2ASdmaMinBytes() && bytesPerPeer >= sizeof(uint4)) {
+  if (bytesPerPeer < ginA2ASdmaMinBytes(comm) && bytesPerPeer >= sizeof(uint4)) {
     size_t sendOff = (uint8_t*)sendbuff - (uint8_t*)sendWin->userPtr;
     size_t recvOff = (uint8_t*)recvbuff - (uint8_t*)recvWin->userPtr;
     if (((sendOff | recvOff | bytesPerPeer) & (sizeof(uint4) - 1)) != 0) return false;
@@ -235,7 +246,7 @@ ncclResult_t ncclAllToAllGinSdma(const void* sendbuff, void* recvbuff, size_t co
   size_t recvOff = (uint8_t*)recvbuff - (uint8_t*)recvWin->userPtr;
   size_t bytesPerPeer = count * ncclTypeSize(datatype);
 
-  bool useSdma = bytesPerPeer >= (size_t)ncclParamGinA2ASdmaMinBytes();
+  bool useSdma = bytesPerPeer >= ginA2ASdmaMinBytes(comm);
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
   if (useSdma) {
