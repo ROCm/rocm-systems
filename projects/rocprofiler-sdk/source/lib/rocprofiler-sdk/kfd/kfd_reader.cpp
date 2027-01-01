@@ -99,9 +99,8 @@ constexpr uint64_t kProcessorEvictIntervalNs = 1'000'000'000ull;  // 1 s
 // before its EOP arrives (emitting it start-unknown). The old 5 s bound aged out
 // ordinary multi-second kernels; default to 30 min and let it be tuned in seconds
 // via ROCPROFILER_KFD_DISPATCH_LOG_START_MAX_AGE_SEC. Eviction still bounds
-// pending_starts growth for genuinely orphaned STARTs (queue died mid-dispatch),
-// now paired with the F7 per-GPU hub cap for the fast-churn case. Coordinated with
-// F7: the age is the slow backstop, the hub cap the hard bound.
+// pending_starts growth for genuinely orphaned STARTs (queue died mid-dispatch);
+// pending_starts_cap() below is the hard bound for the fast-churn case.
 constexpr uint64_t kStartMaxAgeSecDefault = 1800;  // 30 min
 
 uint64_t
@@ -128,10 +127,9 @@ start_max_age_ns()
 
 // Hard size cap on a GPU's retained-START map. start_max_age_ns() above is only
 // the slow age backstop, so this is the bound that actually holds under a
-// sustained EOP loss -- exactly the role D9's cap plays for the hub, sized the
-// same way and for the same reason (the map is per-GPU, and a workload's genuine
-// in-flight peak is hundreds of thousands of dispatches). The [1, 4194304] range
-// and the reject-and-default parse are D8/D9's shared contract; read once, forced
+// sustained EOP loss. Sized per-GPU because a workload's genuine in-flight peak is
+// hundreds of thousands of dispatches. The [1, 4194304] range and the
+// reject-and-default parse are the D8 shared contract; read once, forced
 // at reader start so no worker thread races a concurrent setenv.
 size_t
 pending_starts_cap()
