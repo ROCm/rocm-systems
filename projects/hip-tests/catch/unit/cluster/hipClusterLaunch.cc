@@ -129,20 +129,31 @@ HIP_TEST_CASE(Unit_hipClusterLaunch_LaunchApi_Negative_OversizedCluster) {
   int* d = nullptr;
   HIP_CHECK(hipMalloc(&d, sizeof(int)));
 
+  hipLaunchConfig_t config{};
+  config.blockDim = 64;
+
+  int maxClusterSize = 0;
+  HIP_CHECK(hipOccupancyMaxPotentialClusterSize(
+      &maxClusterSize, reinterpret_cast<const void*>(&ClusterLaunchKernelBasicL), &config));
+  INFO("Maximum cluster size reported by the device: " << maxClusterSize);
+  REQUIRE(maxClusterSize > 0);
+
+  const unsigned int oversized = static_cast<unsigned int>(maxClusterSize) + 1;
+
   hipLaunchAttribute attr{};
   attr.id = hipLaunchAttributeClusterDimension;
-  attr.val.clusterDim = {32, 1, 1};
+  attr.val.clusterDim = {oversized, 1, 1};
 
-  hipLaunchConfig_t config{};
-  config.gridDim = 32;
-  config.blockDim = 64;
+  config.gridDim = oversized;
   config.attrs = &attr;
   config.numAttrs = 1;
 
-  void* args[] = {&d};
-  HIP_CHECK_ERROR(hipLaunchKernelExC(&config,
-                      reinterpret_cast<const void*>(&ClusterLaunchKernelBasicL), args),
-                  hipErrorInvalidClusterSize);
+  int n = 0;
+  void* args[] = {&d, &d, &n};
+  HIP_CHECK_ERROR(
+      hipLaunchKernelExC(&config, reinterpret_cast<const void*>(&ClusterLaunchKernelBasicL), args),
+      hipErrorInvalidClusterSize);
+  HIP_CHECK_ERROR(hipGetLastError(), hipErrorInvalidClusterSize);
 
   HIP_CHECK(hipFree(d));
 }
