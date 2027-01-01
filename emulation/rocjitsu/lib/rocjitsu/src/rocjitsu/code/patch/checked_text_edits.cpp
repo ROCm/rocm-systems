@@ -62,7 +62,16 @@ Result validate_load_file_aliases(const AmdGpuCodeObject &source,
                   edits.front().offset);
   }
   for (const Elf64_Phdr &segment : *segments) {
-    if (segment.p_type != PT_LOAD || segment.p_filesz == 0) {
+    if (segment.p_type != PT_LOAD) {
+      continue;
+    }
+    if (segment.p_align > 1 &&
+        segment.p_offset % segment.p_align != segment.p_vaddr % segment.p_align) {
+      return reject(error, TextEditErrorCode::InvalidImage,
+                    "PT_LOAD file offset and virtual address are not congruent modulo p_align",
+                    edits.front().offset);
+    }
+    if (segment.p_filesz == 0) {
       continue;
     }
     if (segment.p_offset > image.size() || segment.p_filesz > image.size() - segment.p_offset ||

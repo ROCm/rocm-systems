@@ -55,6 +55,10 @@ struct OrdinaryAcquireSite {
   uint64_t container_entry = 0;
   uint64_t container_size = 0;
   std::string container_name;
+  // Order weakening requires a single load and a single covering boundary.
+  // Check for bypass entries, earlier scoped loads sharing the boundary and
+  // another covering invalidate before the next read on the straight-line path.
+  bool cache_boundary_exclusive = false;
   std::vector<OrdinaryAcquireMember> cache_members;
   std::vector<OrdinaryAcquireMember> wait_members;
   std::vector<FaultMutationOwner> affected_owners;
@@ -73,6 +77,9 @@ private:
   std::shared_ptr<const OrdinaryAcquireRecord> record_;
   friend FailureOr<OrdinaryAcquireInventory>
   discover_ordinary_acquires(const FaultMutationContext &, std::string_view, FaultMutationError &);
+  friend FailureOr<OrdinaryAcquireInventory>
+  discover_ordinary_weaken_order(const FaultMutationContext &, std::string_view,
+                                 FaultMutationError &);
   friend FailureOr<OrdinaryAcquireSelection>
   select_ordinary_acquire(const OrdinaryAcquireInventory &, const struct OrdinaryAcquireSelector &,
                           FaultMutationError &);
@@ -93,6 +100,9 @@ private:
   friend FailureOr<struct OrdinaryWrongAddressResult>
   apply_ordinary_wrong_address(const FaultMutationContext &, const OrdinaryAcquireSelection &,
                                std::optional<uint32_t>, FaultMutationError &);
+  friend FailureOr<struct OrdinaryWeakenOrderResult>
+  apply_ordinary_weaken_order(const FaultMutationContext &, const OrdinaryAcquireSelection &,
+                              FaultMutationError &);
 };
 
 struct OrdinaryAcquireSelector {
