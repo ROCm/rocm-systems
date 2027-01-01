@@ -1,0 +1,1 @@
+* Fixed `ncclRedOpCreatePreMulSum` leaking host memory and returning `ncclInternalError` on each call with an invalid `datatype`. It now returns `ncclInvalidArgument`, also with `ncclScalarDevice`, which used to accept an invalid `datatype`.
