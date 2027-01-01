@@ -380,30 +380,56 @@ constexpr static uint64_t kSignalTimeoutCeil = K * K * 16;
 constexpr static uint64_t kTimeoutFloor = K * K * 4;
 constexpr static uint64_t kTimeoutCeil = K * K * 16;
 #endif  // USE_NEW_HOSTCALL_IMPL
+/** \brief Listener thread liveness, used to stop it early during static destruction.
+ *  - kInit:    written by initSignal() *before* the thread is started, under listenerLock.
+ *  - kDestroy: written only by ~Init, and only via CAS from kInit.
+ *  - kExit:    written only by the listener thread, on every return path (see ExitGuard).
+ */
 static struct Init {
   enum class State { kDefault = 0, kInit, kDestroy, kExit };
-  volatile State state = State::kDefault;
+  std::atomic<State> state{State::kDefault};
+  //! Process that started the listener. A forked child inherits kInit but not the thread.
+  int owner_pid = 0;
+
+  void markStarting() {
+    owner_pid = amd::Os::getProcessId();
+    state.store(State::kInit, std::memory_order_release);
+  }
+
+  bool destroyRequested() const {
+    return state.load(std::memory_order_acquire) == State::kDestroy;
+  }
+
+  //! Marks the listener thread as gone. Must be the last thing the thread does.
+  struct ExitGuard {
+    Init& init;
+    ~ExitGuard() { init.state.store(State::kExit, std::memory_order_release); }
+  };
+
   ~Init() {
-    if (state == State::kInit) {
-      state = State::kDestroy;
-      // @note: Under Linux thread destruction can be delayed and
-      // ROCR may crash in a wait for event occasionally. Hence, runtime needs
-      // an early exit. The logic isn't required for Windows.
-      while (IS_LINUX && (state == State::kDestroy)) {
-      }
+    State expected = State::kInit;
+    if (state.load(std::memory_order_acquire) != State::kInit ||
+        owner_pid != amd::Os::getProcessId() ||
+        !state.compare_exchange_strong(expected, State::kDestroy, std::memory_order_acq_rel)) {
+      return;
+    }
+    // @note: Under Linux thread destruction can be delayed and
+    // ROCR may crash in a wait for event occasionally. Hence, runtime needs
+    // an early exit. The logic isn't required for Windows.
+    while (IS_LINUX && destroyRequested()) {
+      amd::Os::yield();
     }
   }
 } kHostThreadActive;
 #ifdef USE_NEW_HOSTCALL_IMPL
 void HostcallListener::consumePackets() {
+  Init::ExitGuard exit_guard{kHostThreadActive};
   uint64_t signal_value = SIGNAL_INIT;
-  kHostThreadActive.state = Init::State::kInit;
   uint32_t yield_spins = 0;
   uint64_t timeout = kSignalTimeoutFloor;
 
   while (true) {
-    if (kHostThreadActive.state == Init::State::kDestroy) {
-      kHostThreadActive.state = Init::State::kExit;
+    if (kHostThreadActive.destroyRequested()) {
       return;
     }
 
@@ -445,13 +471,12 @@ void HostcallListener::consumePackets() {
 }
 #else  // !USE_NEW_HOSTCALL_IMPL
 void HostcallListener::consumePackets() {
+  Init::ExitGuard exit_guard{kHostThreadActive};
   uint64_t timeout = kTimeoutFloor;
   uint64_t signal_value = SIGNAL_INIT;
-  kHostThreadActive.state = Init::State::kInit;
   while (true) {
     while (true) {
-      if (kHostThreadActive.state == Init::State::kDestroy) {
-        kHostThreadActive.state = Init::State::kExit;
+      if (kHostThreadActive.destroyRequested()) {
         return;
       }
       uint64_t new_value = doorbell_->Wait(signal_value, device::Signal::Condition::Ne, timeout);
@@ -486,7 +511,7 @@ void HostcallListener::consumePackets() {
 
 void HostcallListener::terminate() {
   if (thread_.state() >= Thread::FINISHED || amd::Os::isThreadAlive(thread_)) {
-    kHostThreadActive.state = Init::State::kExit;
+    // kExit is written by the listener thread itself; writing it here could clobber kDestroy.
     doorbell_->Reset(SIGNAL_DONE);
 
     // FIXME_lmoriche: fix termination handshake
@@ -533,7 +558,7 @@ bool HostcallListener::initSignal(const amd::Device& dev) {
 #endif
   // If the listener thread was not successfully initialized, clean
   // everything up and bail out.
-  if (thread_.state() < Thread::INITIALIZED) {
+  if (thread_.state() != Thread::INITIALIZED) {
     delete doorbell_;
 #ifdef USE_NEW_HOSTCALL_IMPL
     doorbell_ = nullptr;
@@ -547,6 +572,8 @@ bool HostcallListener::initSignal(const amd::Device& dev) {
 #endif
     return false;
   }
+  // Publish kInit before start so a fast terminate() can't be overwritten by a late kInit.
+  kHostThreadActive.markStarting();
   thread_.start(this);
   return true;
 }
