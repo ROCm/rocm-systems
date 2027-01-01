@@ -63,6 +63,7 @@ struct BarrierImage {
   std::array<DeviceMailbox, kRanks> mailboxes;
   DdaKernelParams params;
   uint32_t* barrierCtl;
+  bool exchangeEpoch{false};
 };
 static_assert(sizeof(MailboxImage) == sizeof(DeviceMailbox), "DeviceMailbox layout changed");
 static_assert(sizeof(BarrierImage) == sizeof(IpcGpuBarrier), "IpcGpuBarrier layout changed");
@@ -96,7 +97,7 @@ __device__ __forceinline__ uint32_t payloadValue(int rank, int iter, int block, 
 // Round it posts data epoch it + 1 and ack epoch it + 1.
 template <bool kPush>
 __global__ void mailboxMessagePassing(DeviceMailbox* dataMb, DeviceMailbox* ackMb, uint32_t* const* bufs, int self,
-                                      int iters, unsigned long long* bad) {
+                                      int iters, unsigned long long* bad, bool exchange) {
   if (threadIdx.x != 0) {
     return;
   }
@@ -114,7 +115,7 @@ __global__ void mailboxMessagePassing(DeviceMailbox* dataMb, DeviceMailbox* ackM
     for (int i = 0; i < kMpWords; ++i) {
       outSlot[i] = payloadValue(self, it, b, i);
     }
-    dataMb[dst].postEpoch<true>(self, b, epoch);
+    dataMb[dst].postEpoch<true>(self, b, epoch, exchange);
     dataMb[self].waitEpoch<true>(src, b, epoch, DdaKernelParams{});
     for (int i = 0; i < kMpWords; ++i) {
       if (inSlot[i] != payloadValue(src, it, b, i)) {
@@ -122,7 +123,7 @@ __global__ void mailboxMessagePassing(DeviceMailbox* dataMb, DeviceMailbox* ackM
       }
     }
     if (it + 1 < iters) {
-      ackMb[src].postEpoch<true>(self, b, epoch);
+      ackMb[src].postEpoch<true>(self, b, epoch, exchange);
     }
   }
   if (mismatches != 0) {
@@ -260,15 +261,21 @@ bool usesBankedBlocks(Shape shape) {
   return isBankedShape(shape) || shape == Shape::kMixedGrids;
 }
 
-bool haveEightPeerGpus() {
+bool haveEightPeerGpus(bool exchange) {
   int n = 0;
   if (hipGetDeviceCount(&n) != hipSuccess || n < kRanks) {
     return false;
   }
   for (int i = 0; i < kRanks; ++i) {
     for (int j = 0; j < kRanks; ++j) {
+      if (i == j) continue;
       int can = 0;
-      if (i != j && (hipDeviceCanAccessPeer(&can, i, j) != hipSuccess || !can)) {
+      if (hipDeviceCanAccessPeer(&can, i, j) != hipSuccess || !can) {
+        return false;
+      }
+      int supported = 0;
+      if (exchange && (hipDeviceGetP2PAttribute(&supported, hipDevP2PAttrNativeAtomicSupported, i, j) != hipSuccess ||
+                       !supported)) {
         return false;
       }
     }
@@ -277,8 +284,8 @@ bool haveEightPeerGpus() {
 }
 
 // Gate in the parent only: a skipped isolated child is scored as a pass.
-bool shouldSkip() {
-  return std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) == nullptr && !haveEightPeerGpus();
+bool shouldSkip(bool exchange = false) {
+  return std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) == nullptr && !haveEightPeerGpus(exchange);
 }
 
 void* allocZeroed(size_t bytes, Alloc alloc) {
@@ -292,7 +299,7 @@ void* allocZeroed(size_t bytes, Alloc alloc) {
   return p;
 }
 
-void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
+void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice, bool exchange) {
   for (int i = 0; i < kRanks; ++i) {
     HIP_CHECK(hipSetDevice(i));
     for (int j = 0; j < kRanks; ++j) {
@@ -390,7 +397,8 @@ void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
   const bool oneLaunch = !isBankedShape(shape) && shape != Shape::kMixedGrids;
   for (int r = 0; oneLaunch && r < kRanks; ++r) {
     HIP_CHECK(hipSetDevice(r));
-    const IpcGpuBarrier bar = makeBarrier(r, dataMb, {}, blocks, ctl[r]);
+    IpcGpuBarrier bar = makeBarrier(r, dataMb, {}, blocks, ctl[r]);
+    bar.setExchangeEpoch(exchange);
     if (shape == Shape::kFlat || shape == Shape::kEpochWrap) {
       hipLaunchKernelGGL(flatSync<false>, dim3(kBlocks), dim3(kFlatThreads), 0, streams[r], bar, dBufs[r], r, iters,
                          slice, dBad[r], 0);
@@ -399,10 +407,10 @@ void runOrderingTest(Shape shape, Alloc alloc, int iters, int slice) {
                          slice, dBad[r], 0);
     } else if (shape == Shape::kPull) {
       hipLaunchKernelGGL(mailboxMessagePassing<false>, dim3(kBlocks), dim3(64), 0, streams[r], dData[r], dAck[r],
-                         dBufs[r], r, iters, dBad[r]);
+                         dBufs[r], r, iters, dBad[r], exchange);
     } else {
       hipLaunchKernelGGL(mailboxMessagePassing<true>, dim3(kBlocks), dim3(64), 0, streams[r], dData[r], dAck[r],
-                         dBufs[r], r, iters, dBad[r]);
+                         dBufs[r], r, iters, dBad[r], exchange);
     }
     HIP_CHECK(hipGetLastError());
   }
@@ -504,8 +512,9 @@ void runStickyAbortTest() {
   }
 }
 
-ProcessIsolatedTestRunner::TestConfig makeConfig(const char* name, Shape shape, Alloc alloc, int iters, int slice = 0) {
-  return ProcessIsolatedTestRunner::TestConfig(name, [=]() { runOrderingTest(shape, alloc, iters, slice); })
+ProcessIsolatedTestRunner::TestConfig makeConfig(const char* name, Shape shape, Alloc alloc, int iters,
+                                                  int slice = 0, bool exchange = false) {
+  return ProcessIsolatedTestRunner::TestConfig(name, [=]() { runOrderingTest(shape, alloc, iters, slice, exchange); })
     .withTimeout(std::chrono::seconds(60))
     .withNumGpus(kRanks);
 }
@@ -603,6 +612,30 @@ TEST(DdaIpcGpuBarrierOrdering, EpochWrap_Uncached) {
   }
   RUN_ISOLATED_TESTS(makeConfig("DdaIpcGpuBarrierOrdering.EpochWrap_Uncached", Shape::kEpochWrap, Alloc::kUncached,
                                 kWrapIters, kFlatSlice));
+}
+
+TEST(DdaIpcGpuBarrierOrdering, MailboxPull_Exchange) {
+  if (shouldSkip(true /* exchange */)) {
+    GTEST_SKIP() << kSkipReason << " and native peer atomics";
+  }
+  RUN_ISOLATED_TESTS(makeConfig("DdaIpcGpuBarrierOrdering.MailboxPull_Exchange", Shape::kPull,
+                                Alloc::kUncached, kMpIters, 0, true /* exchange */));
+}
+
+TEST(DdaIpcGpuBarrierOrdering, FlatAcquireOnly_Exchange) {
+  if (shouldSkip(true /* exchange */)) {
+    GTEST_SKIP() << kSkipReason << " and native peer atomics";
+  }
+  RUN_ISOLATED_TESTS(makeConfig("DdaIpcGpuBarrierOrdering.FlatAcquireOnly_Exchange", Shape::kFlatAcquireOnly,
+                                Alloc::kUncached, kFlatIters, kFlatSlice, true /* exchange */));
+}
+
+TEST(DdaIpcGpuBarrierOrdering, EpochWrap_Exchange) {
+  if (shouldSkip(true /* exchange */)) {
+    GTEST_SKIP() << kSkipReason << " and native peer atomics";
+  }
+  RUN_ISOLATED_TESTS(makeConfig("DdaIpcGpuBarrierOrdering.EpochWrap_Exchange", Shape::kEpochWrap,
+                                Alloc::kUncached, kWrapIters, kFlatSlice, true /* exchange */));
 }
 
 TEST(DdaIpcGpuBarrierOrdering, AbortedBarrierStaysSilent) {

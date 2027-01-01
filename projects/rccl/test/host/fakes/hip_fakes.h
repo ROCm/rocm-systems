@@ -114,6 +114,7 @@ extern std::function<hipError_t(const void* /*func*/, hipFuncAttribute /*attr*/,
     g_hipFuncSetAttribute;
 // Defaults to hipErrorInvalidValue with *canAccessPeer = 0, the fail-loud floor's behaviour.
 extern std::function<hipError_t(int* /*canAccessPeer*/, int /*dev1*/, int /*dev2*/)> g_hipDeviceCanAccessPeer;
+extern std::function<hipError_t(int*, hipDeviceP2PAttr, int, int)> g_hipDeviceGetP2PAttribute;
 // Both default to hipErrorInvalidValue, the fail-loud floor.
 extern std::function<hipError_t(int /*peerDevice*/, unsigned int /*flags*/)> g_hipDeviceEnablePeerAccess;
 extern std::function<hipError_t(int /*peerDevice*/)> g_hipDeviceDisablePeerAccess;
