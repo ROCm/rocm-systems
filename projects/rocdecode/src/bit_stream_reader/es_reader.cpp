@@ -31,7 +31,7 @@ THE SOFTWARE.
 RocVideoESParser::RocVideoESParser(const char *input_file_path) {
     p_stream_file_.open(input_file_path, std::ifstream::in | std::ifstream::binary);
     if (!p_stream_file_) {
-        CriticalLog(g_rocdec_logger, "Failed to open the bitstream file.");
+        THROW("Failed to open the bitstream file " + std::string(input_file_path));
     }
     end_of_file_ = false;
     end_of_stream_ = false;
@@ -546,6 +546,12 @@ int RocVideoESParser::ProbeStreamType() {
     stream_buf = static_cast<uint8_t*>(malloc(STREAM_PROBE_SIZE));
     p_stream_file_.seekg (0, p_stream_file_.beg);
     stream_size = p_stream_file_.read(reinterpret_cast<char*>(stream_buf), STREAM_PROBE_SIZE).gcount();
+    // A read error, as for a directory, which opens but can't be read, or a failed seek, as for a pipe. A file shorter
+    // than STREAM_PROBE_SIZE also sets the fail bit, but along with the EOF bit.
+    if (p_stream_file_.bad() || (p_stream_file_.fail() && !p_stream_file_.eof())) {
+        free(stream_buf);
+        THROW("Failed to read the bitstream file.");
+    }
     // When the file size is smaller than STREAM_PROBE_SIZE, the fail bit is set. If we don't clear the state, further operations will fail.
     if (p_stream_file_.fail()) {
         p_stream_file_.clear();

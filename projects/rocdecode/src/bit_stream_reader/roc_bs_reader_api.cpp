@@ -27,12 +27,16 @@ namespace rocdecode {
 
 rocDecStatus ROCDECAPI rocDecCreateBitstreamReader(RocdecBitstreamReader *bs_reader_handle, const char *input_file_path) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(bs_reader_handle) + ", " + RocDecFmtPtr(input_file_path));
+    // A failed create returns NULL in *bs_reader_handle. Clearing it first covers every failure below.
+    if (bs_reader_handle != nullptr) {
+        *bs_reader_handle = nullptr;
+    }
     if (bs_reader_handle == nullptr || input_file_path == nullptr) {
         CriticalLog(g_rocdec_logger, "Null pointer");
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
-    RocdecBitstreamReader handle = nullptr;
+    RocBitstreamReaderHandle *handle = nullptr;
     try {
         handle = new RocBitstreamReaderHandle(input_file_path);
     }
@@ -40,6 +44,14 @@ rocDecStatus ROCDECAPI rocDecCreateBitstreamReader(RocdecBitstreamReader *bs_rea
         CriticalLog(g_rocdec_logger, "Failed to create RocBitstreamReader handle, " + ROCDEC_STR(e.what()));
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_RUNTIME_ERROR;
+    }
+    rocDecVideoCodec codec_type;
+    handle->GetBitstreamCodecType(&codec_type);
+    if (codec_type == rocDecVideoCodec_NumCodecs) {
+        delete handle;
+        ErrorLog(g_rocdec_logger, "No supported bitstream found in " + ROCDEC_STR(input_file_path));
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_SUPPORTED;
     }
     *bs_reader_handle = handle;
     FunctionExitLog(g_rocdec_logger);
