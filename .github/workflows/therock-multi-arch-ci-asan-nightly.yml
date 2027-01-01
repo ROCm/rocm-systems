@@ -38,7 +38,7 @@ jobs:
       actions: read
       id-token: write
     # Keep this ref and `ref:` below on the same TheRock commit.
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@71d1fed2275385dbc68a2c8a0a3d28b6997bc87d # 2026-12-31
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@c9f68ef45910918f2ad10e5b1f26c63edc286cb7 # 2027-01-01
     with:
       build_variant: "asan-debug"
       # gfx125X has no asan-debug variant in TheRock.
@@ -46,7 +46,7 @@ jobs:
       # Must be a quoted string; the called workflow compares it to 'true'.
       run_rocm_tests: "true"
       repository: ROCm/TheRock
-      ref: 71d1fed2275385dbc68a2c8a0a3d28b6997bc87d # 2026-12-31
+      ref: c9f68ef45910918f2ad10e5b1f26c63edc286cb7 # 2027-01-01
       # event_name tells TheRock this is a schedule/workflow_dispatch run with no
       # meaningful diff, so it always runs CI instead of trying to diff files.
       external_repo: >-
