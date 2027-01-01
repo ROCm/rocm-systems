@@ -39,19 +39,23 @@ NCCL_DEBUG=INFO). For 32 GPUs, as 8 hosts of 4 or 4 hosts of 8, that is
 11 queues, where 07 fills every engine of an MI450 GPU (12 or 16), so this
 leaves engines for armed puts.
 
-With few ranks every peer has an SDMA queue of its own anyway, and step 2
-only adds a wait. ``--steps 1`` then puts each chunk straight to every other
-rank and waits once. It is the same kernel with all ranks as one host over
-the world communicator, so there is no rail and nothing to forward. The
-default (``auto``) does that up to ``ONE_STEP_RANKS`` ranks over SDMA.
+With fewer ranks step 2 costs more than it saves. ``--steps 1`` then puts each
+chunk straight to every other rank and waits once. It is the same kernel with
+all ranks as one host over the world communicator, so there is no rail and
+nothing to forward. The default (``auto``) does that up to ``ONE_STEP_RANKS``
+ranks over SDMA. On MI450 with 16 ranks it was faster up to 32 MiB per rank,
+level at 64 MiB and a little slower above. Each GPU then has up to 15 GIN
+peers, which can take every SDMA engine it has: ``--steps 2`` leaves some for
+armed puts.
 
 In one step ``--copy store`` leaves GIN out: CTAs store each chunk into the
 peer's window through its LSA pointer, then raise a flag there. That skips the
 copy engine's start-up and the signal's atomic, so it is faster until the copy
 itself dominates, which is at a larger size on gfx950 than on gfx1250.
-``auto`` stores below ``STORE_BELOW`` on those two. Puts take one CTA in one
-step, and in two on gfx1250, unless ``--max-blocks`` allows more: more CTAs
-were slower there. In two steps on gfx950 they were faster.
+``auto`` stores below ``STORE_BELOW`` on those two, and below less than that
+with more than ``STORE_RANKS`` ranks. Puts take one CTA in one step, and in
+two on gfx1250, unless ``--max-blocks`` allows more: more CTAs were slower
+there. In two steps on gfx950 they were faster.
 
 Every CTA finishes an all-gather before any starts the next, so the time is
 that of whole all-gathers and not of CTAs working on several at once. The
@@ -105,11 +109,13 @@ CROSS = {"proxy": nccl.NcclGinType(BACKENDS["proxy"]), "sdma": SDMA}
 PUT_THREADS = 32
 # From this many hosts, each CTA takes at least 1 MiB of a contribution over 1 MiB.
 MANY_HOSTS = 4
-# Up to this many ranks over SDMA, --steps auto puts to every rank directly.
-ONE_STEP_RANKS = 8
-# Where --copy auto stores rather than puts: the GPU, and the contributions below this size
-# (measured with 8 ranks on one MI355X node and on two MI450 nodes).
+# Up to this many ranks over SDMA, --steps auto takes one step (measured on MI450 with 8 and 16).
+ONE_STEP_RANKS = 16
+# Where --copy auto stores rather than puts: the GPU, and the contributions below this size with
+# up to STORE_RANKS ranks. With more ranks the limit drops in proportion, so that the output at
+# the limit stays the same (measured with 8 ranks on MI355X, and with 8 and 16 on MI450).
 STORE_BELOW = {"gfx950": 8 * MIB, "gfx1250": MIB // 2}
+STORE_RANKS = 8
 STORE_THREADS = 256
 STORE_MAX_BLOCKS = 64
 # A chunk takes a CTA per peer, so with more ranks even one chunk takes too many.
@@ -144,6 +150,7 @@ def copy_for(copy, size, steps, arch, lsa_all, nranks):
     if copy != "auto":
         return copy
     below = max((b for a, b in STORE_BELOW.items() if arch.startswith(a)), default=0)
+    below = below * STORE_RANKS // max(STORE_RANKS, nranks)
     fits = steps == 1 and lsa_all and nranks <= STORE_MAX_RANKS
     return "store" if fits and size < below else "sdma"
 
@@ -520,12 +527,13 @@ def main():
                     help="GIN backend across hosts (sdma: one node, or an MI450 fabric pod)")
     ap.add_argument("--steps", choices=["auto", "1", "2"], default="auto",
                     help=f"1: put to every rank directly (needs --cross sdma); 2: across hosts, "
-                         f"then inside each; auto: 1 up to {ONE_STEP_RANKS} ranks over sdma")
+                         f"then inside each; auto: 1 up to {ONE_STEP_RANKS} ranks over sdma; "
+                         "2 leaves more SDMA engines free")
     ap.add_argument("--copy", choices=["auto", "sdma", "store"], default="auto",
                     help=f"sdma: GIN puts; store: CTAs store into the peers, without GIN, in one "
                          "step only; auto: store in one step for small contributions ("
                          + ", ".join(f"{a}: below {human(b)}" for a, b in STORE_BELOW.items())
-                         + "), else sdma")
+                         + f"; less above {STORE_RANKS} ranks), else sdma")
     ap.add_argument("--min", type=int, default=8, help="smallest contribution per rank, bytes")
     ap.add_argument("--max", type=int, default=16 * MIB, help="largest contribution per rank")
     ap.add_argument("--sizes", help="comma-separated contributions (powers of two); overrides "

@@ -325,6 +325,14 @@ def test_two_level_allgather_store_needs_one_step():
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
+def test_two_level_allgather_auto_steps(monkeypatch):
+    """--steps auto takes one step up to 16 ranks over SDMA, two with more ranks or over proxy."""
+    ag = _load_example(TWO_LEVEL_AG, monkeypatch)
+    assert [ag.steps_for("auto", n, "sdma") for n in (2, 8, 16, 20, 32)] == [1, 1, 1, 2, 2]
+    assert ag.steps_for("auto", 8, "proxy") == 2
+    assert [ag.steps_for(s, n, "sdma") for s, n in (("1", 32), ("2", 8))] == [1, 2]
+
+
 def test_two_level_allgather_store_shape(monkeypatch):
     """Every chunk is a whole number of the loop's rounds: a partial unrolled round would store
     past the chunk. At most STORE_MAX_BLOCKS CTAs, which the flags and times are sized for."""
@@ -336,6 +344,15 @@ def test_two_level_allgather_store_shape(monkeypatch):
             assert size // chunks % (ag.STORE_THREADS * unroll * vec) == 0 or unroll == 1
             assert unroll == max(ag.STORE_UNROLLS) or size // chunks < 32 * 1024
             assert chunks * (nranks - 1) <= ag.STORE_MAX_BLOCKS
+
+
+def test_two_level_allgather_store_below(monkeypatch):
+    """--copy auto stores below STORE_BELOW up to 8 ranks, and below half of it with 16."""
+    ag = _load_example(TWO_LEVEL_AG, monkeypatch)
+    for arch, below in ag.STORE_BELOW.items():
+        for nranks, limit in ((2, below), (8, below), (16, below // 2)):
+            assert [ag.copy_for("auto", s, 1, arch, True, nranks) for s in (limit // 2, limit)] == \
+                ["store", "sdma"]
 
 
 def test_two_level_allgather_store_rank_limit(monkeypatch, capsys):
