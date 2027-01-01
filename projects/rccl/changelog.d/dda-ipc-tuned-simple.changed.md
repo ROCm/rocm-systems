@@ -1,1 +1,0 @@
-* `ncclAllReduce` up to 256 KiB and `ncclReduceScatter` with shards under 1 MiB now sum `ncclBfloat16` in fp32 and round once on gfx950 and gfx942 single-node 8-rank communicators, so the last bit of the result can differ from before.

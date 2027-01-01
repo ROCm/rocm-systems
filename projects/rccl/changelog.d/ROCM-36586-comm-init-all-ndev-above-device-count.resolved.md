@@ -1,1 +1,0 @@
-* Fixed later communicators on the same thread never initializing, and a later `ncclGroupEnd` call hanging, after `ncclCommInitAll` was called with a `NULL` device list and more devices than are visible. That call now returns `ncclInvalidArgument` instead of `ncclUnhandledCudaError`.
