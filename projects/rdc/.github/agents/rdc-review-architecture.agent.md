@@ -42,7 +42,7 @@ protos/rdc.proto                        ← gRPC contract (add RPC + message typ
 |---------|---------------|
 | `RdcGroupSettingsImpl` | GPU group CRUD only |
 | `RdcCacheManagerImpl` | In-memory metric storage only |
-| `RdcMetricFetcherImpl` | Live AMDSMI queries only |
+| `RdcMetricFetcherImpl` | Live AMDSMI queries, and the GPU resets of the policies |
 | `RdcWatchTableImpl` | Field subscription registry only |
 | `RdcMetricsUpdaterImpl` | Background polling thread only |
 | `RdcModuleMgrImpl` | dlopen/dlclose for module libs only |

@@ -25,8 +25,8 @@ THE SOFTWARE.
 // deleted or the group is destroyed.
 //
 // librdc cannot be loaded without a GPU (it initializes amd-smi when loaded), so
-// this binary builds RdcPolicyImpl.cc itself. The GPU groups, the field reads,
-// the amd-smi calls that file makes and get_processor_handle_from_id() are the
+// this binary builds RdcPolicyImpl.cc itself. The GPU groups and the metric
+// fetcher (the field reads, the resets, and which GPUs a reset resets) are the
 // fakes below; librdc_bootstrap provides the logger. The policy thread checks
 // every 5 ms.
 
@@ -44,12 +44,10 @@ THE SOFTWARE.
 #include <thread>
 #include <vector>
 
-#include "amd_smi/amdsmi.h"
 #include "rdc/rdc.h"
 #include "rdc_lib/RdcGroupSettings.h"
 #include "rdc_lib/RdcMetricFetcher.h"
 #include "rdc_lib/impl/RdcPolicyImpl.h"
-#include "rdc_lib/impl/SmiUtils.h"
 
 namespace {
 
@@ -62,29 +60,17 @@ constexpr int64_t kLimit = 60000;  // the THERMAL threshold of the policies
 std::mutex g_mutex;
 std::map<uint32_t, int64_t> g_temp;   // each GPU's temperature
 std::map<uint32_t, int64_t> g_power;  // each GPU's power usage
-bool g_reset_fails = false;           // amdsmi_reset_gpu() fails
+bool g_reset_fails = false;           // a reset fails
 std::set<uint32_t> g_failing;         // GPUs whose temperature read fails
 std::map<uint32_t, int> g_reads;      // temperature reads per GPU
-std::map<uint32_t, int> g_resets;     // amdsmi_reset_gpu() calls per GPU
-std::map<uint32_t, int> g_hive;       // each GPU's XGMI hive; no entry: no hive
-std::map<uint32_t, int> g_board;      // the GPU each partition is on: amd-smi says INTERNAL
-bool g_topo_fails = false;            // amdsmi_topo_get_link_type() fails
+std::map<uint32_t, int> g_resets;     // resets per GPU
+std::map<uint32_t, int> g_hive;       // each GPU's XGMI hive; no entry: the GPU resets alone
+std::set<uint32_t> g_lost;            // GPUs that AMD SMI no longer finds when RDC resets them
 bool g_hive_recovers = false;         // a reset fails the reads of the hive's other GPUs
-std::chrono::steady_clock::time_point g_reset_at;  // the last amdsmi_reset_gpu() call
+std::chrono::steady_clock::time_point g_reset_at;                            // the last reset
 std::map<uint32_t, std::chrono::steady_clock::time_point> g_first_reset_at;  // per GPU
 // Runs before each temperature read, on the policy thread, until it returns true.
 std::function<bool(uint32_t)> g_on_read;
-// What amdsmi_get_gpu_fabric_info() returns for a GPU on UALink. No entry: NOT_SUPPORTED, as
-// for a GPU without a UALink sysfs directory.
-std::map<uint32_t, amdsmi_status_t> g_ualink;
-
-amdsmi_processor_handle handle_of(uint32_t gpu) {
-  return reinterpret_cast<amdsmi_processor_handle>(static_cast<uintptr_t>(0x1000 + gpu));
-}
-
-uint32_t gpu_of(amdsmi_processor_handle handle) {
-  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(handle) - 0x1000);
-}
 
 class FakeFetcher : public amd::rdc::RdcMetricFetcher {
  public:
@@ -127,6 +113,36 @@ class FakeFetcher : public amd::rdc::RdcMetricFetcher {
   rdc_status_t bulk_fetch_smi_fields(rdc_gpu_field_t*, uint32_t,
                                      std::vector<rdc_gpu_field_value_t>&) override {
     return RDC_ST_NOT_SUPPORTED;
+  }
+  rdc_status_t reset_gpu(uint32_t gpu) override {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ++g_resets[gpu];
+    g_reset_at = std::chrono::steady_clock::now();
+    g_first_reset_at.emplace(gpu, g_reset_at);
+    if (g_reset_fails) {
+      return RDC_ST_UNKNOWN_ERROR;
+    }
+    if (g_hive_recovers && g_hive.count(gpu) != 0) {
+      for (const auto& other : g_hive) {
+        if (other.first != gpu && other.second == g_hive[gpu]) g_failing.insert(other.first);
+      }
+    }
+    return RDC_ST_OK;
+  }
+  // A GPU resets with the GPUs of its hive. A link to a GPU that does not answer, as while it
+  // recovers from a reset, cannot be read, and counts as none.
+  bool resets_with(uint32_t reset, uint32_t gpu) override {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_lost.count(reset) != 0 || g_lost.count(gpu) != 0) {
+      return false;  // not even with itself
+    }
+    if (reset == gpu) {
+      return true;
+    }
+    if (g_failing.count(reset) != 0 || g_failing.count(gpu) != 0) {
+      return false;
+    }
+    return g_hive.count(reset) != 0 && g_hive.count(gpu) != 0 && g_hive[reset] == g_hive[gpu];
   }
 };
 
@@ -281,9 +297,7 @@ class Policy : public ::testing::Test {
       g_reads.clear();
       g_resets.clear();
       g_hive.clear();
-      g_board.clear();
-      g_topo_fails = false;
-      g_ualink.clear();
+      g_lost.clear();
       g_hive_recovers = false;
       g_reset_at = {};
       g_first_reset_at.clear();
@@ -316,67 +330,6 @@ class Policy : public ::testing::Test {
 };
 
 }  // namespace
-
-// The amd-smi calls RdcPolicyImpl.cc makes.
-extern "C" {
-amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle handle) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  const uint32_t gpu = gpu_of(handle);
-  ++g_resets[gpu];
-  g_reset_at = std::chrono::steady_clock::now();
-  g_first_reset_at.emplace(gpu, g_reset_at);
-  if (g_reset_fails) {
-    return AMDSMI_STATUS_UNKNOWN_ERROR;
-  }
-  if (g_hive_recovers && g_hive.count(gpu) != 0) {
-    for (const auto& other : g_hive) {
-      if (other.first != gpu && other.second == g_hive[gpu]) g_failing.insert(other.first);
-    }
-  }
-  return AMDSMI_STATUS_SUCCESS;
-}
-
-amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle src, amdsmi_processor_handle dst,
-                                          uint64_t* hops, amdsmi_link_type_t* type) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_topo_fails) {
-    return AMDSMI_STATUS_NOT_SUPPORTED;
-  }
-  const uint32_t a = gpu_of(src), b = gpu_of(dst);
-  if (a == b || (g_board.count(a) != 0 && g_board.count(b) != 0 && g_board[a] == g_board[b])) {
-    *hops = 0;
-    *type = AMDSMI_LINK_TYPE_INTERNAL;
-  } else if (g_hive.count(a) != 0 && g_hive.count(b) != 0 && g_hive[a] == g_hive[b]) {
-    *hops = 1;
-    *type = AMDSMI_LINK_TYPE_XGMI;
-  } else {
-    *hops = 2;
-    *type = AMDSMI_LINK_TYPE_PCIE;
-  }
-  return AMDSMI_STATUS_SUCCESS;
-}
-
-amdsmi_status_t amdsmi_get_gpu_fabric_info(amdsmi_processor_handle handle,
-                                           amdsmi_fabric_info_t* info) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  *info = {};
-  const auto it = g_ualink.find(gpu_of(handle));
-  return it == g_ualink.end() ? AMDSMI_STATUS_NOT_SUPPORTED : it->second;
-}
-}
-
-namespace amd {
-namespace rdc {
-amdsmi_status_t get_processor_handle_from_id(uint32_t gpu_id,
-                                             amdsmi_processor_handle* processor_handle) {
-  if (gpu_id >= kGpus || processor_handle == nullptr) {
-    return AMDSMI_STATUS_NOT_FOUND;
-  }
-  *processor_handle = handle_of(gpu_id);
-  return AMDSMI_STATUS_SUCCESS;
-}
-}  // namespace rdc
-}  // namespace amd
 
 // One violation resets the GPU once, however many checks see it. RDC reset the GPU
 // at every check, twice a second, which wedged a hive of MI300A GPUs.
@@ -468,22 +421,6 @@ TEST_F(Policy, ResetsAnXgmiHiveOnce) {
   EXPECT_EQ(total_resets(), 1);
 }
 
-// amd-smi reports INTERNAL for the same GPU (it reports XGMI between the partitions of an
-// MI300A). A GPU linked as INTERNAL is reset with it too: two hot partitions that the fake
-// links as INTERNAL reset the GPU once.
-TEST_F(Policy, ResetsTheInternallyLinkedPartitionsOfAGpuOnce) {
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_board[0] = 5;
-    g_board[1] = 5;
-    g_temp[0] = kHot;
-    g_temp[1] = kHot;
-  }
-  ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
-  wait_checks(1, 20);
-  EXPECT_EQ(total_resets(), 1);
-}
-
 // The other GPUs of the hive fail their reads while they recover from the reset, then read
 // over the limit: the reset ended their violations too, so the hive is still reset once.
 TEST_F(Policy, ResetsAnXgmiHiveOnceAlsoWhileItsGpusRecover) {
@@ -503,32 +440,13 @@ TEST_F(Policy, ResetsAnXgmiHiveOnceAlsoWhileItsGpusRecover) {
   EXPECT_EQ(total_resets(), 1);
 }
 
-// UALink GPUs share a KFD hive ID, so amd-smi reports them as linked by XGMI, but each
-// resets alone: each is reset once, also one whose UALink files amd-smi cannot read.
-TEST_F(Policy, ResetsEachUalinkGpuOfAHiveOnce) {
+// GPUs 1 and 2 reset together, and GPUs 0 and 3 each alone, as UALink GPUs of a hive do: a check
+// that finds all four over the limit resets GPU 0, one of GPUs 1 and 2, and GPU 3.
+TEST_F(Policy, ResetsTheGpusThatResetTogetherOnceAndEachOtherGpuOnce) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    for (uint32_t gpu = 0; gpu < kGpus; ++gpu) {
-      g_hive[gpu] = 16;
-      g_temp[gpu] = kHot;
-      g_ualink[gpu] = gpu < 2 ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_NO_DATA;
-    }
-  }
-  ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
-  wait_checks(3, 20);
-  for (uint32_t gpu = 0; gpu < kGpus; ++gpu) EXPECT_EQ(resets(gpu), 1) << "GPU " << gpu;
-}
-
-// A hive where GPUs 0 and 3 are on UALink and GPUs 1 and 2 are not: the reset of GPU 0 resets
-// no other GPU, and the reset of GPU 1 or 2 resets the other of the two but not GPU 3.
-TEST_F(Policy, AGpuOnUalinkIsNotResetWithTheOthersOfItsHive) {
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    for (uint32_t gpu = 0; gpu < kGpus; ++gpu) {
-      g_hive[gpu] = 16;
-      g_temp[gpu] = kHot;
-    }
-    g_ualink = {{0, AMDSMI_STATUS_SUCCESS}, {3, AMDSMI_STATUS_SUCCESS}};
+    g_hive = {{1, 16}, {2, 16}};
+    for (uint32_t gpu = 0; gpu < kGpus; ++gpu) g_temp[gpu] = kHot;
   }
   ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
   wait_checks(3, 20);
@@ -537,21 +455,16 @@ TEST_F(Policy, AGpuOnUalinkIsNotResetWithTheOthersOfItsHive) {
   EXPECT_EQ(resets(3), 1);
 }
 
-// amd-smi cannot read the links: RDC cannot tell that the GPUs share a hive, and resets each
-// once.
-TEST_F(Policy, ResetsEachGpuOnceWhenTheLinksCannotBeRead) {
+// A GPU that AMD SMI no longer finds when the check resets it is not reset.
+TEST_F(Policy, AGpuThatAmdSmiCannotFindIsNotReset) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_topo_fails = true;
-    g_hive = {{0, 1}, {1, 1}};
+    g_lost = {0};
     g_temp[0] = kHot;
-    g_temp[1] = kHot;
   }
   ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
-  wait_checks(1, 20);
-  EXPECT_EQ(resets(0), 1);
-  EXPECT_EQ(resets(1), 1);
-  EXPECT_EQ(total_resets(), 2);
+  wait_checks(0, 20);
+  EXPECT_EQ(total_resets(), 0);
 }
 
 // A policy deleted while a check reads its GPU over the limit does not reset the GPU.
@@ -696,6 +609,29 @@ TEST_F(Policy, WaitsAfterAResetBeforeItReadsAGpu) {
   std::chrono::steady_clock::time_point read_at;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_on_read = [&read_at](uint32_t) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_reset_at == std::chrono::steady_clock::time_point{}) return false;
+      read_at = std::chrono::steady_clock::now();
+      return true;
+    };
+  }
+  set_temp(0, kHot);
+  ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  wait_checks(1, 2);
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ASSERT_FALSE(g_on_read) << "no read after the reset";
+  EXPECT_GE(read_at - g_reset_at, kSettle);
+}
+
+// The wait follows a reset that AMD SMI reports as failed too: the GPU may be resetting.
+TEST_F(Policy, WaitsAfterAFailedResetBeforeItReadsAGpu) {
+  constexpr auto kSettle = std::chrono::milliseconds(300);
+  start(kSettle);
+  std::chrono::steady_clock::time_point read_at;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_reset_fails = true;
     g_on_read = [&read_at](uint32_t) {
       std::lock_guard<std::mutex> lock(g_mutex);
       if (g_reset_at == std::chrono::steady_clock::time_point{}) return false;

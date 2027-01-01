@@ -26,8 +26,8 @@ THE SOFTWARE.
 // let the two locks deadlock, which ThreadSanitizer reports as a lock-order
 // inversion once both orders have run.
 //
-// RdcPolicyImpl.cc is compiled into this binary; the group settings, metric
-// fetcher and amdsmi calls it uses are the fakes below.
+// RdcPolicyImpl.cc is compiled into this binary; the group settings and metric
+// fetcher it uses are the fakes below.
 
 #include <gtest/gtest.h>
 
@@ -116,26 +116,6 @@ int callback(rdc_policy_callback_response_t*) {
 }
 
 }  // namespace
-
-// Fakes for the calls RdcPolicyImpl.cc makes to reset a GPU; no policy here resets one. The
-// handle lookup is weak: another race test in this binary that needs a working lookup defines
-// it, and its definition is then the one linked.
-namespace amd {
-namespace rdc {
-__attribute__((weak)) amdsmi_status_t get_processor_handle_from_id(uint32_t,
-                                                                   amdsmi_processor_handle*) {
-  return AMDSMI_STATUS_NOT_SUPPORTED;
-}
-}  // namespace rdc
-}  // namespace amd
-amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle) { return AMDSMI_STATUS_NOT_SUPPORTED; }
-amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle, amdsmi_processor_handle,
-                                          uint64_t*, amdsmi_link_type_t*) {
-  return AMDSMI_STATUS_NOT_SUPPORTED;
-}
-amdsmi_status_t amdsmi_get_gpu_fabric_info(amdsmi_processor_handle, amdsmi_fabric_info_t*) {
-  return AMDSMI_STATUS_NOT_SUPPORTED;
-}
 
 TEST(PolicyRace, CallbacksRunWithoutThePolicyLock) {
   amd::rdc::RdcPolicyImpl policy(std::make_shared<OneGroup>(), std::make_shared<HotGpus>());
