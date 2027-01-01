@@ -59,6 +59,12 @@ bool Kernel::postLoad() {
     metadataKernelDescriptor_ = descriptor;
     metadata_preload_length_ = descriptor->kernarg_preload.length;
     metadata_preload_offset_ = descriptor->kernarg_preload.offset;
+
+
+    if (const amd::Isa& isa = device().isa(); isa.versionMajor() > 12 ||
+        (isa.versionMajor() == 12 && isa.versionMinor() >= 5)) {
+      workGroupInfo_.namedBarGroups_ = (descriptor->compute_pgm_rsrc3 >> 14) & 0x7;
+    }
   }
 
   hsaStatus = Hsa::executable_symbol_get_info(
