@@ -400,10 +400,23 @@ bool RegionMemory::Freeze() {
     core::Runtime::runtime_singleton_->flag().co_dmacopy_size();
 
   const bool isGpuDevice = (agent->device_type() == core::Agent::kAmdGpuDevice);
-  const bool isLargeBarDisabled = isGpuDevice && !reinterpret_cast<AMD::GpuAgent*>(agent)->LargeBarEnabled();
+
+  // An integrated GPU shares its memory with the host, so the host can write the segment itself
+  // rather than paying for a blit dispatch that would contend for the compute units.
+  const bool isIntegratedAndHostVisible =
+      isGpuDevice && reinterpret_cast<AMD::GpuAgent*>(agent)->properties().Integrated &&
+      static_cast<const AMD::MemoryRegion*>(region_)->mem_flags().ui32.HostAccess;
+
   // A caller-owned vmem mapping is not writable from the host.
-  const bool shouldDmaCopy =
-      isGpuDevice && (external_ || isLargeBarDisabled || size_ > code_object_dmacopy_size);
+  const bool hostCanWriteDeviceMemory =
+      isGpuDevice && !external_ &&
+      (reinterpret_cast<AMD::GpuAgent*>(agent)->LargeBarEnabled() || isIntegratedAndHostVisible);
+
+  // code_object_dmacopy_size trades a host write for a blit kernel once the segment is large
+  // enough to pay for the dispatch.
+  const bool exceedsDmaCopySize = size_ > code_object_dmacopy_size;
+
+  const bool shouldDmaCopy = isGpuDevice && (!hostCanWriteDeviceMemory || exceedsDmaCopySize);
 
   if (shouldDmaCopy) {
     if (HSA_STATUS_SUCCESS != agent->DmaCopy(ptr_, host_ptr_, size_)) return false;
