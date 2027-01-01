@@ -86,7 +86,6 @@ int g_symkHierCtas = 0;
 int ncclSymkHierCtas() { return g_symkHierCtas; }
 size_t ncclSymkHierChunkBytes() { return 0; }
 int64_t ncclParamSymHierPipeline() { return -1; }
-
 // NCCL 2.32.6: whether the tuner forced the AlltoAll LL symmetric kernel. Default false, as for a comm whose
 // tuning context forces nothing.
 static bool DefaultSymkAlltoAllLLForced(struct ncclComm*) { return false; }

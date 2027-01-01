@@ -26,7 +26,8 @@ static int maxBlocksLsa(struct ncclComm* comm, enum ncclSymkKernelId kernelId) {
   case ncclSymkKernelId_AllGather_HierLsaST:
   case ncclSymkKernelId_AllGather_HierLsaTmaST:
   case ncclSymkKernelId_ReduceScatter_HierLsaLDST:
-  case ncclSymkKernelId_AllReduce_HierLsaLDST:
+  case ncclSymkKernelId_AllReduce_Hier2LsaLDST:
+  case ncclSymkKernelId_AllReduce_Hier3LsaLDST:
     return ncclSymkHierMaxBlocksLimit(kernelId);
   default:
     (void)comm;

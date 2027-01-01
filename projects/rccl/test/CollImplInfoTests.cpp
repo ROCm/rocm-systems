@@ -421,7 +421,8 @@ namespace RcclUnitTesting
           // since the model clamps to those constants and to maxCTAs and never to the CU count. Was -1
           // before the model set maxChannels, which is the regression this guards.
           const bool hierLdst =
-            sel.symKernel == "ReduceScatter_HierLsaLDST" || sel.symKernel == "AllReduce_HierLsaLDST";
+            sel.symKernel == "ReduceScatter_HierLsaLDST" || sel.symKernel == "AllReduce_Hier2LsaLDST" ||
+            sel.symKernel == "AllReduce_Hier3LsaLDST";
           const int maxSymkBlocks = sel.symKernel == "AllGather_HierLsaST" ? ncclSymkAgHierMaxBlocks :
                                     sel.symKernel == "AllGather_HierLsaTmaST" ? ncclSymkAgHierTmaMaxBlocks :
                                     hierLdst ? ncclSymkHierMaxBlocks : ncclSymkMaxBlocks;

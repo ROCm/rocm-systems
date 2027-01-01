@@ -325,7 +325,7 @@ TEST_F(SymModelTdmTest, HierCtas_SymCtasCannotExceedTheDefaultCap) {
   g_loadParam = ParamOverride({{"SYM_CTAS", 128}});
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaST), ncclSymkAgHierMaxBlocks);
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_ReduceScatter_HierLsaLDST), ncclSymkHierMaxBlocks);
-  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllReduce_HierLsaLDST), ncclSymkHierMaxBlocks);
+  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllReduce_Hier2LsaLDST), ncclSymkHierMaxBlocks);
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_ST), ncclSymkMaxBlocks);
 }
 
@@ -334,7 +334,7 @@ TEST_F(SymModelTdmTest, HierCtas_EnvSetsTheCountOfEveryHierarchicalKernel) {
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaST), 120);
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaTmaST), ncclSymkAgHierTmaMaxBlocks);
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_ReduceScatter_HierLsaLDST), 120);
-  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllReduce_HierLsaLDST), 120);
+  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllReduce_Hier2LsaLDST), 120);
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_ST), 0);
 }
 
@@ -538,11 +538,78 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReducePicksHier) {
     ncclTuningInput_t in = Input(ncclFuncAllReduce, c.nBytes);
     in.maxCTAs = MAXCHANNELS;
     Pick p = Select(in);
-    EXPECT_EQ(p.kernelId, ncclSymkKernelId_AllReduce_HierLsaLDST)
+    EXPECT_EQ(p.kernelId, ncclSymkKernelId_AllReduce_Hier2LsaLDST)
         << c.nBytes << " B picked " << ncclSymkKernelIdToString(p.kernelId);
     EXPECT_EQ(p.nChannels, c.nChannels) << c.nBytes;
     EXPECT_EQ(p.nWarps, c.nThreads / comm_->WarpSize) << c.nBytes;
   }
+}
+
+// Three levels above 32 MiB on four to eight hosts, two otherwise, neither past eight hosts unless forced.
+TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReducePicksLevels) {
+  comm_->hasMloPart = true;
+  comm_->nRanks = 16;
+  comm_->symkState.kcomm.hierScaleInSize = 2;
+  comm_->symkState.kcomm.hierNodeSize = 4;
+  auto topo = std::make_unique<ncclTopoSystem>();
+  topo->nHosts = 4;
+  comm_->topo = topo.get();
+  rcclArchThresholds table{};
+  table.arHierSymMinR2 = size_t(8) << 20;
+  table.arHierSymMinR2MultiNode = size_t(4) << 20;
+  table.arHier3MinR2 = size_t(32) << 20;
+  table.arHier3MinHosts = 4;
+  table.arHierMaxHosts = 8;
+  comm_->archThresholds = &table;
+  constexpr ncclSymkKernelId hier2 = ncclSymkKernelId_AllReduce_Hier2LsaLDST;
+  constexpr ncclSymkKernelId hier3 = ncclSymkKernelId_AllReduce_Hier3LsaLDST;
+  struct {
+    size_t nBytes;
+    ncclSymkKernelId kernelId;
+    int nChannels;
+  } const cases[] = {
+      {size_t(32) << 20, hier2, 64},
+      {(size_t(32) << 20) + 4096, hier3, 64},
+      {size_t(1) << 30, hier3, 88},
+  };
+  for (const auto& c : cases) {
+    ncclTuningInput_t in = Input(ncclFuncAllReduce, c.nBytes);
+    in.maxCTAs = MAXCHANNELS;
+    Pick p = Select(in);
+    EXPECT_EQ(p.kernelId, c.kernelId) << c.nBytes << " B picked " << ncclSymkKernelIdToString(p.kernelId);
+    EXPECT_EQ(p.nChannels, c.nChannels) << c.nBytes;
+    EXPECT_EQ(p.nWarps, 256 / comm_->WarpSize) << c.nBytes;
+  }
+
+  EXPECT_FALSE(Evaluate(Input(ncclFuncAllReduce, size_t(1) << 20), hier3).valid) << "below the floor";
+
+  const ncclTuningInput_t big = Input(ncclFuncAllReduce, size_t(1) << 30);
+  EXPECT_FALSE(Evaluate(big, hier2).valid);
+  comm_->tuningContext.forced[ncclFuncAllReduce] = 1;
+  EXPECT_TRUE(Evaluate(big, hier2).valid) << "forced";
+  comm_->tuningContext.forced[ncclFuncAllReduce] = 0;
+
+  ncclTuningInput_t noHier3 = big;
+  noHier3.tuningMask = NCCL_TUNING_MASK_ALL & ~rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + hier3);
+  EXPECT_EQ(Select(noHier3).kernelId, hier2) << "selection without the three-level kernel";
+
+  comm_->nRanks = 32;
+  topo->nHosts = 8;
+  EXPECT_EQ(Select(big).kernelId, hier3) << "eight hosts";
+  comm_->nRanks = 36;
+  topo->nHosts = 9;
+  EXPECT_FALSE(Evaluate(big, hier2).valid) << "nine hosts";
+  EXPECT_FALSE(Evaluate(big, hier3).valid) << "nine hosts";
+  comm_->tuningContext.forced[ncclFuncAllReduce] = 1;
+  EXPECT_TRUE(Evaluate(big, hier2).valid) << "nine hosts, forced";
+  comm_->tuningContext.forced[ncclFuncAllReduce] = 0;
+
+  comm_->nRanks = 16;
+  topo->nHosts = 2;
+  comm_->symkState.kcomm.hierNodeSize = 8;
+  EXPECT_EQ(Select(big).kernelId, hier2) << "two hosts";
+  EXPECT_FALSE(Evaluate(big, hier3).valid) << "two hosts";
+  comm_->topo = nullptr;
 }
 
 // The flat kernels keep their range below the window's floor, which is lower across hosts, and wherever the table
@@ -594,13 +661,13 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReduceYieldsOnlyWhereHierRuns) {
 
   ncclTuningInput_t notHier = in;
   notHier.tuningMask = NCCL_TUNING_MASK_ALL &
-                       ~rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllReduce_HierLsaLDST);
+                       ~rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllReduce_Hier2LsaLDST);
   EXPECT_TRUE(Evaluate(notHier, vec).valid) << "selection without the hierarchical kernel";
 
   ncclTuningInput_t partial = in;
   for (ncclSymRegType_t reg : {ncclSymSendRegRecvNonreg, ncclSymSendNonregRecvReg}) {
     partial.winRegType = reg;
-    EXPECT_FALSE(Evaluate(partial, ncclSymkKernelId_AllReduce_HierLsaLDST).valid) << "winRegType " << reg;
+    EXPECT_FALSE(Evaluate(partial, ncclSymkKernelId_AllReduce_Hier2LsaLDST).valid) << "winRegType " << reg;
     EXPECT_NE(Select(partial).kernelId, ncclSymkKernelId_Count) << "winRegType " << reg;
   }
 

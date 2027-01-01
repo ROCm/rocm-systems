@@ -296,6 +296,86 @@ constexpr __host__ __device__ int ncclSymkHierFlagsPerBlock(int nGroups) {
   return 3 * nGroups;
 }
 
+// Where the three-level AllReduce keeps its flags in a block's row, for nGroups packages of which nNodeGroups share
+// each node. Each field is the first of a run with one flag per node peer (other packages of the node) or
+// rail peer (other nodes). A run that would cover word nGroups - 1, the round count all the hierarchical kernels
+// share, starts past it instead. They fit within ncclSymkHierFlagsPerBlock.
+struct ncclSymkHierThreeLevelFlagLayout {
+  int nodeReady; // Node peers' partial sums landed in our node slots.
+  int nodeCredit; // Node peers summed what we stored to their node slots.
+  int railReady; // Rail peers' node sums landed in our rail slots.
+  int railCredit; // Rail peers read our node sums from their rail slots.
+  int railAgReady; // Rail peers' finished pieces landed in our output.
+  int nodeAgOwn; // Node peers' finished pieces landed in our output.
+  int nodeAgRail; // The pieces node peers got from their rail peers landed in our output.
+  int end; // One past the last flag used.
+
+  constexpr __host__ __device__ ncclSymkHierThreeLevelFlagLayout(int nodeReady, int nodeCredit, int railReady,
+                                                                 int railCredit, int railAgReady, int nodeAgOwn,
+                                                                 int nodeAgRail, int end)
+    : nodeReady(nodeReady), nodeCredit(nodeCredit), railReady(railReady), railCredit(railCredit),
+      railAgReady(railAgReady), nodeAgOwn(nodeAgOwn), nodeAgRail(nodeAgRail), end(end) {}
+};
+// Places a run of n flags at or after *at, past the shared round count, and returns its first flag.
+constexpr __host__ __device__ int ncclSymkHierThreeLevelFlagRun(int nGroups, int* at, int n) {
+  if (*at <= nGroups - 1 && nGroups - 1 < *at + n) *at = nGroups;
+  int first = *at;
+  *at += n;
+  return first;
+}
+constexpr __host__ __device__ ncclSymkHierThreeLevelFlagLayout ncclSymkHierThreeLevelFlags(int nGroups,
+                                                                                           int nNodeGroups) {
+  int nodePeers = nNodeGroups - 1;
+  int railPeers = nGroups / nNodeGroups - 1;
+  int at = 0;
+  // Braced initialization runs left to right, so the runs are placed in field order.
+  return ncclSymkHierThreeLevelFlagLayout{
+    ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers),
+    ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers),
+    ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers),
+    ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers),
+    ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers),
+    ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers),
+    ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers > 0 ? nodePeers : 0),
+    at};
+}
+
+// Rank of our counterpart on node n's package q in the three-level AllReduce, which owns that rank's piece:
+// world rank from rank = comm.rank, LSA rank from rank = comm.lsaRank. rail spans our counterparts on every node,
+// nodeX those on our node's packages.
+constexpr __host__ __device__ int ncclSymkHierOwner(int rank, ncclTeam rail, ncclTeam nodeX, int n, int q) {
+  return rank + (n - rail.rank) * rail.stride + (q - nodeX.rank) * nodeX.stride;
+}
+
+// Slot indices within a three-level round's nGroups - 1 slots: node peer s's sums for node n's pieces, then rail peer
+// s's node sum.
+constexpr __host__ __device__ int ncclSymkHierNodeSlot(int nNodes, int s, int n) {
+  return s * nNodes + n;
+}
+constexpr __host__ __device__ int ncclSymkHierRailSlot(int nNodes, int nNodePeers, int s) {
+  return nNodePeers * nNodes + s;
+}
+
+// Splits nWarps between nRoles concurrent roles in proportion to weight (weights below 1 count as 1), at least one warp
+// each, in role order; role rest takes the warps the others leave. nWarps must be at least nRoles.
+constexpr __host__ __device__ void ncclSymkHierWarpCounts(int nWarps, int nRoles, int const* weight, int rest,
+                                                          int* count) {
+  int all = 0;
+  for (int i = 0; i < nRoles; i++) all += weight[i] > 1 ? weight[i] : 1;
+  int left = nWarps, unset = nRoles - 1;
+  for (int i = 0; i < nRoles; i++) {
+    if (i == rest) continue;
+    unset--;
+    int const w = weight[i] > 1 ? weight[i] : 1;
+    int share = (2 * nWarps * w + all) / (2 * all);
+    if (share < 1) share = 1;
+    int const cap = left - unset - 1;
+    count[i] = share < cap ? share : cap;
+    left -= count[i];
+  }
+  count[rest] = left;
+}
+
 // One block's row of hierPushFlags. Words [0, nGroups) are the push flags; group 0 raises none, so its
 // word keeps the block's chunk count across launches. The rest count launches: the close word those
 // whose local copy and forwards this block has finished, the arrive word those this rank has entered,
@@ -381,7 +461,8 @@ enum ncclSymkKernelId {
   ncclSymkKernelId_AllGather_HierLsaST,
   ncclSymkKernelId_AllGather_HierLsaTmaST,
   ncclSymkKernelId_ReduceScatter_HierLsaLDST,
-  ncclSymkKernelId_AllReduce_HierLsaLDST,
+  ncclSymkKernelId_AllReduce_Hier2LsaLDST,
+  ncclSymkKernelId_AllReduce_Hier3LsaLDST,
 
   ncclSymkKernelId_Count
 };
@@ -402,7 +483,7 @@ constexpr char const* ncclSymKernelStr[] = {
   "AllGather_Ring_LL128", "ReduceScatter_Ring_LL128", "Broadcast_Ring_LL128", "Reduce_Ring_LL128", "AlltoAll_LL",
   // RCCL kernels, which follow NCCL's
   "AllGather_RailRing_LsaST", "AllGather_HierLsaST", "AllGather_HierLsaTmaST", "ReduceScatter_HierLsaLDST",
-  "AllReduce_HierLsaLDST"
+  "AllReduce_Hier2LsaLDST", "AllReduce_Hier3LsaLDST"
 };
 
 // Per-channel view of the finalized topology ring for this rank. index is this rank's position in the ring when rank
@@ -475,6 +556,9 @@ struct ncclSymkDevComm {
   // Ranks sharing one physical device, so a hierarchical kernel can tell the on-package half of the
   // LSA team from the cross-package half. 0 when the comm does not decompose that way.
   int hierScaleInSize;
+  // Ranks sharing one host, a whole number of packages, so the three-level AllReduce can tell the in-node half of
+  // the cross-package traffic from the rails between nodes. 0 when the comm does not decompose that way.
+  int hierNodeSize;
   // Per block of the hierarchical AllGather, a row of flags, one per package group, that the pushing
   // block on another rank raises after each chunk.
   ncclDevResourceHandle hierPushFlags;
@@ -653,7 +737,8 @@ inline int ncclSymkHierMaxBlocksLimit(enum ncclSymkKernelId kernelId) {
   case ncclSymkKernelId_AllGather_HierLsaTmaST:
     return ctas > 0 && ctas < ncclSymkAgHierTmaMaxBlocks ? ctas : ncclSymkAgHierTmaMaxBlocks;
   case ncclSymkKernelId_ReduceScatter_HierLsaLDST:
-  case ncclSymkKernelId_AllReduce_HierLsaLDST:
+  case ncclSymkKernelId_AllReduce_Hier2LsaLDST:
+  case ncclSymkKernelId_AllReduce_Hier3LsaLDST:
     return ctas > 0 ? ctas : ncclSymkHierMaxBlocks;
   default:
     return 0;

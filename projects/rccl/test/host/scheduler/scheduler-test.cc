@@ -2836,7 +2836,7 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_HierKernel_LaunchTuningReaches
   scene.comm->symkState.kcomm.hierChunkSize = 128 << 10;
   ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
   task.func = ncclFuncAllReduce;
-  task.devFuncId = ncclSymkKernelId_AllReduce_HierLsaLDST;
+  task.devFuncId = ncclSymkKernelId_AllReduce_Hier2LsaLDST;
   task.datatype = ncclFloat32;
   task.count = 1024;
   ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
@@ -2844,7 +2844,7 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_HierKernel_LaunchTuningReaches
   int seenBlocks = 0;
   ScopedHook tuning(g_symkHierLaunchTuning, [&](struct ncclComm*, enum ncclSymkKernelId kernelId, size_t nBytes,
                                                 int nBlocks, struct ncclSymkHierTuning* tuned) {
-    EXPECT_EQ(kernelId, ncclSymkKernelId_AllReduce_HierLsaLDST);
+    EXPECT_EQ(kernelId, ncclSymkKernelId_AllReduce_Hier2LsaLDST);
     seenBytes = nBytes;
     seenBlocks = nBlocks;
     *tuned = ncclSymkHierTuning{nBlocks, 512, true, 32 << 10};

@@ -75,7 +75,8 @@ constexpr ncclSymkKernelMask kernelMask_AR =
   1ull << ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST | 1ull << ncclSymkKernelId_AllReduce_Ring_Simple |
   1ull << ncclSymkKernelId_AllReduce_Tree_Simple | 1ull << ncclSymkKernelId_AllReduce_Ring_LL |
   1ull << ncclSymkKernelId_AllReduce_Tree_LL | 1ull << ncclSymkKernelId_AllReduce_Ring_LL128 |
-  1ull << ncclSymkKernelId_AllReduce_Tree_LL128 | 1ull << ncclSymkKernelId_AllReduce_HierLsaLDST;
+  1ull << ncclSymkKernelId_AllReduce_Tree_LL128 | 1ull << ncclSymkKernelId_AllReduce_Hier2LsaLDST |
+  1ull << ncclSymkKernelId_AllReduce_Hier3LsaLDST;
 
 constexpr ncclSymkKernelMask kernelMask_RS =
   1ull << ncclSymkKernelId_ReduceScatter_LD | 1ull << ncclSymkKernelId_ReduceScatter_LDMC |
@@ -131,7 +132,8 @@ constexpr ncclSymkKernelMask kernelMask_ReduceScatterGin = kernelMask_GinOnly & 
 constexpr ncclSymkKernelMask kernelMask_Hier = 1ull << ncclSymkKernelId_AllGather_HierLsaST |
                                                1ull << ncclSymkKernelId_AllGather_HierLsaTmaST |
                                                1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST |
-                                               1ull << ncclSymkKernelId_AllReduce_HierLsaLDST;
+                                               1ull << ncclSymkKernelId_AllReduce_Hier2LsaLDST |
+                                               1ull << ncclSymkKernelId_AllReduce_Hier3LsaLDST;
 
 constexpr ncclSymkKernelMask kernelMask_Symk = (kernelMask_AG | kernelMask_AR | kernelMask_RS) & ~kernelMask_Genk;
 
@@ -487,6 +489,23 @@ static int computeHierScaleInSize(struct ncclComm* comm) {
   return size;
 }
 
+// Ranks per host when every host holds an equal run of consecutive ranks, a whole number of packages; 0 otherwise.
+// A comm on one host is one node.
+static int computeHierNodeSize(struct ncclComm* comm, int scaleIn) {
+  struct ncclPeerInfo* peerInfo = comm->peerInfo;
+  if (peerInfo == nullptr || scaleIn <= 0) return 0;
+
+  int size = 1;
+  while (size < comm->nRanks && peerInfo[size].hostHash == peerInfo[0].hostHash) size++;
+  if (comm->nRanks % size != 0 || size % scaleIn != 0) return 0;
+
+  for (int r = 1; r < comm->nRanks; r++) {
+    if ((peerInfo[r].hostHash == peerInfo[r - 1].hostHash) != (r % size != 0)) return 0;
+  }
+  INFO(NCCL_INIT, "Symmetric hierarchical node size = %d (nRanks %d)", size, comm->nRanks);
+  return size;
+}
+
 // Packages the hierarchical kernels (AllGather, ReduceScatter and AllReduce) span, or 0 where they can't run: they
 // need gfx1250 in partition mode and an LSA team of at least two equal packages, so there is a cross-package hop to
 // save.
@@ -535,13 +554,21 @@ bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kerne
     }
     return true;
   }
-  case ncclSymkKernelId_AllReduce_HierLsaLDST: {
+  case ncclSymkKernelId_AllReduce_Hier2LsaLDST:
+  case ncclSymkKernelId_AllReduce_Hier3LsaLDST: {
     if (!ncclSymkHierAvailable(comm)) return false;
     bool big = nBytes > (size_t(64) << 20);
-    tuning->blocks = big ? 88 : 64;
-    tuning->threads = big ? ncclSymkHierArMaxThreads : ncclSymkMaxThreads;
     tuning->pipeline = big;
-    size_t chunkBytes = big ? 32 << 10 : 128 << 10;
+    size_t chunkBytes;
+    if (kernelId == ncclSymkKernelId_AllReduce_Hier3LsaLDST) {
+      tuning->blocks = nBytes > (size_t(256) << 20) ? 88 : 64;
+      tuning->threads = ncclSymkMaxThreads;
+      chunkBytes = 32 << 10;
+    } else {
+      tuning->blocks = big ? 88 : 64;
+      tuning->threads = big ? ncclSymkHierArMaxThreads : ncclSymkMaxThreads;
+      chunkBytes = big ? 32 << 10 : 128 << 10;
+    }
     tuning->chunkBytes = ncclSymkHierFitChunk(comm, chunkOverride > 0 ? chunkOverride : chunkBytes);
     int64_t pipelineOverride = ncclParamSymHierPipeline();
     if (pipelineOverride >= 0) tuning->pipeline = pipelineOverride != 0;
@@ -565,6 +592,7 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     }
 
     symk->kcomm.hierScaleInSize = computeHierScaleInSize(comm);
+    symk->kcomm.hierNodeSize = computeHierNodeSize(comm, symk->kcomm.hierScaleInSize);
     symk->kcomm.hierMaxChunkBytes = static_cast<uint32_t>(ncclSymkHierChunkBytes());
     int hierBlocks = ncclSymkHierRows();
     symk->hierMaxBlocks = hierBlocks;
@@ -926,8 +954,11 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   }
 
   if (ncclSymkHierGroups(comm) == 0) kmask &= ~kernelMask_Hier;
+  // Three levels need whole nodes of packages.
+  if (comm->symkState.kcomm.hierNodeSize == 0) kmask &= ~(1ull << ncclSymkKernelId_AllReduce_Hier3LsaLDST);
   if (red != ncclDevSum || (ty != ncclFloat32 && ty != ncclBfloat16)) {
-    kmask &= ~(1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST | 1ull << ncclSymkKernelId_AllReduce_HierLsaLDST);
+    kmask &= ~(1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST | 1ull << ncclSymkKernelId_AllReduce_Hier2LsaLDST |
+               1ull << ncclSymkKernelId_AllReduce_Hier3LsaLDST);
   }
   return kmask;
 }
