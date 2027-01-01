@@ -512,6 +512,7 @@ fn dma_buf_metadata_size_is_retried_with_owned_storage() {
 fn export_owns_the_returned_descriptor_on_success_and_failure() {
     use std::io::Read;
     use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
 
     for errno in [None, Some(errno::EIO)] {
         let (mut observer, returned_stream) = UnixStream::pair().unwrap();
@@ -534,8 +535,36 @@ fn export_owns_the_returned_descriptor_on_success_and_failure() {
         } else {
             assert_eq!(result.unwrap_err().raw_os_error(), errno);
         }
-        // Observe closure of the underlying socket. Another test may reopen
-        // the same integer fd immediately after it is released.
+        // EOF observes closure independently of descriptor-number reuse.
+        // Concurrent forks can retain a peer copy until their child exits.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut descriptor = libc::pollfd {
+            fd: observer.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "returned DMA-BUF descriptor stayed open"
+            );
+            let timeout_ms = i32::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap();
+            // SAFETY: The pointer refers to one initialized, writable pollfd,
+            // and observer keeps its file descriptor open through the call.
+            let ready = unsafe { libc::poll(&raw mut descriptor, 1, timeout_ms) };
+            if ready >= 0 {
+                break ready;
+            }
+            let error = io::Error::last_os_error();
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::Interrupted,
+                "poll failed: {error}"
+            );
+        };
+        assert_eq!(ready, 1, "returned DMA-BUF descriptor stayed open");
+        assert_ne!(descriptor.revents & (libc::POLLIN | libc::POLLHUP), 0);
         let mut byte = [0];
         assert_eq!(observer.read(&mut byte).unwrap(), 0);
     }

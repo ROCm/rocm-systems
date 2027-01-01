@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 
@@ -61,7 +61,8 @@ def check_mirror(source: Path) -> None:
 
 def rust_probe(c_lines: list[str]) -> str:
     source = [
-        "#[path = " + json.dumps(str(BINDINGS)) + "] mod abi;",
+        "//! Compare the AMDF C and Rust ABI records.",
+        '#[path = "amdf.rs"] mod abi;',
         "use abi::*;",
         "use std::mem::{align_of, size_of, MaybeUninit};",
         "fn field<T>(name: &str, base: *const u8, pointer: *const T) {",
@@ -110,15 +111,19 @@ def rust_probe(c_lines: list[str]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--hrx-system", type=Path, help="verify against this HRX System checkout")
-    source.add_argument("--c-probe", type=Path, help="use the C layout probe built by CMake")
+    parser.add_argument("--hrx-system", type=Path, help="verify against this HRX System checkout")
+    parser.add_argument("--c-probe", type=Path, help="use the C layout probe built by CMake")
+    parser.add_argument(
+        "--work-dir", type=Path, help="existing directory for temporary probe files"
+    )
+    parser.add_argument("--rustc-cwd", type=Path, help="working directory for the Rust compiler")
     args = parser.parse_args()
     headers = HEADERS
     if args.hrx_system:
         headers = args.hrx_system.resolve() / "libamdf/include"
         check_mirror(headers / "amdf")
-    with tempfile.TemporaryDirectory(prefix="rocddi-amdf-layout-") as temporary:
+    work_dir = args.work_dir.resolve() if args.work_dir else None
+    with tempfile.TemporaryDirectory(prefix="rocddi-amdf-layout-", dir=work_dir) as temporary:
         output = Path(temporary)
         c_binary = output / ("c_layout.exe" if os.name == "nt" else "c_layout")
         rust_binary = output / ("rust_layout.exe" if os.name == "nt" else "rust_layout")
@@ -132,17 +137,36 @@ def main() -> int:
             raise ValueError(
                 f"expected {EXPECTED_RECORDS} AMDF ABI records, got {len(c_lines)}"
             )
+        shutil.copyfile(BINDINGS, output / "amdf.rs")
         rust_source.write_text(rust_probe(c_lines))
+        flags = os.environ.get("CARGO_ENCODED_RUSTFLAGS", "")
+        rustc = [os.environ.get("RUSTC", "rustc"), *(flags.split("\x1f") if flags else [])]
+        # Keep a predictable executable even when the build requests extra outputs.
         run(
             [
-                os.environ.get("RUSTC", "rustc"),
+                *rustc,
                 "--edition=2024",
-                str(rust_source),
+                "--crate-type=bin",
+                "--emit=link",
+                "-Cextra-filename=",
                 "-o",
                 str(rust_binary),
-            ]
+                str(rust_source),
+            ],
+            cwd=args.rustc_cwd,
         )
-        rust_lines = run([str(rust_binary)]).splitlines()
+        environment = None
+        if sys.platform == "linux":
+            # The probe may link Rust's shared libraries with -Cprefer-dynamic.
+            # Use the compile working directory for relative sysroots and flags.
+            cwd = args.rustc_cwd or Path.cwd()
+            libdir = run([*rustc, "--print=target-libdir"], cwd=cwd).rstrip("\n")
+            library_paths = [str((cwd / libdir).absolute())]
+            environment = os.environ.copy()
+            if existing := environment.get("LD_LIBRARY_PATH"):
+                library_paths.append(existing)
+            environment["LD_LIBRARY_PATH"] = os.pathsep.join(library_paths)
+        rust_lines = run([str(rust_binary)], environment).splitlines()
     if c_lines != rust_lines:
         differences = difflib.unified_diff(
             c_lines, rust_lines, fromfile="C headers",
