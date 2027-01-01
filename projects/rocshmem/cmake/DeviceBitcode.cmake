@@ -123,6 +123,9 @@ if(MPI_CXX_FOUND)
   endforeach()
 endif()
 
+# The OFI backend uses internal ofi_core.hpp instead of <rdma/fabric.h>, so
+# no libfabric install is required at build time for device bitcode either.
+
 # Include paths alone, for other device-only compiles (e.g. test mocks).
 set(BITCODE_INCLUDE_FLAGS ${BITCODE_COMPILE_FLAGS_BASE})
 list(FILTER BITCODE_INCLUDE_FLAGS INCLUDE REGEX "^-I")
@@ -155,6 +158,13 @@ if(USE_RO)
   list(APPEND BITCODE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/reverse_offload/backend_ro.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/reverse_offload/context_ro_device.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/reverse_offload/queue.cpp
+  )
+endif()
+
+if(USE_RO_OFI)
+  list(APPEND BITCODE_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/reverse_offload_ofi/context_ro_ofi_device.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/reverse_offload/queue.cpp
   )
 endif()
