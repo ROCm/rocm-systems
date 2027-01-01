@@ -4106,6 +4106,30 @@ rsmi_status_t rsmi_compute_process_info_get(rsmi_process_info_t* procs, uint32_t
     return amd::smi::ErrnoToRsmiStatus(err);
   }
 
+  // GetProcessInfo() only writes the PID and PASID. Fill in the usage fields
+  // so callers do not read whatever their buffer held before the call.
+  if (procs != nullptr) {
+    std::unordered_set<uint64_t> gpu_set;
+    for (const auto& kfd_node : amd::smi::RocmSMI::getInstance().kfd_node_map()) {
+      gpu_set.insert(kfd_node.first);
+    }
+
+    const uint32_t procs_written = std::min(*num_items, procs_found);
+    for (uint32_t i = 0; i < procs_written; ++i) {
+      rsmi_process_info_t usage = {};
+      // Usage can be unreadable, usually because the process exited after it
+      // was listed. Keep its entry and report no usage.
+      if (amd::smi::GetProcessInfoForPID(procs[i].process_id, &usage, &gpu_set) != 0) {
+        usage.vram_usage = 0;
+        usage.sdma_usage = 0;
+        usage.cu_occupancy = CU_OCCUPANCY_INVALID;
+      }
+      procs[i].vram_usage = usage.vram_usage;
+      procs[i].sdma_usage = usage.sdma_usage;
+      procs[i].cu_occupancy = usage.cu_occupancy;
+    }
+  }
+
   if (procs && *num_items < procs_found) {
     return RSMI_STATUS_INSUFFICIENT_SIZE;
   }
