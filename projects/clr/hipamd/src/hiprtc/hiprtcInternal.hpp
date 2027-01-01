@@ -53,6 +53,19 @@ template <typename T> inline std::string ToString(T* v) {
   return ss.str();
 };
 
+// A char* argument is an output buffer of the application (hiprtcGetCode, hiprtcGetProgramLog,
+// hiprtcGetBitcode), the input strings are const char*. The buffer is not a string, and it is
+// not written yet: print its address and never its content.
+inline std::string ToString(char* v) {
+  std::ostringstream ss;
+  if (v == nullptr) {
+    ss << "<null>";
+  } else {
+    ss << static_cast<const void*>(v);
+  }
+  return ss.str();
+}
+
 inline std::string ToString() { return (""); }
 
 template <typename T, typename... Args> inline std::string ToString(T first, Args... args) {

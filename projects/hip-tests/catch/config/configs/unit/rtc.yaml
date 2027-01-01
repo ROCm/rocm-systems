@@ -27,6 +27,18 @@ rtc:
   Unit_hipStreamCaptureRtc:
     <<: *level_default
     tags: [integration]
+  Unit_hiprtc_LogLevel_OutputBufferNotRead_Probe:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, nvidia]
+      reason: "AMD_LOG_LEVEL is the log of the AMD runtime; the test uses mmap and is compiled only for AMD Linux."
+    tags: [compile]
+  Unit_hiprtc_LogLevel_OutputBufferNotRead:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, nvidia]
+      reason: "AMD_LOG_LEVEL is the log of the AMD runtime; the test uses mmap and is compiled only for AMD Linux."
+    tags: [compile]
   Unit_hiprtc_includepath:
     <<: *level_default
     tags: [link]

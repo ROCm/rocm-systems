@@ -62,6 +62,7 @@ if(UNIX)
        RtcFunctions.cpp
        RtcUtility.cpp
        hiprtcComplrOptnTesting.cc
+       hiprtcLogOutputBuffer.cc
        hiprtcUnnamedProgram.cc)
 endif()
 
