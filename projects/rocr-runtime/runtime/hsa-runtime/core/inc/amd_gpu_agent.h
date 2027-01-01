@@ -775,16 +775,31 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief AQL queues for cache management and blit compute usage.
   enum QueueEnum {
-    QueueUtility,     // Cache management and device to {host,device} blit compute
-    QueueBlitOnly,    // Host to device blit
-    QueuePCSampling,  // Dedicated high priority queue for PC Sampling
+    QueueCacheInvalidate,  // Code-cache invalidation PM4 and the CP firmware caps probe, kept
+                           // off any queue a blit copy can hold a dependency-gated barrier on,
+                           // so neither queues behind one. Created on first use only; see
+                           // CacheInvalidateQueue().
+    QueueUtility,          // Device to {host,device} blit compute, and the users of
+                           // QueueCacheInvalidate when it cannot be created
+    QueueBlitOnly,         // Host to device blit
+    QueuePCSampling,       // Dedicated high priority queue for PC Sampling
     QueueCount
   };
 
   lazy_ptr<core::Queue> queues_[QueueCount];
 
-  // @brief The CP firmware's capabilities, read from the utility queue's caps once, on first
-  // query.
+  // @brief The queue code-cache invalidation and the CP firmware caps probe run on:
+  // QueueCacheInvalidate, created on first use, or QueueUtility if that creation fails (for
+  // example when user queues have used up the queue count), which is where both ran before they
+  // had a queue of their own.
+  core::Queue* CacheInvalidateQueue() const;
+
+  // @brief Set once QueueCacheInvalidate creation has failed, so later users go straight to
+  // QueueUtility instead of retrying the creation on every call.
+  mutable std::atomic<bool> cache_invalidate_queue_failed_{false};
+
+  // @brief The CP firmware's capabilities, read once, on first query, from the caps of the queue
+  // CacheInvalidateQueue() returns.
   uint32_t CpFirmwareCaps() const;
   mutable std::once_flag cp_caps_once_;
   mutable uint32_t cp_caps_ = 0;

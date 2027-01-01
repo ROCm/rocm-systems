@@ -1125,6 +1125,20 @@ void GpuAgent::InitDma() {
     return queue;
   };
 
+  // A dedicated queue for code-cache invalidation PM4s, so one never has to queue behind a
+  // copy's dependency-gated barrier on QueueUtility: a lazily-constructed kernel blit submits
+  // its invalidation during Initialize(), from inside an ordinary copy call, and a code-object
+  // load submits one too; neither invalidation can stall on another caller's pending
+  // dependency unless this queue could not be created (see CacheInvalidateQueue()). A
+  // code-object load that copies its segment with DmaCopy still runs that copy on QueueUtility.
+  // The CP firmware caps probe (CpFirmwareCaps()) runs here for the same reason.
+  // Created on first use rather than in QueueCreate, but every code-object load, every kernel
+  // blit initialization and the first HSA_AMD_AGENT_INFO_AQL_EXTENSIONS query use it, so in
+  // practice nearly every process that uses a GPU creates it: one more user-mode compute queue
+  // per GPU (ring, doorbell, MQD and a CWSR save area for each XCC), which counts toward the
+  // device's active compute-queue count for oversubscription even while idle.
+  queues_[QueueCacheInvalidate].reset([queue_lambda]() { return queue_lambda(); });
+
   // Enable profiling on the internal blit copy queues right after creation to avoid
   // having to unmap and remap the queue for CP FW to re-read the queue properties when
   // profiling is later turned on. If profiling is disabled later on these queues, then
@@ -2892,6 +2906,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
       status = DmaCopyBatchFallback(ops[i], dep_signals);
       if (status != HSA_STATUS_SUCCESS)
         return status;
+      AMD::BlitCallScope::MarkSubmitted();
       continue;
     }
 
@@ -2939,6 +2954,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
                                                 op.signal.addr, op.signal.operation, op.signal.data,
                                                 dep_signals, out_signal);
       if (status != HSA_STATUS_SUCCESS) return status;
+      AMD::BlitCallScope::MarkSubmitted();
       continue;
     }
 
@@ -2965,6 +2981,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
           if (sig) sig->DestroySignal();
         return status;
       }
+      AMD::BlitCallScope::MarkSubmitted();
       wait_deps.push_back(chain[0]);
       op_deps = &wait_deps;
     }
@@ -3027,6 +3044,8 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
 
     // Fan-out ops may have partially submitted; the chain is leaked.
     if (status != HSA_STATUS_SUCCESS) return status;
+    // A later shader-blit op of this call must not fail once this one is on a queue.
+    AMD::BlitCallScope::MarkSubmitted();
     if (!has_ws) continue;
 
     signal_deps.push_back(chain[1]);
@@ -3614,12 +3633,14 @@ hsa_status_t GpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
 }
 
 // CP FW writes amd_queue_t::caps only once it has processed a packet on the queue, so the first
-// query runs an empty barrier-AND on the utility queue and reads the bits there.
+// query runs an empty barrier-AND and reads the bits there. The probe runs on the cache
+// invalidation queue, not QueueUtility: a dependency-gated blit barrier already queued on
+// QueueUtility would hold this wait open until the dependency resolves.
 uint32_t GpuAgent::CpFirmwareCaps() const {
   std::call_once(cp_caps_once_, [this]() {
     core::unique_signal_ptr completion(new core::DefaultSignal(1));
     if (!completion->IsValid()) return;
-    core::Queue* queue = (*queues_[QueueUtility]).get();
+    core::Queue* queue = CacheInvalidateQueue();
     hsa_queue_t& hsa_queue = queue->amd_queue_.hsa_queue;
     const uint64_t index = queue->AddWriteIndexAcqRel(1);
     while (index - queue->LoadReadIndexRelaxed() >= hsa_queue.size) {
@@ -3750,7 +3771,8 @@ hsa_status_t GpuAgent::QueueCreate(size_t size, hsa_queue_type32_t queue_type, u
 
   // Ensure utility queue has been created.
   // Deferring longer risks exhausting queue count before ISA upload and invalidation capability is
-  // ensured.
+  // ensured. QueueCacheInvalidate is deliberately not created here: it costs a hardware queue per
+  // process, and CacheInvalidateQueue() falls back to this queue if it cannot be created later.
   queues_[QueueUtility].touch();
 
   bool dev_mem_queue_descriptor = (flags & HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR) != 0;
@@ -4537,8 +4559,28 @@ void GpuAgent::InvalidateCodeCaches(void *ptr, size_t size) {
     cache_inv[3] = PM4_ACQUIRE_MEM_DW3_COHER_SIZE_HI(0xFF);
   }
 
-  // Submit the command to the utility queue and wait for it to complete.
-  queues_[QueueUtility]->ExecutePM4(cache_inv, cache_inv_size_dw * sizeof(uint32_t));
+  // Submit the command to the dedicated cache-invalidation queue and wait for it to complete.
+  // That queue never carries a blit's dependency-gated barrier, so this wait cannot be held
+  // open by an unrelated caller's pending dependency.
+  CacheInvalidateQueue()->ExecutePM4(cache_inv, cache_inv_size_dw * sizeof(uint32_t));
+}
+
+core::Queue* GpuAgent::CacheInvalidateQueue() const {
+  if (!cache_invalidate_queue_failed_.load(std::memory_order_acquire)) {
+    try {
+      return (*queues_[QueueCacheInvalidate]).get();
+    } catch (const std::exception& e) {
+      // AMD::hsa_exception (queue count, KFD queue create) and std::bad_alloc (ring buffer
+      // allocation in the AqlQueue constructor) both mean the queue could not be created. The
+      // lazy_ptr keeps its constructor after a throw, so without this flag every later user
+      // would retry the creation.
+      cache_invalidate_queue_failed_.store(true, std::memory_order_release);
+      LogWarning(rocr::LOG_QUEUE,
+                 "Code-cache invalidation queue creation failed (%s); using the utility queue",
+                 e.what());
+    }
+  }
+  return (*queues_[QueueUtility]).get();
 }
 
 lazy_ptr<core::Blit>& GpuAgent::GetBlitObject(uint32_t engine_offset) {
