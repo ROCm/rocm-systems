@@ -118,6 +118,9 @@ TEST(TransportTest, CollNetSendSetup) {
   // --- Setup comm ---
   ncclPeerInfo peerInfo[3] = {};
   auto comm = MakeSetupComm(nranks, nNodes, peerInfo);
+  // rcclNoteSendSetup records the send connector here.
+  ncclSharedResources sharedRes = {};
+  comm->sharedRes = &sharedRes;
 
   // --- Setup channel ---
   ncclChannel channel = {};
@@ -169,6 +172,8 @@ TEST(TransportTest, CollNetSendSetup) {
 
   // --- Assert: function should succeed (return false) ---
   ASSERT_FALSE(failed);
+  // A CollNet send is not GPU-produced.
+  EXPECT_EQ(sharedRes.proxySendSetup, 1);
 
   // --- Cleanup ---
   ASSERT_EQ(hipFree(devPeerArrayDevice), hipSuccess);

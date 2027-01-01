@@ -172,6 +172,28 @@ TEST_F(EnqueueMicrotest, FinishPlan_DevFlags_BothOn_SetsBoth) {
   EXPECT_EQ(RCCL_DEV_FLAG_PROFILER | RCCL_DEV_FLAG_PROGRESS, devFlagsAfterFinishPlan(true, true));
 }
 
+// RCCL_DEV_FLAG_GPU_SENDS follows rcclCommGpuSendsOnly() at launch time, not at comm init.
+TEST_F(EnqueueMicrotest, FinishPlan_DevFlags_GpuSends_FollowsTheCommAtEachLaunch) {
+  ScopedHook profiler(g_profilerPluginLoaded, [] { return false; });
+  ncclSharedResources shared{};
+  auto devFlags = [&](int nNodes, int fenceOff) {
+    FinishComm f;
+    f.c()->sharedRes = &shared;
+    f.c()->nNodes = nNodes;
+    f.c()->cheapPostSendFenceOff = fenceOff;
+    f.p()->workBytes = 64;
+    f.addBatches(0, 1, 100);
+    finishPlan(f.c(), f.p());
+    return f.p()->kernelArgs ? f.p()->kernelArgs->devFlags : 0xff;
+  };
+  EXPECT_EQ(RCCL_DEV_FLAG_GPU_SENDS, devFlags(1, RCCL_POST_SEND_FENCE_GPU_SENDS));
+  EXPECT_EQ(0, devFlags(2, RCCL_POST_SEND_FENCE_GPU_SENDS));
+  EXPECT_EQ(0, devFlags(1, RCCL_POST_SEND_FENCE_CHEAP));
+  EXPECT_EQ(0, devFlags(1, RCCL_POST_SEND_FENCE_FULL));
+  shared.proxySendSetup = 1;
+  EXPECT_EQ(0, devFlags(1, RCCL_POST_SEND_FENCE_GPU_SENDS));
+}
+
 TEST_F(EnqueueMicrotest, FinishPlan_OneBatchPerChannel_LandsAtItsOwnSlot) {
   // The core layout contract: with one batch on each of channels 0..2, the first
   // batch of channel c must be at batchZero[c]. funcId identifies which is which.

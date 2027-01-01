@@ -760,6 +760,7 @@ public:
   int peer = -1;
   flags = 0;
   index = -1;
+  bool gpuSends = false;
   if (mode == primsModeDefault) { // Connect to ranks in sendPeers/recvPeers
     // // For send operations, we need an extra warp to overlap the threadfence and the copy
     // this->nworkers = nthreads - (MaxSend > 0 && nthreads >= NCCL_SIMPLE_EXTRA_GROUP_IF_NTHREADS_GE ? WARP_SIZE : 0);
@@ -833,6 +834,9 @@ public:
     stepStoreFree = !anySendConnFifo(channel, sendPeers, nsend, connIndexSend) &&
                     !anyRecvConnFifo(channel, recvPeers, nrecv, connIndexRecv);
 #endif
+    // Every thread scans the same peers, so the whole block takes the same fence.
+    gpuSends = (ncclShmem.args.devFlags & RCCL_DEV_FLAG_GPU_SENDS) &&
+               ncclBlockConnsGpuProduced(channel, sendPeers, nsend, connIndexSend, recvPeers, nrecv, connIndexRecv);
 
     // if (barrierAny(flags & NetDeviceUnpack)) {
     //   flags |= AnyNetDeviceUnpack;
@@ -921,8 +925,10 @@ public:
     }
   }
   // No DWORDX4 builtins: only unregistered collectives (stores to the uncached FIFO) take the cheap fence.
+  // RCCL_POST_SEND_FENCE_GPU_SENDS: see rcclUseCheapPostSendFence(). PAT does not use skip_fence.
   skip_fence = RCCL_USE_CHEAP_POST_SEND_FENCE(
-    ncclShmem.comm.cheapPostSendFenceOff, rcclSimplePostSendRegisteredOrP2p(collWork));
+    ncclShmem.comm.cheapPostSendFenceOff, rcclSimplePostSendRegisteredOrP2p(collWork),
+    rcclSimplePostSendRegisteredOrSendRecv(P2p, collWork), gpuSends);
 }
 
 __forceinline__ __device__ ~Primitives() {
