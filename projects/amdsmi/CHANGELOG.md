@@ -220,6 +220,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amd-smi` failing with "No module named 'amdsmi'" when a version manager or virtualenv shadows `python3`**.
+  - The executable now detects that its interpreter cannot import the amdsmi library and re-execs under a system Python that can (e.g. when mise, asdf or pyenv shadows `python3` while the distro package installed the library for the system Python). Set `AMDSMI_NO_REEXEC=1` to disable the search.
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
 
