@@ -408,14 +408,14 @@ def test_experimental_feature_with_flag_succeeds(monkeypatch, caplog):
 
 @pytest.mark.experimental_feature
 def test_experimental_option_works_with_experimental_before_workload():
-    argv = ["--experimental", "profile", "--pc-sampling", "-n", "test", "--", "./app"]
+    argv = ["--experimental", "profile", "--trace-ml-api", "-n", "test", "--", "./app"]
     args = build_parser(HOME, SUPPORTED_ARCHS, VERSION, argv).parse_args(argv)
-    assert args.pc_sampling
+    assert args.trace_ml_api == []
 
 
 @pytest.mark.experimental_feature
 def test_experimental_option_fails_with_experimental_in_workload(capsys):
-    argv = ["profile", "--pc-sampling", "-n", "test", "--", "./app", "--experimental"]
+    argv = ["profile", "--trace-ml-api", "-n", "test", "--", "./app", "--experimental"]
     with pytest.raises(SystemExit) as exc:
         build_parser(HOME, SUPPORTED_ARCHS, VERSION, argv).parse_args(argv)
     assert exc.value.code == 2
@@ -470,6 +470,34 @@ def test_experimental_action_help_suppression():
 
     # Help should be suppressed
     assert "--test-exp-feature" not in help_text, f"{help_text}"
+
+
+# =============================================================================
+# Tech preview options
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "flag, dest, label",
+    [
+        ("--pc-sampling", "pc_sampling", "PC Sampling"),
+        ("--membw-analysis", "membw_analysis", "Memory Bandwidth Analysis"),
+    ],
+)
+def test_tech_preview_option_parses_without_experimental(caplog, flag, dest, label):
+    argv = ["profile", flag, "-n", "test", "--", "./app"]
+    args = build_parser(HOME, SUPPORTED_ARCHS, VERSION, argv).parse_args(argv)
+    assert getattr(args, dest)
+    assert label in caplog.text
+    assert "tech preview" in caplog.text.lower()
+    assert "deprecation cycle" in caplog.text.lower()
+
+
+def test_tech_preview_options_in_default_help(capsys):
+    output = help_text(HOME, ["profile"], capsys)
+    assert "--pc-sampling" in output
+    assert "--membw-analysis" in output
+    assert "TECH PREVIEW:" in output
 
 
 # =============================================================================
