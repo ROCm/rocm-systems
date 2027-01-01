@@ -20,6 +20,7 @@
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/dbt/binary_translator.h"
 #include "rocjitsu/code/dbt/binary_translator_internal.h"
+#include "rocjitsu/code/dbt/generated/legalization_types.h"
 #include "rocjitsu/code/dbt/kernel_descriptor_translator.h"
 #include "rocjitsu/code/dbt/legalization/gfx1250_b0_to_a0.h"
 #include "rocjitsu/code/dbt/semantic/rules.h"
@@ -39,6 +40,8 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -1164,6 +1167,97 @@ TEST(BinaryTranslatorE2E, LegacyCacheAtomicAddRequiresSemanticExpansion) {
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
                                    "no expansion rule is implemented"))
       << diagnostics;
+}
+
+TEST(BinaryTranslatorE2E, CdnaFlatPackedAtomicAddToRdna4RequiresSemanticExpansion) {
+  // MI300X (CDNA3) and MI350X (CDNA4) honor MODE.FP16_64_DENORM when FLAT_ATOMIC_PK_ADD_*
+  // targets the LDS aperture (SEG=0), whereas RDNA4 preserves subnormals across FLAT-to-LDS.
+  // Non-returning default-temporal GLOBAL packed adds (SEG=2, SC0=0, NT=0) preserve subnormals
+  // on both GPUs and lower directly to RDNA4 VGLOBAL, while FLAT (SEG=0) and returning/NT
+  // GLOBAL forms remain gated for semantic expansion.
+  auto rdna4_decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
+  ASSERT_NE(rdna4_decoder, nullptr);
+  for (bool bf16 : {false, true}) {
+    const uint16_t op = bf16 ? cdna4::kFlatAtomicPkAddBf16Flat : cdna4::kFlatAtomicPkAddF16Flat;
+    const uint16_t expected_vglobal_op =
+        bf16 ? rdna4::kGlobalAtomicPkAddBf16Vglobal : rdna4::kGlobalAtomicPkAddF16Vglobal;
+
+    // 1) FLAT (SEG=0), both non-returning and returning: rejected on CDNA4 -> RDNA4, accepted on
+    // CDNA4 -> CDNA3.
+    for (uint8_t sc0 : {uint8_t{0}, uint8_t{1}}) {
+      const std::array<uint32_t, 2> flat_atomic = cdna4::build_flat(
+          op, {.seg = 0, .sc0 = sc0, .addr = 4, .data = 0, .saddr = 127, .vdst = 6});
+      const std::vector<uint8_t> image = make_minimal_amdgpu_elf_with_descriptor_after_text(
+          {flat_atomic[0], flat_atomic[1], 0xbf810000u});
+      AmdGpuCodeObject source(image.data(), image.size());
+      ASSERT_TRUE(source.is_valid());
+
+      BinaryTranslator to_rdna4(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+      const TranslatedCodeObject rejected = to_rdna4.translate(source);
+      EXPECT_FALSE(rejected.ok());
+      EXPECT_EQ(rejected.elf_bytes, image);
+      EXPECT_TRUE(has_error_containing(rejected, DiagnosticKind::ExpandMissing,
+                                       "no expansion rule is implemented"));
+
+      BinaryTranslator to_cdna3(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
+      const TranslatedCodeObject accepted = to_cdna3.translate(source);
+      EXPECT_TRUE(accepted.ok());
+    }
+
+    // 2) GLOBAL non-returning (SEG=2, SC0=0, NT=0): lowers directly to RDNA4 VGLOBAL.
+    for (uint8_t sc1 : {uint8_t{0}, uint8_t{1}}) {
+      const std::array<uint32_t, 2> global_no_rtn = cdna4::build_flat(
+          op,
+          {.seg = 2, .sc0 = 0, .nt = 0, .sc1 = sc1, .addr = 4, .data = 0, .saddr = 127, .vdst = 6});
+      const std::vector<uint8_t> global_image = make_minimal_amdgpu_elf_with_descriptor_after_text(
+          {global_no_rtn[0], global_no_rtn[1], 0xbf810000u});
+      AmdGpuCodeObject global_source(global_image.data(), global_image.size());
+      ASSERT_TRUE(global_source.is_valid());
+
+      BinaryTranslator to_rdna4(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+      std::vector<uint32_t> lowered_words;
+      to_rdna4.set_trace_callback([&](const TranslationTraceEvent &event) {
+        if (event.source_offset == 0) {
+          ASSERT_NE(event.legalization, nullptr);
+          EXPECT_EQ(event.legalization->action, Action::Lower);
+          EXPECT_EQ(event.legalization->target_opcode, expected_vglobal_op);
+          lowered_words.assign(event.target_words.begin(), event.target_words.end());
+        }
+      });
+      const TranslatedCodeObject translated = to_rdna4.translate(global_source);
+      ASSERT_TRUE(translated.ok())
+          << (translated.diagnostics.empty() ? "" : translated.diagnostics.front().message);
+      const auto expected_vglobal =
+          rdna4::build_vglobal(expected_vglobal_op, {.saddr = 0x7c,
+                                                     .vdst = 6,
+                                                     .scope = static_cast<uint8_t>(sc1 << 1),
+                                                     .th = 0,
+                                                     .vsrc = 0,
+                                                     .vaddr = 4});
+      ASSERT_EQ(lowered_words.size(), expected_vglobal.size());
+      EXPECT_TRUE(std::ranges::equal(lowered_words, expected_vglobal));
+      auto decoded = rdna4_decoder->decode_window(lowered_words);
+      ASSERT_TRUE(decoded.succeeded());
+    }
+
+    // 3) GLOBAL with SC0=1 or NT=1 remains gated until TH separates atomic return from NT.
+    for (const auto &[sc0, nt] :
+         {std::pair{uint8_t{1}, uint8_t{0}}, std::pair{uint8_t{0}, uint8_t{1}}}) {
+      const std::array<uint32_t, 2> gated_global = cdna4::build_flat(
+          op, {.seg = 2, .sc0 = sc0, .nt = nt, .addr = 4, .data = 0, .saddr = 127, .vdst = 6});
+      const std::vector<uint8_t> gated_image = make_minimal_amdgpu_elf_with_descriptor_after_text(
+          {gated_global[0], gated_global[1], 0xbf810000u});
+      AmdGpuCodeObject gated_source(gated_image.data(), gated_image.size());
+      ASSERT_TRUE(gated_source.is_valid());
+
+      BinaryTranslator to_rdna4(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+      const TranslatedCodeObject rejected = to_rdna4.translate(gated_source);
+      EXPECT_FALSE(rejected.ok());
+      EXPECT_EQ(rejected.elf_bytes, gated_image);
+      EXPECT_TRUE(has_error_containing(rejected, DiagnosticKind::ExpandMissing,
+                                       "no expansion rule is implemented"));
+    }
+  }
 }
 
 TEST(BinaryTranslatorE2E, Gfx950L2WritebackToGfx1100RequiresSemanticExpansion) {

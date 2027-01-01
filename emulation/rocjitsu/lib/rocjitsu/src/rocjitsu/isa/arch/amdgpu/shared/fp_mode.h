@@ -181,9 +181,10 @@ template <bool Bf16>
 } // namespace detail
 
 /// @brief Add packed F16/BF16 components using float-memory-atomic policy.
-/// @details CDNA5 ISA chapter 12 fixes rounding to nearest-even and specifies
-/// NaN selection. FP16_OVFL applies to VALU results, not memory atomics. The
-/// caller supplies DS input/output denormal controls, or 3 for no flushing.
+/// @details Rounding is fixed to nearest-even; VALU FP16_OVFL and CU TRAPSTS do
+/// not apply (qualified on MI300X gfx942 and MI350X gfx950). The caller supplies
+/// LDS input/output denormal controls (DS and pre-GFX12 FLAT-to-LDS), or 3 for
+/// L2/global and GFX12 FLAT-to-LDS requests.
 [[gnu::always_inline]] inline uint32_t atomic_add_packed_16(uint32_t old_val, uint32_t src_val,
                                                             bool bf16, uint32_t denorm_mode,
                                                             bool source_nan_first = false) {

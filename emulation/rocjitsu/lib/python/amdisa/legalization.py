@@ -595,10 +595,27 @@ class LegalizationGenerator:
             memory_f32_add = src_rec.mnemonic.startswith(
                 ('BUFFER_ATOMIC_', 'FLAT_ATOMIC_', 'GLOBAL_ATOMIC_')
             ) and src_rec.mnemonic.endswith(('_ADD_F32', '_FADD'))
-            incompatible_add_policy = memory_f32_add and (
-                self._profiles[src_isa].scalar_atomic_denorm_modes('fadd', 4, ds=False)
-                != self._profiles[dst_isa].scalar_atomic_denorm_modes(
-                    'fadd', 4, ds=False
+            # CDNA FLAT and GLOBAL share opcodes 78/82 in the FLAT encoding family.
+            # The opcode-only table defaults to Expand because SEG=0 (FLAT) can reach
+            # LDS under different subnormal policies; BinaryTranslator::lookup_legalization
+            # inspects SEG/SC0/NT and lets non-returning default-temporal GLOBAL
+            # (SEG=2, SC0=NT=0) lower to VGLOBAL when global policies match.
+            flat_packed_add = src_rec.mnemonic.startswith('FLAT_ATOMIC_PK_ADD_')
+            incompatible_add_policy = (
+                memory_f32_add
+                and (
+                    self._profiles[src_isa].scalar_atomic_denorm_modes(
+                        'fadd', 4, ds=False
+                    )
+                    != self._profiles[dst_isa].scalar_atomic_denorm_modes(
+                        'fadd', 4, ds=False
+                    )
+                )
+            ) or (
+                flat_packed_add
+                and (
+                    self._profiles[src_isa].packed_atomic_denorm_modes(ds=False)
+                    != self._profiles[dst_isa].packed_atomic_denorm_modes(ds=False)
                 )
             )
             if incompatible_add_policy:

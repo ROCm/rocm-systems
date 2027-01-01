@@ -790,6 +790,7 @@ void FlatAtomicPkAddF16Flat::execute_impl(amdgpu::Wavefront &wf) {
   d->is_load = (inst_.sc0 != 0);
   d->atomic_op = amdgpu::AtomicOp::PK_ADD_F16;
   d->atomic_source_nan_first = true;
+  d->packed_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->wait_counter_type = amdgpu::WaitCounterType::VMCNT;
   d->mtype = amdgpu::mtype_from_flags_gfx940(inst_.sc0, inst_.sc1, inst_.nt);
   d->non_temporal = inst_.nt;
@@ -913,6 +914,7 @@ void FlatAtomicPkAddBf16Flat::execute_impl(amdgpu::Wavefront &wf) {
   d->is_load = (inst_.sc0 != 0);
   d->atomic_op = amdgpu::AtomicOp::PK_ADD_BF16;
   d->atomic_source_nan_first = true;
+  d->packed_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->wait_counter_type = amdgpu::WaitCounterType::VMCNT;
   d->mtype = amdgpu::mtype_from_flags_gfx940(inst_.sc0, inst_.sc1, inst_.nt);
   d->non_temporal = inst_.nt;
