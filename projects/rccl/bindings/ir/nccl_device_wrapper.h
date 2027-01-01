@@ -502,6 +502,21 @@ NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank
                                     int isSignal, unsigned int signalId, int signalOp, unsigned long long signalOpArg,
                                     ncclCoopAny const* coop, int givenRelease, int requiredRelease);
 
+/* [RCCL] Experimental armed puts, gfx1250 only: wrappers over the rcclGinArmed* functions in
+ * nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h, which documents them. `channel` and `group`
+ * are the handles ncclGinAnvilArmed{Channel,Group}Create returned; Post's signal is a SignalInc of
+ * `signalId`. Off gfx1250, or in a bitcode built without the Anvil SDMA backend, they send nothing
+ * and return 0 (GroupChannel: null; SendMany zeroes `seqs`). */
+NCCL_IR_EXPORT unsigned long long ncclGinArmedPost_P(ncclGin_C* net, void* channel, ncclWindow_t dstWin,
+                                                    unsigned long long dstOffset, ncclWindow_t srcWin,
+                                                    unsigned long long srcOffset, unsigned long long bytes,
+                                                    unsigned int signalId);
+NCCL_IR_EXPORT unsigned long long ncclGinArmedSend_P(void* channel);
+NCCL_IR_EXPORT int ncclGinArmedDone_P(void* channel, unsigned long long seq);
+NCCL_IR_EXPORT int ncclGinArmedSendMany_P(void* const* channels, int n, unsigned long long* seqs);
+NCCL_IR_EXPORT void* ncclGinArmedGroupChannel_P(void* group, int i);
+NCCL_IR_EXPORT unsigned long long ncclGinArmedGroupSend_P(void* group);
+
 /* ReduceCopy APIs */
 #if defined(__HIPCC__)
 /* [RCCL] This header is not hipified: spell bf16 the HIP way. RCCL's device

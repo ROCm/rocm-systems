@@ -4,14 +4,16 @@
 # See LICENSE.txt for more license information
 
 """GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
-launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
-at init; and the harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
+launchers, the armed puts in 02 and 06 (and their refusals), and 05's pair checks, each in a
+subprocess since the GIN backend environment is read at init; and the harness's GIN_HOST_OPS
+switch and the launchers' rendezvous."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -39,12 +41,7 @@ pytestmark = [
 
 
 def _run_example(backend, example, args=None, env=None):
-    try:
-        mask = rccl_fly.bitcode_gin_backend_mask()
-    except rccl_fly.RcclBitcodeError as exc:
-        pytest.skip(str(exc))
-    if not mask & (1 << int(GIN_TYPES[backend])):
-        pytest.skip(f"bitcode has no {backend} GIN backend")
+    _require_gin_backends(backend)
     nranks = min(8, torch.cuda.device_count())
     # --require: a backend compiled into the bitcode has to come up.
     cmd = [sys.executable, os.path.join(EXAMPLES_DIR, example), "--backends", backend,
@@ -228,12 +225,7 @@ def test_pingpong_two_launchers(tmp_path):
     """02 over two launchers that NCCL_HOSTID makes two hosts, one rank each: proxy runs and only
     node 0 prints the table; lsa, whose peer is outside the LSA team, reports itself unavailable
     instead of storing through a peer pointer it does not have."""
-    try:
-        mask = rccl_fly.bitcode_gin_backend_mask()
-    except rccl_fly.RcclBitcodeError as exc:
-        pytest.skip(str(exc))
-    if not mask & (1 << int(GIN_TYPES["proxy"])):
-        pytest.skip("bitcode has no proxy GIN backend")
+    _require_gin_backends("proxy")
     rendezvous = f"127.0.0.1:{_free_port()}"
     cmds = [[sys.executable, PINGPONG, "--backends", "proxy,lsa", "--nodes", "2",
              "--node-rank", str(n), "--rendezvous", rendezvous, "--sizes", "8,4096",
@@ -249,6 +241,165 @@ def test_pingpong_two_launchers(tmp_path):
     assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
     for log in logs:
         assert "lsa needs both ranks in one LSA team" in log, _report(logs)
+
+
+def _gfx1250():
+    """Armed puts run here (gfx1250 or gfx1250-strict); elsewhere RCCL refuses them."""
+    return torch.cuda.get_device_properties(0).gcnArchName.split(":")[0].startswith("gfx1250")
+
+
+def _section(stdout, name):
+    """The lines one ``== name`` block of 02 or 06 printed, up to the next block."""
+    return stdout.split(f"== {name}", 1)[-1].split("\n== ", 1)[0]
+
+
+def _assert_refused(stdout, name, nranks, refusal, log):
+    part = _section(stdout, name)   # RCCL's banner may come first
+    for rank in range(nranks):
+        assert f"[rank {rank}] UNAVAILABLE" in part, log
+    # RCCL's arch refusal; a bad argument from the ctypes helpers would be InvalidArgument.
+    assert refusal in part and "InvalidUsage" in part, log
+
+
+def test_pingpong_armed(tmp_path):
+    """02's armed column next to sdma: on gfx1250 both run, with their data and signal checks
+    passing; elsewhere RCCL refuses the armed channel and 02 reports armed unavailable."""
+    _require_gin_backends("sdma")
+    out = tmp_path / "armed.json"
+    cmd = [sys.executable, PINGPONG, "--backends", "sdma,armed", "--sizes", "8,4096,1048576",
+           "--lat-budget", "1048576", "--bw-budget", "16777216",
+           "--timeout", str(EXAMPLE_TIMEOUT_S), "--out", str(out)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
+    log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert r.returncode == 0, log
+    results = json.loads(out.read_text())["results"]
+    if _gfx1250():
+        assert "armed lat (us)" in r.stdout and "UNAVAILABLE" not in r.stdout, log
+        assert [row["bytes"] for row in results["armed"]["rows"]] == [8, 4096, 1048576], log
+    else:
+        _assert_refused(r.stdout, "armed", 2, "no armed channel", log)
+        assert "sdma lat (us)" in r.stdout and "armed lat (us)" not in r.stdout, log
+    # The exit code also covers these; check that they ran.
+    for backend, res in results.items():
+        assert res["signals_ok"] is True and res["bad_sizes"] == [], (backend, log)
+
+
+ARMED_EXCHANGE = os.path.join(EXAMPLES_DIR, "06_gin_armed_exchange.py")
+
+
+def test_armed_exchange(tmp_path):
+    """06 on up to 4 GPUs: gin.put, armed send per channel, SendMany and a group, each with its
+    per-destination data check, signal check and armed return-value check. On gfx1250 it needs
+    3 GPUs, so that SendMany and the group have more than one channel. Off gfx1250 put runs and
+    the three armed methods report themselves unavailable on every rank, with RCCL's refusal."""
+    _require_gin_backends("sdma")
+    nranks = min(4, torch.cuda.device_count())
+    if _gfx1250() and nranks < 3:
+        pytest.skip("on gfx1250 needs 3 GPUs: with one peer SendMany and a group have one channel")
+    out = tmp_path / "exchange.json"
+    cmd = [sys.executable, ARMED_EXCHANGE, "--nranks", str(nranks), "--sizes", "8,4096,1048576",
+           "--warmup", "10", "--iters", "200", "--timeout", str(EXAMPLE_TIMEOUT_S),
+           "--out", str(out)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
+    log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert r.returncode == 0, log
+    results = json.loads(out.read_text())["results"]
+    if _gfx1250():
+        assert "UNAVAILABLE" not in r.stdout, log
+        assert sorted(results) == ["group", "many", "put", "send"], log
+        for rows in (res["rows"] for res in results.values()):
+            assert [row["bytes"] for row in rows] == [8, 4096, 1048576], log
+    else:
+        assert list(results) == ["put"], log
+        for method in ("send", "many", "group"):
+            refusal = "no armed group" if method == "group" else "no armed channel"
+            _assert_refused(r.stdout, method, nranks, refusal, log)
+    # The exit code also covers these; check that they ran (rank 0's results).
+    for method, res in results.items():
+        assert res["signals_ok"] is True and res["bad"] == [] and res["misses"] == 0, \
+            (method, log)
+
+
+def test_armed_exchange_refuses_large_puts():
+    """An armed put is at most 128 MiB, and RCCL refuses a larger post, which would leave every
+    rank waiting for it: 06 reports the armed method unavailable on every rank instead, before it
+    creates a communicator."""
+    cmd = [sys.executable, ARMED_EXCHANGE, "--methods", "send", "--nranks", "2",
+           "--sizes", str((128 << 20) + 8), "--timeout", "300"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert r.returncode == 0, log
+    for rank in (0, 1):
+        assert f"[rank {rank}] UNAVAILABLE" in r.stdout, log
+    assert "armed puts are at most 128 MiB" in r.stdout, log
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 3, reason="requires 3 GPUs")
+def test_armed_exchange_partial_refusal():
+    """06 when RCCL refuses a rank's second armed channel after its first opened: every rank
+    reports itself unavailable, closes the channel it holds, and the run ends cleanly. The queue
+    cap counts the backend's own SDMA queues too, so raise it from 1 until a rank gets its first
+    channel and not its second; 06 reports how many were open at the refusal."""
+    _require_gin_backends("sdma")
+    if not _gfx1250():
+        pytest.skip("RCCL refuses armed channels off gfx1250 before it checks the queue cap")
+
+    for cap in range(1, 33):
+        cmd = [sys.executable, ARMED_EXCHANGE, "--methods", "send", "--nranks", "3",
+               "--sizes", "8", "--warmup", "1", "--iters", "10", "--timeout", "300"]
+        r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600,
+                           env=dict(os.environ, RCCL_GIN_ARMED_MAX_QUEUES=str(cap)))
+        log = f"cap {cap}\n{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+        assert r.returncode == 0, log
+        opened = set(re.findall(r"(\d+) of 2 armed channels were open", r.stdout))
+        assert opened, f"no channel refused, so the cap never fell between the two: {log}"
+        if opened != {"0"}:
+            break
+    else:
+        pytest.fail(f"every cap up to 32 refused the first armed channel: {log}")
+    assert "1" in opened, log   # a channel was open when the next was refused
+    for rank in range(3):
+        assert f"[rank {rank}] UNAVAILABLE" in r.stdout, log
+
+
+# argv: example module, ranks, the rank to refuse, rank_main's own arguments as JSON.
+_REFUSE_ONE_RANK = """
+import importlib, json, sys
+import gin_harness as h
+example, nranks, refused, kwargs = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+res = h.run_ranks(importlib.import_module(example).rank_main, nranks, "armed", timeout=120,
+                  rank_env=lambda r: {"RCCL_GIN_ARMED_MAX_QUEUES": "1"} if r == refused else {},
+                  **json.loads(kwargs))
+print("RESULT " + json.dumps({r: [s, str(v)] for r, (s, v) in res.items()}))
+"""
+
+_ONE_REFUSED_ARGS = {
+    "02_gin_pingpong": dict(sizes=[8], lat_budget=8192, bw_budget=8192),
+    "06_gin_armed_exchange": dict(method="send", sizes=[8], warmup=1, iters=10),
+}
+
+
+@pytest.mark.parametrize("refused", [0, 1])
+@pytest.mark.parametrize("example", sorted(_ONE_REFUSED_ARGS))
+def test_armed_one_rank_refused(example, refused):
+    """RCCL refuses one rank its armed channel and gives the other rank one: the refused rank
+    reports itself unavailable and the other stops at the barrier, both well before the timeout."""
+    _require_gin_backends("sdma")
+    if not _gfx1250():
+        pytest.skip("RCCL refuses armed channels on every rank off gfx1250")
+    cmd = [sys.executable, "-c", _REFUSE_ONE_RANK, example, "2", str(refused),
+           json.dumps(_ONE_REFUSED_ARGS[example])]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=300)
+    log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    line = re.search(r"^RESULT (.*)$", r.stdout, re.M)
+    assert r.returncode == 0 and line, log
+    res = json.loads(line[1])
+    status, msg = res[str(refused)]
+    assert status == "unavailable" and "no armed channel" in msg, log
+    status, msg = res[str(1 - refused)]
+    assert status == "error" and "BrokenBarrierError" in msg, log
 
 
 VPOD_PAIR = os.path.join(EXAMPLES_DIR, "05_gin_vpod_pair.py")
@@ -508,3 +659,68 @@ def test_nodes_barrier_abort(monkeypatch):
     assert h._request(addr, "BAR 6 0", 30) == b"GO"
     other.join(30)
     assert got == [b"GO"]
+
+
+def test_worker_unavailable_releases_the_barrier(monkeypatch):
+    """A rank whose backend RCCL refuses alone (e.g. no free SDMA queue) reports itself
+    unavailable and breaks the barrier, so the other ranks stop waiting at it instead of
+    sitting there until --timeout."""
+    h = _harness(monkeypatch)
+    barrier = threading.Barrier(2)
+    results = []
+
+    class Queue:
+        def put(self, item):
+            results.append(item)
+
+    def refused(rank, nranks, uid, backend, barrier):
+        raise h.GinUnavailable(f"rank {rank}: no armed channel")
+
+    waiter = threading.Thread(target=lambda: results.append(_wait_broken(barrier)))
+    waiter.start()
+    h._worker(refused, 1, 2, None, "armed", barrier, Queue(), {}, {})
+    waiter.join(30)
+    assert not waiter.is_alive(), "the other rank is still waiting at the barrier"
+    assert (1, "unavailable", "rank 1: no armed channel") in results
+    assert "broken" in results
+
+
+@pytest.mark.parametrize("example", sorted(_ONE_REFUSED_ARGS))
+def test_refused_rank_does_not_wait_for_the_others(example, monkeypatch):
+    """A rank refused its armed channel gives back what it holds and leaves. It must not call
+    GinRank.close(): comm.destroy() there waits for ranks that RCCL may not have refused, and
+    they are waiting at the barrier for this one."""
+    h = _harness(monkeypatch)
+    calls = []
+
+    class RefusedRank:
+        gin = True
+
+        def __init__(self, *args):
+            pass
+
+        def exchange_peers(self):
+            return [1]
+
+        def open_armed(self, peer):
+            raise h.GinUnavailable("no armed channel")
+
+        def close_armed(self):
+            calls.append("close_armed")
+
+        def close(self):
+            calls.append("close")
+
+    module = importlib.import_module(example)
+    monkeypatch.setattr(module, "GinRank", RefusedRank)
+    with pytest.raises(h.GinUnavailable):
+        module.rank_main(0, 2, None, "armed", threading.Barrier(2), **_ONE_REFUSED_ARGS[example])
+    assert calls == ["close_armed"]
+
+
+def _wait_broken(barrier):
+    try:
+        barrier.wait(timeout=60)
+        return "passed"
+    except threading.BrokenBarrierError:
+        return "broken"

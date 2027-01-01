@@ -820,6 +820,20 @@ internal slot.
         | ``0``: Disable GIN whenever any rank runs on a partition.
         | A communicator with no partitioned rank is unaffected by any value.
 
+    * - | ``RCCL_GIN_ARMED_MAX_QUEUES``
+        | Most SDMA queues a process may hold on a GPU once it creates
+          experimental armed GIN channels (``ncclGinAnvilArmedChannelCreate``,
+          Anvil SDMA backend, gfx1250 only), the GIN backend's own queues
+          included. Each channel takes an SDMA queue of its own, and a gfx1250
+          GPU time-slices all its SDMA queues once it has more than about 12.
+          Creating a channel past the limit fails with ``ncclInvalidUsage``.
+          The limit is checked only when a channel is created: a
+          communicator created afterwards still makes the GIN backend's
+          queues and can take the GPU past it, so create the communicators
+          before the armed channels.
+      - | ``12``: Default.
+        | Any non-negative integer: the limit.
+
     * - | ``RCCL_ALLOW_CROSS_DOMAIN_NIC``
         | On gfx1250, a NIC can only access the memory of the GPU in its own
           PCI domain, and using a NIC from another domain can hang the host.

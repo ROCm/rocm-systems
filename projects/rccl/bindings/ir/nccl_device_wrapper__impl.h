@@ -25,6 +25,10 @@
 // [RCCL] util.h moved to src/ upstream; this file stays at the bindings/ir root.
 #include "src/util.h"
 #include <new>
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+// [RCCL] Experimental armed puts, exported below as ncclGinArmed*_P.
+#include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h"
+#endif
 
 /* ---- FLYDSL_GIN_COMPAT_2327: legacy GIN C wrappers (removed upstream in
  * the NCCL v2.32.6 merge) re-provided as file-local forwarders onto the
@@ -628,6 +632,71 @@ NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank
   ncclGinSignal(net, ncclIrTeam(teamNRanks, teamRank, teamStride), peer, isSignal != 0, (ncclGinSignal_t)signalId,
                 ncclIrSignalOp(signalOp), (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrGivenScope(givenRelease),
                 ncclIrRequiredScope(requiredRelease));
+}
+
+/* [RCCL] Armed puts (gin_anvil_sdma_armed.h). The header's device functions
+ * already return 0 off gfx1250; without the Anvil SDMA backend they are not
+ * compiled, so these return 0 themselves. */
+NCCL_IR_EXPORT unsigned long long ncclGinArmedPost_P(ncclGin_C* net, void* channel, ncclWindow_t dstWin,
+                                                    unsigned long long dstOffset, ncclWindow_t srcWin,
+                                                    unsigned long long srcOffset, unsigned long long bytes,
+                                                    unsigned int signalId) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedPost(*net, (ncclGinAnvilArmedChannel_t)channel, dstWin, (size_t)dstOffset, srcWin,
+                          (size_t)srcOffset, (size_t)bytes, ncclGin_SignalInc{(ncclGinSignal_t)signalId});
+#else
+  (void)net, (void)channel, (void)dstWin, (void)dstOffset, (void)srcWin, (void)srcOffset, (void)bytes,
+      (void)signalId;
+  return 0;
+#endif
+}
+
+NCCL_IR_EXPORT unsigned long long ncclGinArmedSend_P(void* channel) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedSend((ncclGinAnvilArmedChannel_t)channel);
+#else
+  (void)channel;
+  return 0;
+#endif
+}
+
+NCCL_IR_EXPORT int ncclGinArmedDone_P(void* channel, unsigned long long seq) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedDone((ncclGinAnvilArmedChannel_t)channel, (uint64_t)seq) ? 1 : 0;
+#else
+  (void)channel, (void)seq;
+  return 0;
+#endif
+}
+
+NCCL_IR_EXPORT int ncclGinArmedSendMany_P(void* const* channels, int n, unsigned long long* seqs) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedSendMany((const ncclGinAnvilArmedChannel_t*)channels, n, (uint64_t*)seqs);
+#else
+  (void)channels;
+  if (seqs != nullptr) {
+    for (int i = 0; i < n; ++i) seqs[i] = 0;
+  }
+  return 0;
+#endif
+}
+
+NCCL_IR_EXPORT void* ncclGinArmedGroupChannel_P(void* group, int i) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedGroupChannel((ncclGinAnvilArmedGroup_t)group, i);
+#else
+  (void)group, (void)i;
+  return nullptr;
+#endif
+}
+
+NCCL_IR_EXPORT unsigned long long ncclGinArmedGroupSend_P(void* group) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedGroupSend((ncclGinAnvilArmedGroup_t)group);
+#else
+  (void)group;
+  return 0;
+#endif
 }
 
 /* Team accessors: a put needs the WORLD team, which the kernel cannot

@@ -264,6 +264,7 @@ set(SRC_FILES
   include/gin/gin_type_env.h
   include/dv_dlopen.h
   include/gin/gin_anvil_sdma_factory.h
+  include/gin/gin_anvil_armed_device.h
   include/gin/gin_anvil_queue_plan.h
   include/git_version.h
   include/graph.h
@@ -715,6 +716,8 @@ if(ENABLE_ROCSHMEM_GIN)
     src/gin/gin_rocshmem_gda_inspect.h
     src/gin/gin_plugin_anvil_sdma.cc
     src/gin/gin_anvil_sdma_factory.cc
+    src/gin/gin_anvil_armed.cc
+    src/gin/gin_anvil_armed_device.cc
     src/gin/gin_anvil_conn_check_device.cc
     src/algorithms/gin/sdma/gin_all_gather_sdma.cu
     src/algorithms/gin/sdma/gin_alltoall_sdma.cu
@@ -737,6 +740,7 @@ if(ENABLE_ROCSHMEM_GIN)
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h
+    src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h
     src/include/nccl_device/gin/rocshmem_gda/gin_rocshmem_device_host_common_gda.h
     src/include/nccl_device/gin/rocshmem_gda/gin_rocshmem_gda.h
   )
@@ -1084,6 +1088,7 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_alltoall_sdma\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_all_reduce_sdma\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_anvil_conn_check_device\\.cc$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_anvil_armed_device\\.cc$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_fabric\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric\\.cu\\.cpp$")

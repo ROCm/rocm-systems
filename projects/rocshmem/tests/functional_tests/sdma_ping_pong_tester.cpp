@@ -46,13 +46,20 @@ extern Backend* backend;
  * op_type selects the signaling method:
  *   0,1 — sdma_anvil::put (no quiet), spin on data value
  *   2   — sdma_anvil::put + quiet + GPU shader atomic (separate signal)
+ *   3   — the engine adds to the peer's signal after the copy (one fused
+ *         COPY_LINEAR_WAIT_SIGNAL packet on gfx1250, COPY_LINEAR + ATOMIC before).
+ *         Iterations cycle through sdma_anvil::putSignal, putCounter with the peer's
+ *         signal as the counter (gfx1250 routes it into the fused slot) and
+ *         putSignalCounter with a local counter (fused packet + ATOMIC). Used by the
+ *         SdmaPingPongSignal test type. Sets *check_failed if a payload is not
+ *         visible when its signal is, or if the local counter ends wrong.
  *
  * Only thread 0 is active (single-producer handle).
  *****************************************************************************/
 __global__ void SdmaPingPongTest(int loop, int skip, long long int* start_time,
                                  long long int* end_time, char* s_buf, char* r_buf,
-                                 uint64_t* sig_addr, size_t size, unsigned op_type,
-                                 ShmemContextType ctx_type) {
+                                 uint64_t* sig_addr, uint64_t* cnt_addr, size_t size,
+                                 unsigned op_type, bool* check_failed, ShmemContextType ctx_type) {
   __shared__ rocshmem_ctx_t ctx;
   rocshmem_wg_ctx_create(ctx_type, &ctx);
 
@@ -81,6 +88,7 @@ __global__ void SdmaPingPongTest(int loop, int skip, long long int* start_time,
     uint64_t* my_sig          = &sig_addr[wg_id];
     uint64_t sig_offset_bytes = reinterpret_cast<char*>(my_sig) - my_base;
     uint64_t* remote_sig      = reinterpret_cast<uint64_t*>(remote_base + sig_offset_bytes);
+    uint64_t* my_cnt          = &cnt_addr[wg_id];
 
     int* r_int = reinterpret_cast<int*>(my_r);
     int* s_int = reinterpret_cast<int*>(my_s);
@@ -112,6 +120,40 @@ __global__ void SdmaPingPongTest(int loop, int skip, long long int* start_time,
           atomic::threadfence<atomic::memory_scope::device, atomic::memory_order::release>();
           sdma_anvil::put(*handle, remote_r_buf, my_s, sizeof(int));
         }
+      } else if (op_type == 3) {
+        // Byte 0 carries a per-iteration stamp, checked once the signal arrives. The last stamp
+        // is 'a', so verifyResults still sees an all-'a' buffer. The engine is not an L2 client,
+        // so the stamp is released at system scope before the engine reads it.
+        char stamp        = static_cast<char>('a' + (loop + skip - 1 - i));
+        uint64_t expected = static_cast<uint64_t>(i + 1);
+        auto send         = [&] {
+          *my_s = stamp;
+          atomic::threadfence<atomic::memory_scope::system, atomic::memory_order::release>();
+          switch (i % 3) {
+          case 0:
+            sdma_anvil::putSignal(*handle, remote_r_buf, my_s, size, remote_sig);
+            break;
+          case 1:
+            sdma_anvil::putCounter(*handle, remote_r_buf, my_s, size, remote_sig);
+            break;
+          default:
+            sdma_anvil::putSignalCounter(*handle, remote_r_buf, my_s, size, remote_sig, my_cnt);
+            break;
+          }
+        };
+        if (pe == 0) {
+          send();
+          sdma_anvil::waitSignal(my_sig, expected);
+          if (uncached_load(my_r) != stamp) {
+            *check_failed = true;
+          }
+        } else {
+          sdma_anvil::waitSignal(my_sig, expected);
+          if (uncached_load(my_r) != stamp) {
+            *check_failed = true;
+          }
+          send();
+        }
       } else {
         uint64_t expected = static_cast<uint64_t>(i + 1);
         if (pe == 0) {
@@ -132,6 +174,17 @@ __global__ void SdmaPingPongTest(int loop, int skip, long long int* start_time,
     end_time[wg_id] = wall_clock64();
 
     sdma_anvil::quiet(*handle);
+
+    if (op_type == 3) {
+      // One local counter increment per putSignalCounter (every third iteration). Bounded wait
+      // for the last ATOMIC, so a lost increment fails instead of hanging.
+      const uint64_t want = static_cast<uint64_t>(loop + skip) / 3;
+      for (int spin = 0; spin < (1 << 24) && uncached_load(my_cnt) < want; spin++) {
+      }
+      if (uncached_load(my_cnt) != want) {
+        *check_failed = true;
+      }
+    }
   }
 
   rocshmem_wg_ctx_destroy(&ctx);
@@ -144,8 +197,10 @@ SdmaPingPongTester::SdmaPingPongTester(TesterArguments args) : Tester(args) {
   s_buf      = (char*)alloc_test_buffer(max_msg_size * args.num_wgs);
   r_buf      = (char*)alloc_test_buffer(max_msg_size * args.num_wgs);
   sig_addr   = (uint64_t*)alloc_test_buffer(sizeof(uint64_t) * args.num_wgs);
+  cnt_addr   = (uint64_t*)alloc_test_buffer(sizeof(uint64_t) * args.num_wgs);
   rtt_factor = 2;
   bw_factor  = 2;
+  op_type    = (_type == SdmaPingPongSignalTestType) ? 3 : args.op_type;
 
   // False if SDMA failed to connect (e.g. no xGMI) and fell back to IPC.
   sdma_unavailable = !backend->ipcImpl.sdmaImpl_.sdmaEnabled;
@@ -159,12 +214,15 @@ SdmaPingPongTester::~SdmaPingPongTester() {
   free_test_buffer(s_buf);
   free_test_buffer(r_buf);
   free_test_buffer(sig_addr);
+  free_test_buffer(cnt_addr);
 }
 
 void SdmaPingPongTester::resetBuffers(size_t size) {
   CHECK_HIP(hipMemset(s_buf, 'a', size * args.num_wgs));
   CHECK_HIP(hipMemset(r_buf, 0, size * args.num_wgs));
   CHECK_HIP(hipMemset(sig_addr, 0, sizeof(uint64_t) * args.num_wgs));
+  CHECK_HIP(hipMemset(cnt_addr, 0, sizeof(uint64_t) * args.num_wgs));
+  *verification_error = false;  // the kernel's check_failed flag
 }
 
 void SdmaPingPongTester::launchKernel(dim3 gridSize, dim3 blockSize, int loop, size_t size) {
@@ -174,8 +232,8 @@ void SdmaPingPongTester::launchKernel(dim3 gridSize, dim3 blockSize, int loop, s
   size_t shared_bytes = 0;
 
   hipLaunchKernelGGL(SdmaPingPongTest, gridSize, blockSize, shared_bytes, stream, loop, args.skip,
-                     start_time, end_time, s_buf, r_buf, sig_addr, size, args.op_type,
-                     _shmem_context);
+                     start_time, end_time, s_buf, r_buf, sig_addr, cnt_addr, size, op_type,
+                     verification_error, _shmem_context);
 
   num_msgs       = (loop + args.skip) * gridSize.x;
   num_timed_msgs = loop * gridSize.x;
@@ -187,8 +245,16 @@ void SdmaPingPongTester::verifyResults(size_t size) {
     return;
   }
 
-  if (args.op_type <= 1)
+  if (op_type <= 1)
     return;
+
+  if (*verification_error) {
+    fprintf(stderr,
+            "FAIL: a payload was not visible when its signal arrived, or the putSignalCounter "
+            "counter is wrong, at size=%zu rank=%d\n",
+            size, args.myid);
+    rocshmem_global_exit(1);
+  }
 
   size_t check_bytes  = size * args.num_wgs;
   *verification_error = false;

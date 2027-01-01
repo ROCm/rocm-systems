@@ -80,6 +80,14 @@ if (USE_IPC)
   )
 endif()
 
+if (USE_SDMA)
+  target_sources(
+    ${PROJECT_NAME}
+    PRIVATE
+      sdma_packet_mi4_gtest.cpp
+  )
+endif()
+
 if (USE_IPC AND (USE_TDM OR USE_LDS_STAGE))
   # these also cover the async (non-TDM) backend
   target_sources(
