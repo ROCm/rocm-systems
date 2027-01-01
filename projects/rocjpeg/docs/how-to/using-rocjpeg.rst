@@ -108,6 +108,8 @@ The stream data buffer is passed through the ``data`` input parameter. The lengt
 
 ``rocJpegStreamParse()`` returns ``ROCJPEG_STATUS_JPEG_NOT_SUPPORTED`` for a valid baseline JPEG stream whose image is coded in more than one scan, for example one scan per component (non-interleaved). It returns ``ROCJPEG_STATUS_BAD_JPEG`` for an invalid stream, and for a stream that is not supported for any other reason.
 
+When ``rocJpegStreamParse()`` fails for a stream handle, including with ``ROCJPEG_STATUS_INVALID_PARAMETER`` for a ``NULL`` ``data`` pointer or a length above ``UINT32_MAX``, the stream handle holds no stream. ``rocJpegGetImageInfo()`` and the decode functions return the same status for that handle, without writing any output, until it is parsed again successfully. They return ``ROCJPEG_STATUS_INVALID_PARAMETER`` for a stream handle that has never been parsed. A batched decode that includes such a stream handle decodes no image in the batch.
+
 Keep ``data`` valid and unchanged, and don't parse or destroy ``jpeg_stream_handle`` again until every decode call that uses the handle has returned. 
 
 ``rocJpegDecode()`` and ``rocJpegDecodeBatched()`` use the handle until they return. ``rocJpegDecodeAsync()`` and ``rocJpegDecodeBatchedAsync()`` use the handle only until they return, not until the matching sync call. To parse the next images while a decode is running, use a different set of stream handles.
