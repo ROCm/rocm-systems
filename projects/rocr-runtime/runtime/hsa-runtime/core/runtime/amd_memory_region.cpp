@@ -439,13 +439,13 @@ hsa_amd_memory_pool_access_t MemoryRegion::GetAccessInfo(
             (HSA_AMD_MEMORY_POOL_ACCESS_DISALLOWED_BY_DEFAULT);
   }
 
-  // Determine access type for device local memory which is
-  // guaranteed to be HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC
+  // Determine access type for device local memory
 
   if (IsLocalMemory()) {
-    // HSA_DEVICE_MEM_NO_HOST_ACCESS: CPU can never access device-local memory.
-    if (core::Runtime::runtime_singleton_->flag().device_mem_no_host_access() &&
-        agent.device_type() == core::Agent::kAmdCpuDevice) {
+    // Return never allowed if the CPU cannot map this heap at all. mem_flag_.HostAccess is 0
+    // for HSA_HEAPTYPE_FRAME_BUFFER_PRIVATE (WSL/DXG, small-BAR dGPU) and for
+    // HSA_DEVICE_MEM_NO_HOST_ACCESS.
+    if (agent.device_type() == core::Agent::kAmdCpuDevice && !mem_flag_.ui32.HostAccess) {
       return HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
     }
 
@@ -515,6 +515,25 @@ hsa_status_t MemoryRegion::AllowAccess(uint32_t num_agents,
 
   if (!IsSystem() && !IsLocalMemory()) {
     return HSA_STATUS_ERROR;
+  }
+
+  // Reject agents that cannot access this pool, as hsa_amd_agents_allow_access is documented
+  // to do. Otherwise granting a CPU access to a heap it cannot map returns success and then
+  // faults on the first dereference, because mem_flags below force HostAccess on regardless.
+  // Use the caller's list, before the fragment union widens it with agents it did not name.
+  if (IsLocalMemory()) {
+    for (uint32_t i = 0; i < num_agents; ++i) {
+      const core::Agent* agent = core::Agent::Convert(agents[i]);
+      // Invalid agents are reported as HSA_STATUS_ERROR_INVALID_AGENT further below.
+      if (agent == NULL || !agent->IsValid() ||
+          agent->device_type() != core::Agent::kAmdCpuDevice)
+        continue;
+
+      const core::Runtime::LinkInfo link_info = core::Runtime::runtime_singleton_->GetLinkInfo(
+          agent->node_id(), owner()->node_id());
+      if (GetAccessInfo(*agent, link_info) == HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED)
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
   }
 
   // Adjust for fragments.  Make accessibility sticky for fragments since this will satisfy the

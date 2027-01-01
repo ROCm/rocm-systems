@@ -59,6 +59,20 @@ bool CheckPattern(const uint32_t* buf, size_t words) {
   return true;
 }
 
+// Agent list for a device-local buffer. Where the device heap is never host mapped - WSL/DXG,
+// small-BAR dGPU, HSA_DEVICE_MEM_NO_HOST_ACCESS - the pool reports NEVER_ALLOWED to the CPU
+// and hsa_amd_agents_allow_access rejects it. Only copy engines read these buffers, so drop
+// the CPU rather than skip the test.
+std::vector<hsa_agent_t> DeviceBufferAgents(hsa_agent_t gpu, hsa_agent_t cpu,
+                                            hsa_amd_memory_pool_t pool) {
+  hsa_amd_memory_pool_access_t access = HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+  if (hsa_amd_agent_memory_pool_get_info(cpu, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS,
+                                         &access) == HSA_STATUS_SUCCESS &&
+      access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED)
+    return {gpu, cpu};
+  return {gpu};
+}
+
 // A pool allocation that both agents can access, freed on scope exit.
 class SharedBuffer {
  public:
@@ -186,7 +200,8 @@ bool ConcurrentFirstCopyTest::RunConcurrentCopies(int iteration) {
   // insert anything: the copies below still make the first device to host lookup.
   SharedBuffer host_src, dev_src;
   if (host_src.Allocate(cpu_pool(), kCopyBytes, agents) != HSA_STATUS_SUCCESS ||
-      dev_src.Allocate(device_pool(), kCopyBytes, agents) != HSA_STATUS_SUCCESS) {
+      dev_src.Allocate(device_pool(), kCopyBytes,
+                       DeviceBufferAgents(gpu, cpu, device_pool())) != HSA_STATUS_SUCCESS) {
     ADD_FAILURE() << "iteration " << iteration << ": cannot allocate the source buffers";
     return false;
   }
