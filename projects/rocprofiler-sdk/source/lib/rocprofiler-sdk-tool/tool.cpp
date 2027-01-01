@@ -388,9 +388,8 @@ auto pause_resume_contexts = context_id_set_t{};
 // Kernel replay uses the SDK's authoritative pass index (delivered via the KERNEL_REPLAY PASS
 // callback) as the single source of truth. The dispatch callbacks run synchronously on the same
 // thread within a pass, so they read the pass from this thread-local. The (asynchronous) counter
-// record callback receives it through the per-pass user_data. tid and pass are packed together
-// because user_data is a single 64-bit slot -- Linux tids are pid_t (32-bit) and pass counts are
-// small, so this is lossless and preserves the thread id the record still carries.
+// record and thread trace shader callbacks receive it through the per-pass user_data, packed with
+// the dispatch id and enqueuing thread id (see pack_replay_user_data).
 thread_local auto tl_current_replay_pass = std::optional<uint64_t>{};
 
 // Memoizes is_targeted_kernel() for one dispatch under kernel replay; see the comment there.
@@ -1684,54 +1683,58 @@ get_device_counting_service(rocprofiler_agent_id_t agent_id)
     return profiles->second[profile_pos % profiles->second.size()];
 }
 
-// The two 32-bit fields that share the single 64-bit user_data slot: the enqueuing thread id (a
-// Linux tid, i.e. 32-bit pid_t) and the replay pass index. Modeled as a struct so pack/unpack is a
-// plain field access instead of hand-rolled shifts and masks. The width of each field is asserted
-// below rather than assumed.
+// The fields that share the single 64-bit user_data slot under kernel replay: the dispatch id (the
+// thread trace names its output after it), the enqueuing thread id and the replay pass index. The
+// SDK hands every service on a dispatch the same slot, and counter collection and the thread trace
+// can trace the same pass, so both write this same value and either can read it back.
+//
+// The widths are what the fields can hold. A Linux tid is below PID_MAX_LIMIT (2^22), and the
+// dispatch id and pass index come from the SDK at runtime, so those two are checked on every pack
+// rather than assumed.
 struct replay_user_data_t
 {
-    uint32_t tid  = 0;
-    uint32_t pass = 0;
+    uint64_t dispatch_id = 0;
+    uint64_t tid         = 0;
+    uint64_t pass        = 0;
 };
 
-static_assert(sizeof(replay_user_data_t) == sizeof(uint64_t),
-              "replay_user_data_t must exactly fill the 64-bit user_data slot");
-static_assert(std::is_trivially_copyable<replay_user_data_t>::value,
-              "replay_user_data_t must remain trivially copyable for memcpy pack/unpack");
-// The tid half of the slot cannot truncate: common::get_tid() returns gettid(), whose value is a
-// kernel pid_t. Asserting the width here makes that a compile-time guarantee rather than something
-// the pack path has to test for and report on every dispatch.
-static_assert(sizeof(pid_t) == 4,
-              "kernel replay packs a thread id into a uint32_t field of user_data, which assumes "
-              "the kernel's pid_t is 32-bit");
+constexpr auto replay_pass_bits        = 10U;
+constexpr auto replay_tid_bits         = 22U;
+constexpr auto replay_dispatch_id_bits = 32U;
+
+static_assert(replay_dispatch_id_bits + replay_tid_bits + replay_pass_bits == 64U,
+              "kernel replay user_data fields must exactly fill the 64-bit user_data slot");
+
+constexpr uint64_t
+replay_field_mask(unsigned int bits)
+{
+    return (uint64_t{1} << bits) - 1U;
+}
 
 inline uint64_t
-pack_replay_user_data(uint64_t tid, uint64_t pass_index)
+pack_replay_user_data(uint64_t dispatch_id, uint64_t tid, uint64_t pass_index)
 {
-    // The pass index has no equivalent compile-time bound -- it comes from the SDK at runtime --
-    // so it stays checked. Truncating it would put a pass that was never collected into the
-    // record, and from there into the output, so a broken invariant is reported rather than
-    // packed. ROCP_CI_LOG_IF keeps this fatal under ROCPROFILER_CI and logs at ERROR otherwise.
-    ROCP_CI_LOG_IF(ERROR, (pass_index >> 32) != 0U)
-        << "kernel replay: cannot pack pass=" << pass_index
-        << " into user_data without truncation (tid=" << tid << ")";
+    // Truncating a field would put a dispatch or pass that was never collected into the record, and
+    // from there into the output, so a broken invariant is reported rather than packed.
+    // ROCP_CI_LOG_IF keeps this fatal under ROCPROFILER_CI and logs at ERROR otherwise.
+    ROCP_CI_LOG_IF(ERROR,
+                   (dispatch_id >> replay_dispatch_id_bits) != 0U ||
+                       (tid >> replay_tid_bits) != 0U || (pass_index >> replay_pass_bits) != 0U)
+        << "kernel replay: cannot pack dispatch=" << dispatch_id << " tid=" << tid
+        << " pass=" << pass_index << " into user_data without truncation";
 
-    const auto fields =
-        replay_user_data_t{static_cast<uint32_t>(tid), static_cast<uint32_t>(pass_index)};
-    uint64_t value = 0;
-    std::memcpy(&value, &fields, sizeof(value));
-    return value;
+    return ((dispatch_id & replay_field_mask(replay_dispatch_id_bits))
+            << (replay_tid_bits + replay_pass_bits)) |
+           ((tid & replay_field_mask(replay_tid_bits)) << replay_pass_bits) |
+           (pass_index & replay_field_mask(replay_pass_bits));
 }
 
 inline replay_user_data_t
 unpack_replay_user_data(uint64_t value)
 {
-    auto fields = replay_user_data_t{};
-    // Cast to void* so -Wclass-memaccess does not fire: the member initializers above make the
-    // struct non-trivial, which the warning treats as unsafe to memcpy into. Trivially copyable is
-    // the property this actually needs, and it is asserted above.
-    std::memcpy(static_cast<void*>(&fields), &value, sizeof(fields));
-    return fields;
+    return replay_user_data_t{value >> (replay_tid_bits + replay_pass_bits),
+                              (value >> replay_pass_bits) & replay_field_mask(replay_tid_bits),
+                              value & replay_field_mask(replay_pass_bits)};
 }
 
 // Kernel replay group selection: pass i -> counter group i for the dispatch's agent. Stateless --
@@ -1766,6 +1769,32 @@ get_replay_group_count(rocprofiler_agent_id_t agent_id)
     const auto& profiles_map = get_agent_profiles().profiles;
     const auto  profiles     = profiles_map.find(agent_id);
     return (profiles == profiles_map.end()) ? 0 : profiles->second.size();
+}
+
+// Kernel replay thread trace pass selection, the counterpart of get_replay_profile for counter
+// groups: whether replay pass `pass` of a dispatch on this agent runs the dispatch thread trace.
+// --att-replay-pass names the passes; by default the trace runs on the last pass. A dispatch that
+// is not replayed runs once, as pass 0.
+bool
+replay_thread_trace_runs_on(rocprofiler_agent_id_t agent_id, uint64_t pass)
+{
+    const auto& passes = tool::get_config().att_replay_passes;
+    if(passes.empty())
+    {
+        const auto groups = get_replay_group_count(agent_id);
+        return pass == ((groups > 0) ? groups - 1 : 0);
+    }
+    return std::find(passes.begin(), passes.end(), pass) != passes.end();
+}
+
+// Whether the dispatch thread trace takes part in kernel replay passes. Device-mode traces are not
+// dispatch-scoped, so they cannot be given a pass and keep their own collection paths.
+bool
+replay_thread_trace_active()
+{
+    const auto& cfg = tool::get_config();
+    return cfg.kernel_replay && cfg.advanced_thread_trace && !cfg.att_no_intercept &&
+           cfg.att_consecutive_kernels == 0 && !cfg.selected_regions;
 }
 
 int64_t
@@ -1953,18 +1982,32 @@ att_shader_data_callback(rocprofiler_thread_trace_shader_data_t shader_data,
     // If dispatch_id/userdata.value == 0, then we are in device mode and get the trace id
     // from the global atomic (set by consecutive-kernels or marker-trace logic)
     if(dispatch_id == 0) dispatch_id = att_device_trace_id.load();
-    filename << fmt::format("{}_shader_engine_{}_{}", agent.handle, se_id, dispatch_id);
+
+    // Under kernel replay the same dispatch is traced on one or more passes, and each pass is
+    // written separately. The decoder reads the shader engine from the last two '_'-separated
+    // fields, so the pass goes before them.
+    auto replay_pass = std::optional<uint64_t>{};
+    if(replay_thread_trace_active())
+    {
+        const auto replay = unpack_replay_user_data(userdata.value);
+        dispatch_id       = replay.dispatch_id;
+        replay_pass       = replay.pass;
+    }
+
+    filename << agent.handle;
+    if(replay_pass) filename << fmt::format("_pass_{}", *replay_pass);
+    filename << fmt::format("_shader_engine_{}_{}", se_id, dispatch_id);
 
     auto        output_stream   = get_output_stream(tool::get_config(), filename.str(), ".att");
     std::string output_filename = get_output_filename(tool::get_config(), filename.str(), ".att");
 
     output_stream.stream->write(reinterpret_cast<char*>(shader_data.data), shader_data.data_size);
-    auto key = tool::att_dispatch_agent_key_t{dispatch_id, agent.handle};
+    auto key = tool::att_dispatch_agent_key_t{dispatch_id, agent.handle, replay_pass.value_or(0)};
     tool_metadata->att_filenames[key].emplace_back(output_filename);
 }
 
 rocprofiler_thread_trace_control_flags_t
-att_dispatch_callback(rocprofiler_agent_id_t /* agent_id  */,
+att_dispatch_callback(rocprofiler_agent_id_t agent_id,
                       rocprofiler_queue_id_t /* queue_id  */,
                       rocprofiler_async_correlation_id_t /* correlation_id */,
                       rocprofiler_kernel_id_t   kernel_id,
@@ -1972,6 +2015,20 @@ att_dispatch_callback(rocprofiler_agent_id_t /* agent_id  */,
                       void* /*userdata_config*/,
                       rocprofiler_user_data_t* userdata_shader)
 {
+    if(replay_thread_trace_active())
+    {
+        // The kernel filters decided this dispatch when it was configured for replay, and
+        // is_targeted_kernel reuses that answer; the trace only has to pick the pass. Counter
+        // collection packs this same user_data value on a pass it shares with the trace.
+        const auto pass = tl_current_replay_pass.value_or(0);
+        if(!is_targeted_kernel(kernel_id, dispatch_id, att_dispatch_kernel_iterations()) ||
+           !replay_thread_trace_runs_on(agent_id, pass))
+            return ROCPROFILER_THREAD_TRACE_CONTROL_NONE;
+
+        userdata_shader->value = pack_replay_user_data(dispatch_id, common::get_tid(), pass);
+        return ROCPROFILER_THREAD_TRACE_CONTROL_START_AND_STOP;
+    }
+
     userdata_shader->value = dispatch_id;
 
     if(is_targeted_kernel(kernel_id, dispatch_id, att_dispatch_kernel_iterations()))
@@ -2093,20 +2150,20 @@ counter_dispatch_callback(rocprofiler_dispatch_counting_service_data_t dispatch_
         // non-replayed dispatch (single group) is pass 0. Thread the pass index (+ enqueuing tid)
         // to the async record callback via user_data so replay_pass reflects the group actually
         // collected rather than async record arrival order.
-        const auto pass    = tl_current_replay_pass.value_or(0);
-        auto       profile = get_replay_profile(agent_id, pass);
-        // If we're inside a replay pass (pass index published on this thread) the agent must have
-        // counter groups -- that's the reason the SDK is replaying this dispatch. Missing groups
-        // here is a tool/SDK mismatch that would silently drop this pass's data.
-        ROCP_CI_LOG_IF(ERROR, tl_current_replay_pass.has_value() && !profile)
-            << "kernel replay: in replay pass " << pass << " but agent " << agent_id.handle
-            << " has no counter groups configured";
+        const auto pass = tl_current_replay_pass.value_or(0);
+
+        // A pass past the last counter group exists for the thread trace alone (--att-replay-pass);
+        // there is no group to collect, and user_data is left to the trace.
+        if(tl_current_replay_pass && pass >= get_replay_group_count(agent_id)) return;
+
+        auto profile = get_replay_profile(agent_id, pass);
 
         // Packed unconditionally, ahead of the profile check. Without a profile the SDK collects
         // nothing for this dispatch and the record callback should not fire, but user_data is the
         // record path's only source of thread id and pass index, and leaving it at its default
         // would surface as thread_id 0 with replay_pass 0 if a record ever did arrive.
-        user_data->value = pack_replay_user_data(common::get_tid(), pass);
+        user_data->value =
+            pack_replay_user_data(dispatch_data.dispatch_info.dispatch_id, common::get_tid(), pass);
         if(profile) *config = *profile;
     }
     else if(auto profile = get_device_counting_service(agent_id))
@@ -2596,7 +2653,8 @@ configure_pc_sampling_on_all_agents(uint64_t                        buffer_size,
 // that pass i maps to group i with no wrap/skip on agents with a different or partial group set
 // (the global --pmc group count can differ per agent). Returning 1 (a single group, or none)
 // disables replay, as for dispatches made while counter collection is paused or that the kernel
-// filters do not select: those run once, without counters.
+// filters do not select: those run once, without counters. --att-replay-pass can ask for more
+// passes than there are groups; the extra ones run the thread trace alone.
 uint64_t
 kernel_replay_pass_count_callback(rocprofiler_kernel_dispatch_info_t dispatch_info,
                                   rocprofiler_user_data_t /*user_data*/)
@@ -2612,10 +2670,12 @@ kernel_replay_pass_count_callback(rocprofiler_kernel_dispatch_info_t dispatch_in
            dispatch_info.kernel_id, dispatch_info.dispatch_id, counter_kernel_iteration()))
         return 1;
 
-    auto&      agent_profiles = get_agent_profiles();
-    const auto profiles       = agent_profiles.profiles.find(dispatch_info.agent_id);
-    const auto n =
-        (profiles == agent_profiles.profiles.end()) ? size_t{0} : profiles->second.size();
+    // One pass per counter group, and more if --att-replay-pass names a pass beyond the last one:
+    // that pass runs the thread trace alone.
+    const auto& att_passes = tool::get_config().att_replay_passes;
+    const auto  n          = std::max<uint64_t>(
+        get_replay_group_count(dispatch_info.agent_id),
+        att_passes.empty() ? 0 : *std::max_element(att_passes.begin(), att_passes.end()) + 1);
     return (n == 0) ? 1 : n;
 }
 
@@ -4507,12 +4567,13 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
 
         for(auto& [key, att_files] : tool_metadata->att_filenames)
         {
-            auto [dispatch_id, agent_handle] = key;
-            std::string formats              = "json,csv";
+            auto [dispatch_id, agent_handle, replay_pass] = key;
+            std::string formats                           = "json,csv";
 
             auto ui_name = std::stringstream{};
             ui_name << fmt::format(
                 "ui_output_agent_{}_dispatch_{}", std::to_string(agent_handle), dispatch_id);
+            if(replay_thread_trace_active()) ui_name << fmt::format("_pass_{}", replay_pass);
             auto out_path = fmt::format("{}/{}", output_path, ui_name.str());
             auto in_path  = std::string(".");
 

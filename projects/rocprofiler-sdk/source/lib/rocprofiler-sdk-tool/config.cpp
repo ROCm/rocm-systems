@@ -157,6 +157,23 @@ parse_att_counters(std::string line)
     return counters;
 }
 
+// ROCPROF_ATT_REPLAY_PASS: comma-separated kernel replay pass indices that run the dispatch thread
+// trace, e.g. "0,2".
+std::vector<uint64_t>
+parse_att_replay_passes(const std::string& line)
+{
+    auto passes = std::vector<uint64_t>{};
+    for(const auto& token : rocprofiler::sdk::parse::tokenize(line, ","))
+    {
+        ROCP_FATAL_IF(token.empty() || token.size() > 4 ||
+                      token.find_first_not_of("0123456789") != std::string::npos)
+            << "Invalid pass index '" << token << "' in ROCPROF_ATT_REPLAY_PASS: " << line;
+        const auto pass = static_cast<uint64_t>(std::stoull(token));
+        if(std::find(passes.begin(), passes.end(), pass) == passes.end()) passes.emplace_back(pass);
+    }
+    return passes;
+}
+
 std::set<std::string>
 parse_counters(std::string line, const std::string& qualifier)
 {
@@ -227,8 +244,9 @@ config::config()
       get_env("ROCPROF_KERNEL_FILTER_RANGE", std::string{}))}
 , counters{parse_counter_envs()}
 , spm_counters({parse_counters(get_env("ROCPROF_SPM_COUNTERS", std::string()), "spm:")})
-, att_param_perfcounters{
-      parse_att_counters(get_env("ROCPROF_ATT_PARAM_PERFCOUNTERS", std::string{}))}
+, att_param_perfcounters{parse_att_counters(
+      get_env("ROCPROF_ATT_PARAM_PERFCOUNTERS", std::string{}))}
+, att_replay_passes{parse_att_replay_passes(get_env("ROCPROF_ATT_REPLAY_PASS", std::string{}))}
 {
     // SECURITY: ROCPROF_ATT_LIBRARY_PATH selects the directory from which the
     // advanced-thread-trace decoder library (librocprof-trace-decoder.so) is

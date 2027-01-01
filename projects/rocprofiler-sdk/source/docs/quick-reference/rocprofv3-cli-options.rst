@@ -184,7 +184,7 @@ The following table lists the commonly used ``rocprofv3`` command-line options c
                     <td>Collects traces of KFD events dropped by the KFD device driver.</td>
                 </tr>
                 <tr>
-                    <th rowspan="2" id="counter-collection">Counter collection</th>
+                    <th rowspan="4" id="counter-collection">Counter collection</th>
                     <td>--pmc [PMC …]</td>
                     <td>Specifies performance monitoring counters to be collected. Use comma or space to specify more than one counter. For multi-pass collection, use multiple --pmc flags where each flag defines a separate counter group. The job fails if a counter group can't be collected in a single pass. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-rocprofv3.html#counter-collection-using-command-line">Read more...</a></td>
                 </tr>
@@ -195,6 +195,10 @@ The following table lists the commonly used ``rocprofv3`` command-line options c
                 <tr>
                     <td>--kernel-replay-beta-enabled [BOOL]</td>
                     <td>(beta) Acknowledge that --replay-mode kernel is a beta feature. Required when --replay-mode kernel is specified, and rejected on its own because it does not select kernel replay. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
+                </tr>
+                <tr>
+                    <td>--att-replay-pass PASS [PASS …]</td>
+                    <td>(beta) With --att and --replay-mode kernel, the 0-based replay passes that run the dispatch thread trace. Pass i collects counter group i, so a listed pass collects both, and an index past the last counter group adds a pass that traces alone. Default: the last pass. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html#thread-trace-and-counters-on-the-same-dispatch">Read more...</a></td>
                 </tr>
                 <tr>
                     <th rowspan="4">Post-processing tracing</th>
