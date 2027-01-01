@@ -40,6 +40,10 @@ class SdmaPingPongTester : public Tester {
   char* s_buf;
   char* r_buf;
   uint64_t* sig_addr;
+  // Local counter cells for putSignalCounter (op_type 3), one per workgroup.
+  uint64_t* cnt_addr;
+  // Kernel signaling method (see SdmaPingPongTest): args.op_type, or 3 for SdmaPingPongSignal.
+  unsigned op_type;
   // True if SDMA failed to connect on this topology.
   bool sdma_unavailable;
 };

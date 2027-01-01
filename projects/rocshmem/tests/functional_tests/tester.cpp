@@ -171,6 +171,7 @@ Tester::Tester(TesterArguments args) : args(args) {
     case QpPutNbiPollTestType:
     case SdmaPutNbiTestType:
     case SdmaPutNbiPollTestType:
+    case SdmaPingPongSignalTestType:
       max_msg_size = args.max_volume_size / args.num_wgs;
       break;
     case PingPongTestType:
@@ -1247,6 +1248,10 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
         (args.num_wgs > 1) ? "SDMA-Direct PingPong (W>1: bidir BW)" : "SDMA-Direct PingPong";
     testers.push_back(new SdmaPingPongTester(args));
     break;
+  case SdmaPingPongSignalTestType:
+    test_name = "SDMA-Direct PingPong putSignal";
+    testers.push_back(new SdmaPingPongTester(args));
+    break;
   case SdmaPutNbiTestType:
     test_name = "SDMA-Direct Put NBI";
     testers.push_back(new SdmaPutNbiTester(args));
@@ -1427,6 +1432,7 @@ bool Tester::peLaunchesKernel() {
   case TileReduceWGTestType:
   case QpPingPongTestType:
   case SdmaPingPongTestType:
+  case SdmaPingPongSignalTestType:
   // Host put-with-signal: PE 1 must run launchKernel too, to spin in
   // signal_wait_until concurrently with PE 0's put_signal (genuine race, no
   // barrier masking the arrival).

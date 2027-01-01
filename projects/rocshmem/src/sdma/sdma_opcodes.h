@@ -59,3 +59,6 @@ const unsigned int SDMA_SUBOP_FENCE_64B_MI4 = 0x2;
 const unsigned int SDMA_SUBOP_POLL_MEM_64B_MI4 = 0x5;
 const unsigned int SDMA_SUBOP_CONSTANT_FILL_MI4 = 0x0;
 const unsigned int SDMA_SUBOP_CONSTANT_FILL_PAGE_MI4 = 0x4;
+
+/* Memory scope of a wait / copy / signal access: 0 workgroup, 1 SE, 2 device, 3 system. */
+const unsigned int SDMA_MEMORY_SCOPE_SYS_MI4 = 3;

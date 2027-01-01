@@ -330,19 +330,17 @@ void SdmaQueue::dump(std::ofstream& logFile) {
     uint32_t opcode = *dwPtr & 0xFF;
     uint32_t subop  = (*dwPtr >> 8) & 0xFF;
     if (opcode == SDMA_OP_COPY) {
-      if (subop == SDMA_SUBOP_COPY_LINEAR_WAIT_SIGNAL_MI4 &&
-          sizeof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) / sizeof(uint32_t) <= dw_enqueued - it) {
-        auto* ptr = reinterpret_cast<SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4*>(dwPtr);
-        logFile << "COPY_WAIT_SIGNAL_MI4 count=" << ptr->COPY_COUNT_UNION.copy_count
-                << " wait=" << ptr->HEADER_UNION.wait << " signal=" << ptr->HEADER_UNION.signal
-                << " src=0x" << std::hex
-                << ((uint64_t)ptr->SRC_ADDR_HI_UNION.src_addr_63_32 << 32 |
-                    ptr->SRC_ADDR_LO_UNION.src_addr_31_0)
-                << " dst=0x"
-                << ((uint64_t)ptr->DST_ADDR_HI_UNION.dst_addr_63_32 << 32 |
-                    ptr->DST_ADDR_LO_UNION.dst_addr_31_0)
-                << std::dec;
-        constexpr size_t dw = sizeof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) / sizeof(uint32_t);
+      // Pre-OSS7 headers have wait = signal = 0 (reserved bits), the 7-DW COPY_LINEAR.
+      auto* hdr             = reinterpret_cast<SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4*>(dwPtr);
+      const bool has_wait   = hdr->HEADER_UNION.wait;
+      const bool has_signal = hdr->HEADER_UNION.signal;
+      const size_t copy_dw  = 1 + (has_wait ? SDMA_COPY_WAIT_SIGNAL_MI4_WAIT_DW : 0);
+      const size_t dw       = SdmaCopyWaitSignalDwordsMI4(has_wait, has_signal);
+      if (subop == SDMA_SUBOP_COPY_LINEAR_WAIT_SIGNAL_MI4 && dw <= dw_enqueued - it) {
+        logFile << "COPY_WAIT_SIGNAL_MI4 count=" << (dwPtr[copy_dw] & 0x3FFFFFFF)
+                << " wait=" << has_wait << " signal=" << has_signal << " src=0x" << std::hex
+                << ((uint64_t)dwPtr[copy_dw + 3] << 32 | dwPtr[copy_dw + 2]) << " dst=0x"
+                << ((uint64_t)dwPtr[copy_dw + 5] << 32 | dwPtr[copy_dw + 4]) << std::dec;
         it += dw;
         dwPtr += dw;
       } else {
