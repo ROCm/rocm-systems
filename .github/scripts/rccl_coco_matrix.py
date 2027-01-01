@@ -34,16 +34,13 @@ SCHEDULED_CATALOGUE = [
     ("nightly", "ruby64-rccl-perf-nightly", "ruby", "perf", 720),
     ("nightly", "ruby64-rccl-coverage-nightly", "ruby", "coverage", 720),
     ("nightly", "ruby64-rccl-unit-nightly", "ruby", "unit", 720),
-    ("nightly", "ruby64-rccl-perf-drop", "ruby", "drop", 720),
     ("nightly", "oci-rccl-perf-nightly", "oci", "perf", 720),
     ("nightly", "oci-rccl-unit-nightly", "oci", "unit", 720),
     ("nightly", "oci-nixl-nightly", "oci", "nixl", 120),
-    ("nightly", "oci-rccl-perf-drop", "oci", "drop", 720),
-    ("nightly", "tensorwave-rccl-perf-drop", "tw", "drop", 720),
+    ("nightly", "tensorwave-rccl-perf-nightly", "tw", "perf", 720),
     ("nightly", "crusoe-rccl-perf-nightly", "crusoe", "perf", 720),
     ("nightly", "crusoe-rccl-unit-nightly", "crusoe", "unit", 720),
     ("nightly", "crusoe-rccl-gin-unit-nightly", "crusoe", "gin", 720),
-    ("nightly", "crusoe-rccl-perf-drop", "crusoe", "drop", 720),
     ("weekly", "ruby64-rccl-perf-weekly", "ruby", "perf", 2880),
     ("weekly", "oci-rccl-perf-weekly", "oci", "perf", 2880),
     ("weekly", "tensorwave-rccl-perf-weekly", "tw", "perf", 2880),
@@ -54,6 +51,16 @@ SCHEDULED_CATALOGUE = [
     ("monthly", "tensorwave-rccl-perf-monthly", "tw", "perf", 2880),
     ("monthly", "crusoe-rccl-perf-monthly", "crusoe", "perf", 2880),
 ]
+
+# Legs that write through the coco web server; empty means every leg is off.
+# PR clusters are named by prefix, scheduled legs by job. A scheduled TensorWave
+# or Crusoe leg is never on, whatever the list says: their runners cannot reach
+# the server. This guard covers scheduled legs only. INSTALL_ROOTS has no root
+# for TensorWave or Crusoe either, so rccl_coco_web_store.prepare changes nothing
+# on any of their legs.
+PR_WEB_STORE_PREFIXES: frozenset[str] = frozenset()
+SCHEDULED_WEB_STORE_JOBS: frozenset[str] = frozenset()
+_WEB_STORE_BLOCKED_CLUSTERS = frozenset({"tw", "crusoe"})
 
 SCHEDULED_RUNNERS = {
     "ruby": "ruby-linux-slurm-scale-runner",
@@ -72,7 +79,11 @@ SCHEDULED_SHARED_SCRATCH = {
 
 
 def pr_clusters() -> None:
-    set_github_output({"matrix": json.dumps({"include": PR_CLUSTERS})})
+    include = [
+        {**cluster, "web_store": cluster["prefix"] in PR_WEB_STORE_PREFIXES}
+        for cluster in PR_CLUSTERS
+    ]
+    set_github_output({"matrix": json.dumps({"include": include})})
 
 
 def scheduled_runs(mode: str) -> None:
@@ -82,6 +93,8 @@ def scheduled_runs(mode: str) -> None:
             "runner": SCHEDULED_RUNNERS[cluster],
             "shared_scratch": SCHEDULED_SHARED_SCRATCH[cluster],
             "timeout": timeout,
+            "web_store": job in SCHEDULED_WEB_STORE_JOBS
+            and cluster not in _WEB_STORE_BLOCKED_CLUSTERS,
             "group": f"rccl-coco-{entry_mode}-{cluster}-{kind}",
         }
         for entry_mode, job, cluster, kind, timeout in SCHEDULED_CATALOGUE

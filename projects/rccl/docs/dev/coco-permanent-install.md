@@ -36,6 +36,10 @@ The job never changes the install. A job writes no bytecode into it
 
 To switch a cluster off, remove `<root>/current` on its host.
 
+A `web_store` leg that installs coco itself links `tRCCL/.env` to `<root>/env`
+after a token check. To stop that, empty the lists in `rccl_coco_matrix.py`;
+removing `<root>/current` does not stop it.
+
 ## Risk
 
 A PR run that uses the install runs as the runner user that owns the
