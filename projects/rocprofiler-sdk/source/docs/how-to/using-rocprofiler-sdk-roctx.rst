@@ -50,6 +50,16 @@ These are the two types of ranges:
 
 - **Start and End:** These may overlap with other ranges arbitrarily. The Start call returns a handle that must be passed to the End call. These ranges can start and end on different threads.
 
+.. note::
+
+   On x86-64 Linux with GCC or Clang, ``roctxRangePushA()``, ``roctxRangePop()``, and
+   ``roctxTrackHostMemory()`` also serve as the primary application front-end for experimental
+   :ref:`range replay <range-replay-sdk-api>`: ``roctxRangePushA()`` binds to a ``returns_twice``
+   trampoline (``roctxRangePushAReplayable``) so a range-replay profiling tool can rewind GPU and
+   tracked host memory and re-execute the marked phase. Compile with
+   ``-DROCTX_DISABLE_RANGE_REPLAY`` to bind to the plain non-replayable symbol. See
+   :ref:`range-replay-host` for details and the application contract.
+
 ROCTx APIs
 ===========
 
@@ -59,6 +69,7 @@ Here is the list of useful APIs for code instrumentation:
 - ``roctxRangeStart``: Starts a range. Different threads can start ranges.
 - ``roctxRangePush``: Starts a new nested range.
 - ``roctxRangePop``: Stops the current nested range.
+- ``roctxTrackHostMemory``: Registers a host memory region to be rewound between passes when a profiling tool replays an enclosing ``roctxRangePushA`` / ``roctxRangePop`` range (no-op when no range-replay tool is attached).
 - ``roctxRangeStop``: Stops the given range.
 - ``roctxProfilerPause``: Requests any currently running profiling tool to stop data collection.
 - ``roctxProfilerResume``: Requests any currently running profiling tool to resume data collection.

@@ -128,7 +128,10 @@ python3 <this-skill-dir>/scripts/analyze_counters.py rocprof_pmc
 - Give `FETCH_SIZE` and `WRITE_SIZE` each their own group with no other counters, as above. A
   group that does not fit fails with "Request exceeds the capabilities of the hardware"; split it.
 - The workload must be deterministic across runs. Otherwise use
-  `--replay-mode kernel --kernel-replay-beta-enabled` (beta) to replay each dispatch in one run.
+  `--replay-mode kernel --kernel-replay-beta-enabled` (beta) to replay each dispatch in one run,
+  or `--replay-mode range-host --kernel-replay-beta-enabled` (beta) to replay a marked
+  multi-kernel phase once per group (prefer the dedicated `range-replay` skill when installed;
+  see [references/counter-collection.md](references/counter-collection.md#range-replay-beta)).
 - The script merges the `pass_N/` databases and reports L2 hit rate, DRAM bandwidth (and % of
   peak on known Instinct GPUs, or `--peak-hbm-tbps`), instructions per wave, DRAM bytes per memory
   instruction, and flags.

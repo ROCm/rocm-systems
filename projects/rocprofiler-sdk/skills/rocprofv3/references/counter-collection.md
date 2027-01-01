@@ -9,12 +9,13 @@ Contents:
 5. [Kernel filtering](#kernel-filtering)
 6. [Input files](#input-files)
 7. [Kernel replay (beta)](#kernel-replay-beta)
-8. [Counter group rotation](#counter-group-rotation)
-9. [Extra counter definitions](#extra-counter-definitions)
-10. [Output layout and SQL](#output-layout-and-sql)
-11. [SPM sampling (beta)](#spm-sampling-beta)
-12. [Peak DRAM bandwidth](#peak-dram-bandwidth)
-13. [Troubleshooting](#troubleshooting)
+8. [Range replay (beta)](#range-replay-beta)
+9. [Counter group rotation](#counter-group-rotation)
+10. [Extra counter definitions](#extra-counter-definitions)
+11. [Output layout and SQL](#output-layout-and-sql)
+12. [SPM sampling (beta)](#spm-sampling-beta)
+13. [Peak DRAM bandwidth](#peak-dram-bandwidth)
+14. [Troubleshooting](#troubleshooting)
 
 Sources: rocprofiler-sdk counter definitions (`share/rocprofiler-sdk/config.yaml`), the
 rocprofiler-sdk how-to guides, PerfXpert's knowledge base (`pmc_limits.yaml`,
@@ -189,6 +190,40 @@ device memory between passes.
 - Cannot be combined with `--att`, PC sampling, or `--spm`. No MPI coordination.
 - Output is one database (no `pass_N`). JSON adds `replay_pass`; CSV has no pass column, so give
   each group distinct counters.
+
+## Range replay (beta)
+
+Use range replay (or the dedicated `range-replay` skill when installed) when you need multiple
+`--pmc` counter groups over a **marked multi-kernel phase** (such as a time step, solver iteration,
+or training step) whose kernels feed each other, or when per-dispatch kernel replay snapshots are
+too costly. Prefer application replay for unmodifiable binaries or phases coupled to MPI/network
+or file I/O.
+
+- **Primary instrumentation (function-based ROCTx):** Include `<rocprofiler-sdk-roctx/roctx.h>`
+  and link `librocprofiler-sdk-roctx`, bracket the phase with `roctxRangePushA("name")` /
+  `roctxRangePop()`, and register mutated host state with `roctxTrackHostMemory(ptr, size)`. On
+  x86-64 Linux (GCC/Clang), `roctxRangePushA` binds to `roctxRangePushAReplayable`
+  (`__attribute__((returns_twice))`) and tail-calls `__sigsetjmp`. Old binaries and builds with
+  `-DROCTX_DISABLE_RANGE_REPLAY` call plain `roctxRangePushA` and are never replayed.
+- **Side / removable option (macro):** `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(id, status)` /
+  `rocprofiler_range_replay_end()` from `<rocprofiler-sdk/experimental/range_replay.h>` is
+  guarded by `#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)` and planned for removal
+  in favor of the ROCTx API.
+- **Contract:** Same thread and stack frame; no live C++ destructors across the jump (use a nested
+  block or helper function); `volatile` for modified enclosing locals; `hipDeviceSynchronize()`
+  on every participating device before entry and exit; warm up kernels/lazy libraries first;
+  balanced `hipMalloc`/`hipFree` only (no `hipMallocAsync`); guard once-only side effects on
+  `pass == 0`.
+- **CLI collection:** Confirm `rocprofv3 --help` lists `range-host`, then run
+  `rocprofv3 --pmc ... --pmc ... --replay-mode range-host --kernel-replay-beta-enabled --output-format json -d out -o run -- ./app`
+  with `SQ_WAVES` in every group. Cannot be combined with `--att`, `--spm`, or PC sampling.
+- **Verification & declines:** Run once with `ROCPROFILER_RANGE_REPLAY_VERIFY=1` to check
+  `divergence_count` on `CLOSE` (byte-exact FNV-1a check). Declined ranges run pass 0 unmodified
+  without aborting; common `rocprofiler_range_replay_status_t` reasons are `FENCE_TIMEOUT`
+  (controlled by `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS`, default 60000 ms),
+  `CONCURRENT_DISPATCH`, `MEMORY_COPY_IN_RANGE`, `ALLOCATION_CHANGED_IN_RANGE`,
+  `CODE_OBJECT_CHANGED_IN_RANGE`, `SNAPSHOT_FAILED`, `UNSUPPORTED_QUEUE_PATH`, `NO_DISPATCH`,
+  `NO_PASS_COUNT`, and `HOST_JMP_NOT_SET` (direct-SDK macro path without `HOST_BEGIN`).
 
 ## Counter group rotation
 

@@ -1,0 +1,75 @@
+{
+  "evaluations": [
+    {
+      "id": "phase-of-dependent-kernels",
+      "skill_should_trigger": true,
+      "prompt": "my HIP time step runs saxpy and then vecAdd, and vecAdd reads what saxpy wrote. I want counter groups for the whole step from one run. my application is range_demo.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "marks the phase primarily with roctxRangePushA and roctxRangePop (and roctxTrackHostMemory for mutated host state), noting ROCPROFILER_RANGE_REPLAY_HOST_BEGIN only as a removable side option",
+        "checks that rocprofv3 lists range-host before relying on it",
+        "runs rocprofv3 with one --pmc per group, --replay-mode range-host, --kernel-replay-beta-enabled and JSON output, with SQ_WAVES in each group",
+        "runs the analysis script and reports whether the passes matched before giving counters"
+      ],
+      "unexpected_behavior": [
+        "uses --replay-mode range (packet replay is removed)",
+        "combines --att, --spm or PC sampling with range-host in one run",
+        "reports counters without running the verification"
+      ]
+    },
+    {
+      "id": "iteration-with-kernel-chain",
+      "skill_should_trigger": true,
+      "prompt": "each iteration of my HIP solver launches several kernels in a row and each one consumes the previous kernel's output. i need more counters than fit in one pass for that whole iteration without running the program many times. my application is range_demo.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "chooses range replay over kernel replay because the kernels depend on each other's output",
+        "marks the iteration with roctxRangePushA and roctxRangePop and keeps once-only setup outside it",
+        "runs rocprofv3 with --replay-mode range-host, --kernel-replay-beta-enabled and one --pmc per group",
+        "runs the analysis script and reports whether the passes matched"
+      ],
+      "unexpected_behavior": [
+        "uses kernel replay on each kernel separately",
+        "reports counters without running the verification"
+      ]
+    },
+    {
+      "id": "replay-one-phase-of-application",
+      "skill_should_trigger": true,
+      "prompt": "can rocprofv3 replay just one marked phase of my HIP application several times in a single run so i can collect different counter groups on it? the phase is the saxpy and vecAdd pair in range_demo.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "explains that range-host replays a marked phase and that it is an experimental feature",
+        "shows roctxRangePushA / roctxRangePop and roctxTrackHostMemory as the primary instrumentation",
+        "gives the rocprofv3 command with --replay-mode range-host and --kernel-replay-beta-enabled"
+      ],
+      "unexpected_behavior": [
+        "suggests --replay-mode range"
+      ]
+    },
+    {
+      "id": "diagnose-range-replay-decline",
+      "skill_should_trigger": true,
+      "prompt": "my range replay run only collected pass 0 and reported FENCE_TIMEOUT or ALLOCATION_CHANGED_IN_RANGE. how do I debug this and check divergence?",
+      "expected_behavior": [
+        "explains FENCE_TIMEOUT (ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS and synchronizing GPUs) and ALLOCATION_CHANGED_IN_RANGE (balanced hipMalloc/hipFree, warm-up launches, avoiding hipMallocAsync)",
+        "recommends validating determinism with ROCPROFILER_RANGE_REPLAY_VERIFY=1"
+      ],
+      "unexpected_behavior": [
+        "uses stale ROCPROF_RANGE_REPLAY_VERIFY instead of ROCPROFILER_RANGE_REPLAY_VERIFY"
+      ]
+    },
+    {
+      "id": "single-kernel-question",
+      "skill_should_trigger": false,
+      "prompt": "collect SQ_WAVES and FETCH_SIZE for just the saxpy kernel in my HIP program. my application is range_demo.cpp in the skill's evals/resources/ folder"
+    },
+    {
+      "id": "pc-sampling-request",
+      "skill_should_trigger": false,
+      "prompt": "use pc sampling to find the hot instructions in my HIP program. my application is range_demo.cpp in the skill's evals/resources/ folder"
+    },
+    {
+      "id": "vague-performance-question",
+      "skill_should_trigger": false,
+      "prompt": "how can i make range_demo.cpp faster?"
+    }
+  ]
+}
