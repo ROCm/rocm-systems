@@ -223,6 +223,7 @@ smi_nic_status_t smi_discover_nics(smi_nic_ctx_t ctx, smi_nic_discovery_t* disco
       std::snprintf(discovery->devices[index].bdf, SMI_NIC_MAX_STRING_LENGTH, "%s",
                     nic->bdf().c_str());
       discovery->devices[index].vendor = to_shim_vendor(nic->vendor());
+      discovery->devices[index].kind = nic->kind();
       index++;
     }
 
@@ -820,6 +821,9 @@ smi_nic_status_t smi_get_nic_port_statistics_list(smi_nic_ctx_t ctx, uint64_t de
   const auto& port = ports[port_index];
   port.collect_standard_statistics();
   const auto& stats_map = port.get_standard_stats_map();
+  if (stats_map.empty()) {
+    return SMI_NIC_STATUS_NO_DATA;
+  }
 
   stats->count = capped_stat_count(stats_map.size());
   uint32_t i = 0;
@@ -837,14 +841,14 @@ smi_nic_status_t smi_get_nic_port_statistics_list(smi_nic_ctx_t ctx, uint64_t de
 
 smi_nic_status_t smi_get_nic_vendor_statistics_count(smi_nic_ctx_t ctx, uint64_t device,
                                                      uint32_t port_index, uint32_t* count) {
-  return smi_get_nic_vendor_statistics_count_with_scope(ctx, device, port_index,
-                                                        SMI_NIC_STAT_SCOPE_DEFAULT, count);
+  return smi_get_nic_vendor_statistics_count_with_scope(ctx, device, port_index, count,
+                                                        SMI_NIC_STAT_SCOPE_EXTENDED);
 }
 
 smi_nic_status_t smi_get_nic_vendor_statistics_count_with_scope(smi_nic_ctx_t ctx, uint64_t device,
                                                                 uint32_t port_index,
-                                                                smi_nic_stat_scope_t scope,
-                                                                uint32_t* count) {
+                                                                uint32_t* count,
+                                                                smi_nic_stat_scope_t scope) {
   if (!ctx || !count) {
     return SMI_NIC_STATUS_WRONG_PARAM;
   }
@@ -894,14 +898,14 @@ smi_nic_status_t smi_get_nic_vendor_statistics_count_with_scope(smi_nic_ctx_t ct
 smi_nic_status_t smi_get_nic_vendor_statistics_list(smi_nic_ctx_t ctx, uint64_t device,
                                                     uint32_t port_index,
                                                     smi_nic_stat_info_t* stats) {
-  return smi_get_nic_vendor_statistics_list_with_scope(ctx, device, port_index,
-                                                       SMI_NIC_STAT_SCOPE_DEFAULT, stats);
+  return smi_get_nic_vendor_statistics_list_with_scope(ctx, device, port_index, stats,
+                                                       SMI_NIC_STAT_SCOPE_EXTENDED);
 }
 
 smi_nic_status_t smi_get_nic_vendor_statistics_list_with_scope(smi_nic_ctx_t ctx, uint64_t device,
                                                                uint32_t port_index,
-                                                               smi_nic_stat_scope_t scope,
-                                                               smi_nic_stat_info_t* stats) {
+                                                               smi_nic_stat_info_t* stats,
+                                                               smi_nic_stat_scope_t scope) {
   if (!ctx || !stats) {
     return SMI_NIC_STATUS_WRONG_PARAM;
   }
@@ -939,6 +943,9 @@ smi_nic_status_t smi_get_nic_vendor_statistics_list_with_scope(smi_nic_ctx_t ctx
     const auto tier =
         (scope == SMI_NIC_STAT_SCOPE_EXTENDED) ? StatTier_t::Extended : StatTier_t::Default;
     const auto stats_map = port.get_vendor_stats_map(tier);
+    if (stats_map.empty()) {
+      return SMI_NIC_STATUS_NO_DATA;
+    }
 
     stats->count = capped_stat_count(stats_map.size());
     uint32_t i = 0;
@@ -1055,6 +1062,9 @@ smi_nic_status_t smi_get_nic_rdma_port_statistics_list(smi_nic_ctx_t ctx, uint64
   // Counters change while running; the map from discovery time would be stale.
   ib_port.collect_hw_counters();
   const auto& stats_map = ib_port.get_hw_counters_map();
+  if (stats_map.empty()) {
+    return SMI_NIC_STATUS_NO_DATA;
+  }
 
   stats->count = capped_stat_count(stats_map.size());
   uint32_t i = 0;

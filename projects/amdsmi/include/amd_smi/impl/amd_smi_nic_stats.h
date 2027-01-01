@@ -162,7 +162,13 @@ inline auto get_nic_stats(CountFn&& count_stats, ListFn&& list_stats, uint32_t* 
   }
 
   auto info = std::make_unique<smi_nic_stat_info_t>();
-  const auto list_status = list_stats(info.get());
+  auto list_status = list_stats(info.get());
+  if (list_status == AMDSMI_STATUS_NO_DATA) {
+    // The shim reports NO_DATA both for a NIC with no ports and for a port with no counters. Only
+    // the count call tells them apart: success means an empty port, which is not an error.
+    auto available = uint32_t{0};
+    list_status = count_stats(&available);
+  }
   if (list_status != AMDSMI_STATUS_SUCCESS) {
     return list_status;
   }

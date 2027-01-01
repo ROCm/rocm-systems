@@ -637,12 +637,12 @@ static void test_interface_vendor_statistics_scope_is_chosen_per_call() {
   auto extended_count = uint32_t{0};
   auto unscoped_count = uint32_t{0};
   check("default scope count succeeds", smi_get_nic_vendor_statistics_count_with_scope(
-                                            fixture.ctx, kFakeNicBdf, 0, SMI_NIC_STAT_SCOPE_DEFAULT,
-                                            &default_count) == SMI_NIC_STATUS_SUCCESS);
+                                            fixture.ctx, kFakeNicBdf, 0, &default_count,
+                                            SMI_NIC_STAT_SCOPE_DEFAULT) == SMI_NIC_STATUS_SUCCESS);
   check("extended scope count succeeds",
-        smi_get_nic_vendor_statistics_count_with_scope(fixture.ctx, kFakeNicBdf, 0,
-                                                       SMI_NIC_STAT_SCOPE_EXTENDED,
-                                                       &extended_count) == SMI_NIC_STATUS_SUCCESS);
+        smi_get_nic_vendor_statistics_count_with_scope(fixture.ctx, kFakeNicBdf, 0, &extended_count,
+                                                       SMI_NIC_STAT_SCOPE_EXTENDED) ==
+            SMI_NIC_STATUS_SUCCESS);
   check("unscoped count succeeds",
         smi_get_nic_vendor_statistics_count(fixture.ctx, kFakeNicBdf, 0, &unscoped_count) ==
             SMI_NIC_STATUS_SUCCESS);
@@ -650,19 +650,24 @@ static void test_interface_vendor_statistics_scope_is_chosen_per_call() {
         std::to_string(default_count));
   check("extended scope adds the extended counter", extended_count == 3,
         std::to_string(extended_count));
-  check("the unscoped call reads the default tier", unscoped_count == default_count);
+  check("the unscoped call reads the extended tier", unscoped_count == extended_count,
+        std::to_string(unscoped_count));
 
   auto info = std::make_unique<smi_nic_stat_info_t>();
-  check("extended scope list succeeds",
-        smi_get_nic_vendor_statistics_list_with_scope(fixture.ctx, kFakeNicBdf, 0,
-                                                      SMI_NIC_STAT_SCOPE_EXTENDED,
-                                                      info.get()) == SMI_NIC_STATUS_SUCCESS);
+  check("extended scope list succeeds", smi_get_nic_vendor_statistics_list_with_scope(
+                                            fixture.ctx, kFakeNicBdf, 0, info.get(),
+                                            SMI_NIC_STAT_SCOPE_EXTENDED) == SMI_NIC_STATUS_SUCCESS);
   check("extended scope list carries all three counters", info->count == 3,
         std::to_string(info->count));
   check("the next call is not affected by the previous scope",
-        (smi_get_nic_vendor_statistics_list(fixture.ctx, kFakeNicBdf, 0, info.get()) ==
+        (smi_get_nic_vendor_statistics_list_with_scope(fixture.ctx, kFakeNicBdf, 0, info.get(),
+                                                       SMI_NIC_STAT_SCOPE_DEFAULT) ==
          SMI_NIC_STATUS_SUCCESS) &&
             (info->count == 2));
+  check("the unscoped list reads the extended tier",
+        (smi_get_nic_vendor_statistics_list(fixture.ctx, kFakeNicBdf, 0, info.get()) ==
+         SMI_NIC_STATUS_SUCCESS) &&
+            (info->count == 3));
 }
 
 static void test_interface_reports_a_failed_vendor_read_as_an_error() {
@@ -1059,9 +1064,9 @@ static void test_interface_rdma_count_matches_the_cap_on_the_list() {
   fs::remove_all(root);
 }
 
-// An empty set reads the same from the count and the list, so a caller that probes with the count
-// and then asks for the list is not surprised by a different status.
-static void test_interface_vendor_list_of_nothing_succeeds_with_zero() {
+// An empty set counts as zero but its list reports NO_DATA, like a NIC without ports. The count
+// is what tells the two apart: it succeeds for a port that exists.
+static void test_interface_vendor_list_of_nothing_is_no_data() {
   auto transport = std::make_shared<FakeTransport>();
   transport->stats = {true, {}, 0};
   InterfaceFixture_t fixture("/tmp", transport, &kTestTable);
@@ -1074,13 +1079,12 @@ static void test_interface_vendor_list_of_nothing_succeeds_with_zero() {
 
   auto info = std::make_unique<smi_nic_stat_info_t>();
   info->count = 99;
-  check("an empty vendor list succeeds like the count",
+  check("an empty vendor list is NO_DATA",
         smi_get_nic_vendor_statistics_list(fixture.ctx, kFakeNicBdf, 0, info.get()) ==
-            SMI_NIC_STATUS_SUCCESS);
-  check("an empty vendor list is zero", info->count == 0, std::to_string(info->count));
+            SMI_NIC_STATUS_NO_DATA);
 }
 
-static void test_interface_port_list_of_nothing_succeeds_with_zero() {
+static void test_interface_port_list_of_nothing_is_no_data() {
   namespace fs = std::filesystem;
   const fs::path root =
       fs::temp_directory_path() / ("amdsmi-std-empty-" + std::to_string(::getpid()));
@@ -1096,14 +1100,13 @@ static void test_interface_port_list_of_nothing_succeeds_with_zero() {
 
   auto info = std::make_unique<smi_nic_stat_info_t>();
   info->count = 99;
-  check("an empty port list succeeds like the count",
+  check("an empty port list is NO_DATA",
         smi_get_nic_port_statistics_list(fixture.ctx, kFakeNicBdf, 0, info.get()) ==
-            SMI_NIC_STATUS_SUCCESS);
-  check("an empty port list is zero", info->count == 0, std::to_string(info->count));
+            SMI_NIC_STATUS_NO_DATA);
   fs::remove_all(root);
 }
 
-static void test_interface_rdma_list_of_nothing_succeeds_with_zero() {
+static void test_interface_rdma_list_of_nothing_is_no_data() {
   namespace fs = std::filesystem;
   const fs::path root =
       fs::temp_directory_path() / ("amdsmi-rdma-empty-" + std::to_string(::getpid()));
@@ -1125,10 +1128,9 @@ static void test_interface_rdma_list_of_nothing_succeeds_with_zero() {
 
   auto info = std::make_unique<smi_nic_stat_info_t>();
   info->count = 99;
-  check("an empty rdma list succeeds like the count",
+  check("an empty rdma list is NO_DATA",
         smi_get_nic_rdma_port_statistics_list(fixture.ctx, kFakeNicBdf, 0, 0, 0, info.get()) ==
-            SMI_NIC_STATUS_SUCCESS);
-  check("an empty rdma list is zero", info->count == 0, std::to_string(info->count));
+            SMI_NIC_STATUS_NO_DATA);
   fs::remove_all(root);
 }
 
@@ -1266,8 +1268,8 @@ static void test_interface_port_info_reports_driver_not_loaded_when_every_port_i
 }
 
 static void test_interface_discovery_reports_each_nics_vendor() {
-  auto amd_nic =
-      std::make_unique<SmiNic>("ethA", "0000:03:00.0", NicType::Ethernet, "", "", NicVendor::AMD);
+  auto amd_nic = std::make_unique<SmiNic>("ethA", "0000:03:00.0", NicType::Ethernet, "", "",
+                                          NicVendor::AMD, NicProduct::AINIC);
   auto brcm_nic = std::make_unique<SmiNic>("ethB", "0000:04:00.0", NicType::Ethernet, "", "",
                                            NicVendor::Broadcom);
   auto subsystem = std::make_unique<FakeSubsystem>();
@@ -1294,6 +1296,17 @@ static void test_interface_discovery_reports_each_nics_vendor() {
   check("an AMD NIC reports the AMD vendor", vendor_of("0000:03:00.0") == SMI_NIC_VENDOR_AMD);
   check("a Broadcom NIC reports the Broadcom vendor",
         vendor_of("0000:04:00.0") == SMI_NIC_VENDOR_BROADCOM);
+
+  auto kind_of = [&](const std::string& bdf) {
+    for (uint32_t i = 0; i < discovery->count; ++i) {
+      if (bdf == discovery->devices[i].bdf) {
+        return discovery->devices[i].kind;
+      }
+    }
+    return SMI_NIC_KIND_UNKNOWN;
+  };
+  check("an AMD NIC reports the AINIC kind", kind_of("0000:03:00.0") == SMI_NIC_KIND_AINIC);
+  check("a Broadcom NIC reports the other kind", kind_of("0000:04:00.0") == SMI_NIC_KIND_OTHER);
   smi_nic_destroy_context(ctx);
 }
 
@@ -1453,9 +1466,9 @@ int main() {
   test_interface_count_matches_the_cap_on_the_list();
   test_interface_rdma_count_matches_the_cap_on_the_list();
   test_interface_portless_nic_reports_no_data_for_port_scoped_reads();
-  test_interface_vendor_list_of_nothing_succeeds_with_zero();
-  test_interface_port_list_of_nothing_succeeds_with_zero();
-  test_interface_rdma_list_of_nothing_succeeds_with_zero();
+  test_interface_vendor_list_of_nothing_is_no_data();
+  test_interface_port_list_of_nothing_is_no_data();
+  test_interface_rdma_list_of_nothing_is_no_data();
   test_interface_out_of_range_index_reads_the_same_from_count_and_list();
   test_standard_statistics_drop_a_counter_that_disappears();
   test_interface_port_info_index_names_the_port_that_statistics_read();
