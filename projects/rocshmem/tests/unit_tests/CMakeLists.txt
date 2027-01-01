@@ -68,6 +68,7 @@ target_sources(
     sdma_agreement_gtest.cpp
     constmem_init_gtest.cpp
     init_status_gtest.cpp
+    init_attr_validate_gtest.cpp
 )
 
 if (USE_IPC)

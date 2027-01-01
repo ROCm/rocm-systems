@@ -430,16 +430,32 @@ static void setFilesLimit() {
   }
 
   if (flags == ROCSHMEM_INIT_WITH_MPI_COMM) {
+    if (attr->mpi_comm == nullptr) {
+      LOG_ERROR("rocshmem_init_attr: mpi_comm is null");
+      return ROCSHMEM_ERROR;
+    }
+    // Load MPI symbols before comparing comm == MPI_COMM_NULL: with
+    // USE_EXTERNAL_MPI=OFF, MPI_COMM_NULL reads ompi_symbols_.ompi_mpi_comm_null
+    // which is zero-initialised until mpilib_dl_init() runs.
+    if (MPIInstance::mpilib_dl_init() != ROCSHMEM_SUCCESS) {
+      LOG_ERROR("rocshmem_init_attr: could not load MPI library");
+      return ROCSHMEM_ERROR;
+    }
     comm = *(static_cast<MPI_Comm*>(attr->mpi_comm));
+    if (comm == MPI_COMM_NULL) {
+      LOG_ERROR("rocshmem_init_attr: mpi_comm is MPI_COMM_NULL");
+      return ROCSHMEM_ERROR;
+    }
     library_init(comm);
     set_init_status(ROCSHMEM_STATUS_IS_INITIALIZED);
     return ROCSHMEM_SUCCESS;
   }
 
   if (flags == ROCSHMEM_INIT_WITH_UNIQUEID) {
-    assert(attr->nranks > 0);
-    assert(attr->rank >= 0);
-    assert(attr->rank < attr->nranks);
+    if (attr->nranks <= 0 || attr->rank < 0 || attr->rank >= attr->nranks) {
+      LOG_ERROR("rocshmem_init_attr: invalid rank (%d) or nranks (%d)", attr->rank, attr->nranks);
+      return ROCSHMEM_ERROR;
+    }
 
     log_pe_number = attr->rank;
     bootstr       = new TcpBootstrap(attr->rank, attr->nranks);
@@ -461,7 +477,12 @@ static void setFilesLimit() {
                                                               rocshmem_uniqueid_t* uid,
                                                               rocshmem_init_attr_t* attr) {
   if (uid == nullptr || attr == nullptr) {
-    LOG_ERROR("rocshmem_get_uniqueid: invalid input argument");
+    LOG_ERROR("rocshmem_set_attr_uniqueid_args: invalid input argument");
+    return ROCSHMEM_ERROR;
+  }
+
+  if (nranks <= 0 || rank < 0 || rank >= nranks) {
+    LOG_ERROR("rocshmem_set_attr_uniqueid_args: invalid rank (%d) or nranks (%d)", rank, nranks);
     return ROCSHMEM_ERROR;
   }
 
