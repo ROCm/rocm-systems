@@ -2779,15 +2779,13 @@ class TestGpuBenchmark(unittest.TestCase):
         self.common.print_func_name("")
 
         # TODO: redesign before enabling. _measure_api_performance() repeats each call
-        # 14x (3 warmup + 11 iterations); for this stateful workflow that calls
-        # amdsmi_gpu_destroy_counter() 14x on the SAME handle, which double-frees and
-        # aborts the whole process ("free(): double free detected in tcache 2"). A correct
-        # benchmark must create/destroy the counter once and only repeat the idempotent
-        # read/control measurements. (A double amdsmi_gpu_destroy_counter() should also be
-        # handled gracefully by the library rather than corrupting the heap.)
+        # 14x and discards the results: create leaks 14 counters per event type, and
+        # destroy runs 14x on the SAME handle, so every timed destroy measures the
+        # AMDSMI_STATUS_INVAL path. A correct benchmark must create/destroy the counter
+        # once and only repeat the read/control measurements.
         self.skipTest(
-            "test_performance_gpu_counter: repeated amdsmi_gpu_destroy_counter double-frees "
-            "the counter handle and aborts the process; needs redesign (see TODO)."
+            "test_performance_gpu_counter: repeats create/destroy on one handle; "
+            "needs redesign (see TODO)."
         )
         for i, processor in enumerate(self.processors):
             for event_type_name, event_type, event_type_cond in common.EVENT_TYPES:

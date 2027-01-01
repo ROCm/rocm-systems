@@ -35,6 +35,10 @@ class TestPerfCntrReadWrite : public TestBase {
                    amdsmi_counter_value_t* val, int32_t sleep_sec = 1);
   void testEventsIndividually(amdsmi_processor_handle dv_ind);
   void testEventsSimultaneously(amdsmi_processor_handle dv_ind);
+  void testDestroyedHandle(amdsmi_processor_handle dv_ind);
+  void testConcurrentDestroy(amdsmi_processor_handle dv_ind);
+  void testUseRacingDestroy(amdsmi_processor_handle dv_ind);
+  void testHandleAfterShutdown(amdsmi_processor_handle dv_ind);
 };
 
 class PerfCntrEvtGrp {
