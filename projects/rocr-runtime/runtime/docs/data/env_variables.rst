@@ -162,6 +162,12 @@
       - | 0: Disable DXG detection.
         | 1: Enable DXG detection, allowing ROCr to detect that it is running in WSL2.
 
+    * - | ``HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR``
+        | Sub-allocates system (host) memory requests of up to 2 MB, such as small ``hipHostMalloc`` buffers, from shared 2 MB blocks, which makes allocating and freeing them much faster. Has no effect when ``HSA_DISABLE_FRAGMENT_ALLOCATOR=1``. Device memory is sub-allocated regardless of this setting.
+      - ``1``
+      - | 1, unset, or any other value: System memory requests of up to 2 MB are sub-allocated. The block behind them is mapped to all GPUs when it is created.
+        | 0: Every system memory request gets an allocation of its own.
+
 Hardware Debugging Environment Variables
 ----------------------------------------
 
@@ -180,7 +186,7 @@ These settings may impact performance and stability and should only be used when
     * - | ``HSA_DISABLE_FRAGMENT_ALLOCATOR``
         | Disables internal memory fragment caching to help debug memory faults.
       - ``0``
-      - | 0: Fragment allocator enabled (normal operation).
+      - | 0: Fragment allocator enabled (normal operation). System memory sub-allocation can be disabled independently with ``HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR=0``.
         | 1: Fragment allocator disabled. Helps debug tools identify memory faults at their origin by preventing cached memory blocks from masking out-of-bounds writes.
 
     * - | ``HSA_DEVICE_MEM_NO_HOST_ACCESS``

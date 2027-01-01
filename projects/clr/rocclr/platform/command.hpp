@@ -180,6 +180,13 @@ class Event : public RuntimeObject {
     profilingInfo_.signal_required_ = true;
   }
 
+  //! Keeps a marker from taking the queue's submitted batch for the async handler. It joins the
+  //! batch as any other command, with a signal of its own to find it finished.
+  void KeepSubmissionBatch() {
+    RequireSignal();
+    profilingInfo_.batch_flush_ = false;
+  }
+
   //! Profile this command and capture the timestamps of its barriers
   void EnableTiming() {
     EnableProfiling();
