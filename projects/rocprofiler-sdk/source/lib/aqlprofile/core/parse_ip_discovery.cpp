@@ -136,6 +136,7 @@ parse_ip_instances(int die_num, const fs::path& diepath, const std::string& ipna
 
         discovery_table_entry_t table_entry{};
         table_entry.die = die_num;
+        table_entry.id  = std::stoi(dir_entry.path().filename());
 
         // "/sys/bus/pci/devices/{domain_bdf_str}/ip_discovery/die{die_num}/{ipname}/{instance_num}"
         fs::path instance_path = dir_path / dir_entry.path().filename();
