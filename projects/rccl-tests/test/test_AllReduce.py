@@ -27,13 +27,12 @@ import math
 
 import pytest
 
-ngpus = 0
-if os.environ.get('ROCR_VISIBLE_DEVICES') is not None:
-    ngpus = len(os.environ['ROCR_VISIBLE_DEVICES'].split(","))
-elif os.environ.get('HIP_VISIBLE_DEVICES') is not None:
-    ngpus = len(os.environ['HIP_VISIBLE_DEVICES'].split(","))
-else:
-    ngpus = int(subprocess.check_output("rocminfo | grep \"Device Type:.\s*.GPU\" | wc -l",shell=True))
+from .gin_sdma_harness import detect_ngpus
+
+try:
+    ngpus = detect_ngpus()
+except RuntimeError:
+    ngpus = 0
 log_ngpus = int(math.log2(ngpus))
 
 nthreads = ["1"]
@@ -62,10 +61,8 @@ def test_AllReduceSingleProcess(nthreads, ngpus_single, byte_range, op, step_fac
                 "-f", step_factor,
                 "-d", datatype,
                 "-Y", memory_type]
-        if memory_type == "fine":
-            args.insert(0, "HSA_FORCE_FINE_GRAIN_PCIE=1")
-        args_str = " ".join(args)
-        rccl_test = subprocess.run(args_str, stdout=subprocess.PIPE, universal_newlines=True, shell=True)
+        env = dict(os.environ, HSA_FORCE_FINE_GRAIN_PCIE="1") if memory_type == "fine" else None
+        rccl_test = subprocess.run(args, stdout=subprocess.PIPE, universal_newlines=True, env=env)
     except subprocess.CalledProcessError as err:
         print(rccl_test.stdout)
         pytest.fail("AllReduce test error(s) detected.")
@@ -96,9 +93,9 @@ def test_AllReduceMPI(request, nthreads, nprocs, ngpus_mpi, byte_range, op, step
     try:
         mpi_hostfile = request.config.getoption('--hostfile')
         if not mpi_hostfile:
-            args = ["mpirun -np", nprocs,
+            args = ["mpirun", "-np", nprocs,
                     executable,
-                    "-p 1",
+                    "-p", "1",
                     "-t", nthreads,
                     "-g", ngpus_mpi,
                     "-b", byte_range[0],
@@ -107,10 +104,10 @@ def test_AllReduceMPI(request, nthreads, nprocs, ngpus_mpi, byte_range, op, step
                     "-f", step_factor,
                     "-d", datatype]
         else:
-            args = ["mpirun -np", nprocs,
+            args = ["mpirun", "-np", nprocs,
                     "-host", mpi_hostfile,
                     executable,
-                    "-p 1",
+                    "-p", "1",
                     "-t", nthreads,
                     "-g", ngpus_mpi,
                     "-b", byte_range[0],
@@ -118,24 +115,23 @@ def test_AllReduceMPI(request, nthreads, nprocs, ngpus_mpi, byte_range, op, step
                     "-o", op,
                     "-f", step_factor,
                     "-d", datatype]
-        args_str = " ".join(args)
-        print(args_str)
-        rccl_test = subprocess.run(args_str, universal_newlines=True, shell=True)
+        print(" ".join(args))
+        rccl_test = subprocess.run(args, universal_newlines=True)
     except subprocess.CalledProcessError as err:
         print(rccl_test.stdout)
         pytest.fail("AllReduce test error(s) detected.")
 
     assert rccl_test.returncode == 0
 
-# --timer 0..3; the exit status covers datacheck errors.
-@pytest.mark.parametrize("timer, blocking", itertools.product(["0", "1", "2", "3"], ["0", "1"]))
+# --timer 0/1/2; the exit status covers datacheck errors.
+@pytest.mark.parametrize("timer, blocking", itertools.product(["0", "1", "2"], ["0", "1"]))
 def test_AllReduceTimer(timer, blocking):
     args = [executable, "-g", ngpus_single[-1], "-b", "4K", "-e", "1M", "-f", "16", "-n", "5",
             "-z", blocking, "-c", "1", "--timer", timer]
     rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     assert rccl_test.returncode == 0, rccl_test.stdout
 
-@pytest.mark.parametrize("timer", ["4", "-1", "abc", "1x", "4294967299"])
+@pytest.mark.parametrize("timer", ["3", "-1", "abc", "1x", "4294967297"])
 def test_AllReduceTimerRejectsInvalidMode(timer):
     rccl_test = subprocess.run([executable, "-g", "1", "--timer", timer], stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, universal_newlines=True)
@@ -143,7 +139,7 @@ def test_AllReduceTimerRejectsInvalidMode(timer):
 
 # Diagnostics end to end: every thread's BenchTime calls land in the per-rank CSV with the timer mode used.
 @pytest.mark.skipif(ngpus < 2, reason="needs 2 GPUs")
-@pytest.mark.parametrize("timer", ["0", "1", "2", "3"])
+@pytest.mark.parametrize("timer", ["0", "1", "2"])
 def test_AllReduceTimingDiag(tmp_path, timer):
     env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
     args = [executable, "-t", "2", "-g", "1", "-b", "4K", "-e", "1M", "-f", "16", "-n", "5", "--timer", timer]
@@ -155,8 +151,8 @@ def test_AllReduceTimingDiag(tmp_path, timer):
     # 3 sizes x (out-of-place + in-place) per thread
     assert sorted(r["thread"] for r in rows) == ["0"] * 6 + ["1"] * 6
     assert all(r["timer"] == timer for r in rows)
-    # Lead-in modes (2, 3) record a lead-in duration; GPU-event modes (1, 2) record an event time; else -1.
-    lead_in, gpu_events = timer in ("2", "3"), timer in ("1", "2")
+    # Lead-in modes (1, 2) record a lead-in duration; GPU-event mode 1 records an event time; else -1.
+    lead_in, gpu_events = timer in ("1", "2"), timer == "1"
     assert all((float(r["leadinUs"]) >= 0) == lead_in for r in rows)
     assert all((float(r["gpuPerOpUs"]) > 0) == gpu_events for r in rows)
 
@@ -169,6 +165,17 @@ def test_AllReduceTimingDiagOffWithGraph(tmp_path):
     assert rccl_test.returncode == 0, rccl_test.stdout
     assert not list(tmp_path.iterdir())
 
+# Without --timer the default is mode 2, and it falls back to the host timer under -z 3.
+@pytest.mark.parametrize("extra, expected", [([], "2"), (["-z", "3"], "0")])
+def test_AllReduceTimerDefault(tmp_path, extra, expected):
+    env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
+    args = [executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "5"] + extra
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+                               env=env)
+    assert rccl_test.returncode == 0, rccl_test.stdout
+    rows = list(csv.DictReader((tmp_path / "rank0000.csv").read_text().splitlines()[1:]))
+    assert rows and all(r["timer"] == expected for r in rows)
+
 # Incompatible flags (-z 3 here) fall back to the host timer, and the CSV records the mode actually used.
 def test_AllReduceTimerFallback(tmp_path):
     env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
@@ -179,8 +186,8 @@ def test_AllReduceTimerFallback(tmp_path):
     rows = list(csv.DictReader((tmp_path / "rank0000.csv").read_text().splitlines()[1:]))
     assert rows and all(r["timer"] == "0" for r in rows)
 
-# -C 1 prints host CPU time, so GPU-event modes fall back to the host timer; mode 3 is kept.
-@pytest.mark.parametrize("timer, expected", [("2", "0"), ("3", "3")])
+# -C 1 prints host CPU time, so GPU-event modes fall back to the host timer; mode 2 is kept.
+@pytest.mark.parametrize("timer, expected", [("1", "0"), ("2", "2")])
 def test_AllReduceTimerWithCputime(tmp_path, timer, expected):
     env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
     args = [executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "5", "-C", "1", "--timer", timer]
@@ -190,10 +197,10 @@ def test_AllReduceTimerWithCputime(tmp_path, timer, expected):
     rows = list(csv.DictReader((tmp_path / "rank0000.csv").read_text().splitlines()[1:]))
     assert rows and all(r["timer"] == expected for r in rows)
 
-# --timer 2/3: a rank delayed after the barrier is waited for inside the lead-in, not the measured interval.
+# --timer 1/2: a rank delayed after the barrier is waited for inside the lead-in, not the measured interval.
 # Two threads in one process (no mpirun), so CI runs it; thread 0 is comm rank 0 and is delayed.
 @pytest.mark.skipif(ngpus < 2, reason="needs 2 GPUs")
-@pytest.mark.parametrize("timer", ["2", "3"])
+@pytest.mark.parametrize("timer", ["1", "2"])
 def test_AllReduceLeadInAbsorbsLateRank(tmp_path, timer):
     delay_us = 20000
     env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path), RCCL_TESTS_INJECT_RANK="0",
@@ -214,12 +221,12 @@ def test_AllReduceLeadInAbsorbsLateRank(tmp_path, timer):
 
 # Same check across processes.
 @pytest.mark.skipif(ngpus < 2, reason="needs 2 GPUs")
-def test_AllReduceMPITimer3AbsorbsLateRank(tmp_path):
+def test_AllReduceMPITimer2AbsorbsLateRank(tmp_path):
     delay_us = 20000
     # Env via the launcher's own environment (local ranks inherit it): MPICH's mpiexec has no -x.
     env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path), RCCL_TESTS_INJECT_RANK="0",
                RCCL_TESTS_INJECT_DELAY_US=str(delay_us))
-    args = ["mpirun", "-np", "2", executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "1", "--timer", "3"]
+    args = ["mpirun", "-np", "2", executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "1", "--timer", "2"]
     rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
                                env=env)
     assert rccl_test.returncode == 0, rccl_test.stdout

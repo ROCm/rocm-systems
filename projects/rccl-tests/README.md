@@ -190,17 +190,18 @@ All tests support the same set of arguments :
     Incompatible with HIP graph capture (`-G`). Default : 0.
   * `-K,--per_iter_skip <count>` exclude leading samples from `-I` summary statistics.
     Raw per-iteration JSON data remains complete. Default : 0.
-  * `--timer <0/1/2/3>` how the reported time is measured. `0` host timer. `1` GPU events around the measured batch:
-    drops the host completion/sync overhead, but the first collective's launch latency stays in the interval.
-    `2` GPU events after an untimed small all-reduce lead-in on the same stream, so ranks leaving the pre-timing
-    barrier at different times do not count in the measured interval. `3` host timer, started once the lead-in has
-    completed on each rank: it keeps the host-timer definition of `0` and is the recommended mode. Modes 2 and 3
-    remove MPI barrier exit skew, but ranks still start at slightly different times, by the lead-in all-reduce's
-    completion skew, and that residual stays in the reported time. With `-z 1` every iteration ends with a barrier,
-    so all modes include that wait, and modes 2/3 only remove the skew of the pre-timing barrier. Modes 2/3 set up
-    the lead-in's connections once, so `-M` Collective memory can be higher than with `0` (for all-reduce, the
-    lead-in's own small-message connections). Ignored with `-G`, `-z 3`, `-I` or `-D`; modes 1/2 also with `-C 1`,
-    whose time column is host CPU time. Default : 0.
+  * `--timer <0/1/2>` how the reported time is measured. `2` (default) host timer, started once an untimed small
+    all-reduce lead-in has completed on each rank, so ranks leaving the pre-timing barrier at different times do not
+    count in the measured interval. `0` host timer started right after the pre-timing barrier (the timing before
+    `--timer` existed). `1` GPU events after the same lead-in, on the same stream. Modes 1 and 2 remove MPI barrier
+    exit skew, but ranks still start at slightly different times, by the lead-in all-reduce's completion skew, and
+    that residual stays in the reported time. With `-z 1` every iteration ends with a barrier, so all modes include
+    that wait, and modes 1/2 only remove the skew of the pre-timing barrier. Modes 1/2 set up the lead-in's
+    connections once, so `-M` Collective memory can be higher than with `0` in every test (all-reduce connections
+    the tested collective may not use). The lead-in is a small all-reduce in every test, so if `NCCL_ALGO` or
+    `NCCL_PROTO` leaves it no algorithm (e.g. `NCCL_ALGO=PAT`), use `--timer 0`. Falls back to `0` with
+    `-G`, `-z 3`, `-I` or `-D`, and mode 1 also with `-C 1` (whose time column is host CPU time); a warning is printed
+    only when `--timer` is given. Default : 2.
 * Test operation
   * `-p,--parallel_init <0/1>` use threads to initialize NCCL in parallel. Default : 0.
   * `-c,--check <check iteration count>` perform count iterations, checking correctness of results on each iteration. This can be quite slow on large numbers of GPUs. Default : 1.
