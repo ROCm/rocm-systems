@@ -162,30 +162,10 @@ brightness** in an RGB image. The algorithm:
 Kernel implementation
 ---------------------
 
-.. code-block:: c++
-
-    __global__ void calculateHistogram(float* imageData, int* histogram,
-                                       int width, int height,
-                                       int channels, int numBins)
-    {
-        int x = blockIdx.x * blockDim.x + threadIdx.x;
-        int y = blockIdx.y * blockDim.y + threadIdx.y;
-
-        if (x >= width || y >= height)
-            return;
-
-        int idx = (y * width + x) * channels;
-        float brightness = 0.0f;
-
-        for (int c = 0; c < channels; ++c)
-            brightness += imageData[idx + c];
-
-        brightness /= channels; // Normalize to [0, 1]
-        int bin = static_cast<int>(brightness * numBins);
-
-        // Atomic increment to avoid race conditions
-        atomicAdd(&histogram[bin], 1);
-    }
+.. literalinclude:: ../../tools/example_codes/programming_patterns_histogram_atomics.hip
+    :start-after: // [Sphinx HIP histogram kernel with atomics start]
+    :end-before: // [Sphinx HIP histogram kernel with atomics end]
+    :language: cpp
 
 Thread identification
 ~~~~~~~~~~~~~~~~~~~~~

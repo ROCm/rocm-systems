@@ -66,37 +66,10 @@ is given in the following example. In case the device memory is only needed for
 communication between the threads in a single block, :ref:`shared_memory` is the
 better option, but is also limited in size.
 
-.. code-block:: cpp
-
-  __global__ void kernel_memory_allocation(TYPE* pointer){
-    // The pointer is stored in shared memory, so that all
-    // threads of the block can access the pointer
-    __shared__ int *memory;
-
-    size_t blockSize = blockDim.x;
-    constexpr size_t elementsPerThread = 1024;
-    if(threadIdx.x == 0){
-      // allocate memory in one contiguous block
-      memory = new int[blockDim.x * elementsPerThread];
-    }
-    __syncthreads();
-
-    // load pointer into thread-local variable to avoid
-    // unnecessary accesses to shared memory
-    int *localPtr = memory;
-
-    // work with allocated memory, e.g. initialization
-    for(int i = 0; i < elementsPerThread; ++i){
-      // access in a contiguous way
-      localPtr[i * blockSize + threadIdx.x] = i;
-    }
-
-    // synchronize to make sure no thread is accessing the memory before freeing
-    __syncthreads();
-    if(threadIdx.x == 0){
-      delete[] memory;
-    }
-  }
+.. literalinclude:: ../../../tools/example_codes/kernel_memory_allocation.hip
+  :start-after: // [sphinx-kernel-start]
+  :end-before: // [sphinx-kernel-end]
+  :language: cpp
 
 Copying between device and host
 --------------------------------------------------------------------------------
@@ -104,29 +77,11 @@ Copying between device and host
 When not using :ref:`unified_memory`, memory has to be explicitly copied between
 the device and the host, using the HIP runtime API.
 
-.. code-block:: cpp
-
-  size_t elements = 1 << 20;
-  size_t size_bytes = elements * sizeof(int);
-
-  // allocate host and device memory
-  int *host_pointer = new int[elements];
-  int *device_input, *device_result;
-  HIP_CHECK(hipMalloc(&device_input, size_bytes));
-  HIP_CHECK(hipMalloc(&device_result, size_bytes));
-
-  // copy from host to the device
-  HIP_CHECK(hipMemcpy(device_input, host_pointer, size_bytes, hipMemcpyHostToDevice));
-
-  // Use memory on the device, i.e. execute kernels
-
-  // copy from device to host, to e.g. get results from the kernel
-  HIP_CHECK(hipMemcpy(host_pointer, device_result, size_bytes, hipMemcpyDeviceToHost));
-
-  // free memory when not needed any more
-  HIP_CHECK(hipFree(device_result));
-  HIP_CHECK(hipFree(device_input));
-  delete[] host_pointer;
+.. literalinclude:: ../../../tools/example_codes/explicit_copy.cpp
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :dedent:
+  :language: cpp
 
 Constant memory
 ================================================================================
@@ -148,21 +103,10 @@ specified during compile time. If the values can not be specified during compile
 time, they have to be set by the host before the kernel, that accesses the
 constant memory, is called.
 
-.. code-block:: cpp
-
-  constexpr size_t const_array_size = 32;
-  __constant__ double const_array[const_array_size];
-
-  void set_constant_memory(double* values){
-    hipMemcpyToSymbol(const_array, values, const_array_size * sizeof(double));
-  }
-
-  __global__ void kernel_using_const_memory(double* array){
-
-    int warpIdx = threadIdx.x / warpSize;
-    // uniform access of warps to const_array for best performance
-    array[blockDim.x] *= const_array[warpIdx];
-  }
+.. literalinclude:: ../../../tools/example_codes/constant_memory_device.hip
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :language: cpp
 
 Texture memory
 ================================================================================
@@ -244,25 +188,10 @@ Memory can be dynamically allocated by declaring an ``extern __shared__`` array,
 whose size can be set during kernel launch, which can then be accessed in the
 kernel.
 
-.. code-block:: cpp
-
-  extern __shared__ int dynamic_shared[];
-  __global__ void kernel(int array1SizeX, int array1SizeY, int array2Size){
-    // at least (array1SizeX * array1SizeY + array2Size) * sizeof(int) bytes
-    // dynamic shared memory need to be allocated when the kernel is launched
-    int* array1 = dynamic_shared;
-    // array1 is interpreted as 2D of size:
-    int array1Size = array1SizeX * array1SizeY;
-
-    int* array2 = &(array1[array1Size]);
-
-    if(threadIdx.x < array1SizeX && threadIdx.y < array1SizeY){
-      // access array1 with threadIdx.x + threadIdx.y * array1SizeX
-    }
-    if(threadIdx.x < array2Size){
-      // access array2 threadIdx.x
-    }
-  }
+.. literalinclude:: ../../../tools/example_codes/dynamic_shared_memory_device.hip
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :language: cpp
 
 A more in-depth example on dynamically allocated shared memory can be found in
 the  `ROCm dynamic shared example
@@ -272,12 +201,10 @@ To statically allocate shared memory, just declare it in the kernel. The memory
 is allocated per block, not per thread. If the kernel requires more shared
 memory than is available to the architecture, the compilation fails.
 
-.. code-block:: cpp
-
-  __global__ void kernel(){
-    __shared__ int array[128];
-    __shared__ double result;
-  }
+.. literalinclude:: ../../../tools/example_codes/static_shared_memory_device.hip
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :language: cpp
 
 A more in-depth example on statically allocated shared memory can be found in
 the  `ROCm shared memory example

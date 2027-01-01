@@ -131,136 +131,10 @@ And now this kernel can be launched via ``hipModule`` APIs.
 
 The full example is below:
 
-.. code-block:: cpp
-
-  #include <hip/hip_runtime.h>
-  #include <hip/hiprtc.h>
-
-  #include <iostream>
-  #include <string>
-  #include <vector>
-
-  #define CHECK_RET_CODE(call, ret_code)                                                             \
-    {                                                                                                \
-      if ((call) != ret_code) {                                                                      \
-        std::cout << "Failed in call: " << #call << std::endl;                                       \
-        std::abort();                                                                                \
-      }                                                                                              \
-    }
-  #define HIP_CHECK(call) CHECK_RET_CODE(call, hipSuccess)
-  #define HIPRTC_CHECK(call) CHECK_RET_CODE(call, HIPRTC_SUCCESS)
-
-  // source code for hiprtc
-  static constexpr auto kernel_source{
-      R"(
-      extern "C"
-      __global__ void vector_add(float* output, float* input1, float* input2, size_t size) {
-        int i = threadIdx.x;
-        if (i < size) {
-          output[i] = input1[i] + input2[i];
-        }
-      }
-  )"};
-
-  int main() {
-    hiprtcProgram prog;
-    auto rtc_ret_code = hiprtcCreateProgram(&prog,            // HIPRTC program handle
-                                            kernel_source,    // kernel source string
-                                            "vector_add.cpp", // Name of the file
-                                            0,                // Number of headers
-                                            NULL,             // Header sources
-                                            NULL);            // Name of header file
-
-    if (rtc_ret_code != HIPRTC_SUCCESS) {
-      std::cout << "Failed to create program" << std::endl;
-      std::abort();
-    }
-
-    hipDeviceProp_t props;
-    int device = 0;
-    HIP_CHECK(hipGetDeviceProperties(&props, device));
-    std::string sarg = std::string("--gpu-architecture=") +
-        props.gcnArchName;  // device for which binary is to be generated
-
-    const char* options[] = {sarg.c_str()};
-
-    rtc_ret_code = hiprtcCompileProgram(prog,      // hiprtcProgram
-                                        0,         // Number of options
-                                        options);  // Clang Options
-    if (rtc_ret_code != HIPRTC_SUCCESS) {
-      std::cout << "Failed to create program" << std::endl;
-      std::abort();
-    }
-
-    size_t logSize;
-    HIPRTC_CHECK(hiprtcGetProgramLogSize(prog, &logSize));
-
-    if (logSize) {
-      std::string log(logSize, '\0');
-      HIPRTC_CHECK(hiprtcGetProgramLog(prog, &log[0]));
-      std::cout << "Compilation failed or produced warnings: " << log << std::endl;
-      std::abort();
-    }
-
-    size_t codeSize;
-    HIPRTC_CHECK(hiprtcGetCodeSize(prog, &codeSize));
-
-    std::vector<char> kernel_binary(codeSize);
-    HIPRTC_CHECK(hiprtcGetCode(prog, kernel_binary.data()));
-
-    HIPRTC_CHECK(hiprtcDestroyProgram(&prog));
-
-    hipModule_t module;
-    hipFunction_t kernel;
-
-    HIP_CHECK(hipModuleLoadData(&module, kernel_binary.data()));
-    HIP_CHECK(hipModuleGetFunction(&kernel, module, "vector_add"));
-
-    constexpr size_t ele_size = 256;  // total number of items to add
-    std::vector<float> hinput, output;
-    hinput.reserve(ele_size);
-    output.reserve(ele_size);
-    for (size_t i = 0; i < ele_size; i++) {
-      hinput.push_back(static_cast<float>(i + 1));
-      output.push_back(0.0f);
-    }
-
-    float *dinput1, *dinput2, *doutput;
-    HIP_CHECK(hipMalloc(&dinput1, sizeof(float) * ele_size));
-    HIP_CHECK(hipMalloc(&dinput2, sizeof(float) * ele_size));
-    HIP_CHECK(hipMalloc(&doutput, sizeof(float) * ele_size));
-
-    HIP_CHECK(hipMemcpy(dinput1, hinput.data(), sizeof(float) * ele_size, hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(dinput2, hinput.data(), sizeof(float) * ele_size, hipMemcpyHostToDevice));
-
-    struct {
-      float* output;
-      float* input1;
-      float* input2;
-      size_t size;
-    } args{doutput, dinput1, dinput2, ele_size};
-
-    auto size = sizeof(args);
-    void* config[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, &args, HIP_LAUNCH_PARAM_BUFFER_SIZE, &size,
-                      HIP_LAUNCH_PARAM_END};
-
-    HIP_CHECK(hipModuleLaunchKernel(kernel, 1, 1, 1, ele_size, 1, 1, 0, nullptr, nullptr, config));
-
-    HIP_CHECK(hipMemcpy(output.data(), doutput, sizeof(float) * ele_size, hipMemcpyDeviceToHost));
-
-    for (size_t i = 0; i < ele_size; i++) {
-      if ((hinput[i] + hinput[i]) != output[i]) {
-        std::cout << "Failed in validation: " << (hinput[i] + hinput[i]) << " - " << output[i]
-                  << std::endl;
-        std::abort();
-      }
-    }
-    std::cout << "Passed" << std::endl;
-
-    HIP_CHECK(hipFree(dinput1));
-    HIP_CHECK(hipFree(dinput2));
-    HIP_CHECK(hipFree(doutput));
-  }
+.. literalinclude:: ../tools/example_codes/compilation_apis.cpp
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-stop]
+  :language: cpp
 
 .. note::
 
@@ -299,25 +173,20 @@ option is provided in the compile options, HIPRTC calls comgr and generates only
 the LLVM bitcode. It doesn't convert this bitcode to ISA and generate the final
 binary.
 
-.. code-block:: cpp
-
-  std::string sarg = std::string("-fgpu-rdc");
-  const char* options[] = {
-      sarg.c_str() };
-  hiprtcCompileProgram(prog, // hiprtcProgram
-                       1,    // Number of options
-                       options);
+.. literalinclude:: ../tools/example_codes/linker_apis.cpp
+  :start-after: // [sphinx-options-start]
+  :end-before: // [sphinx-options-end]
+  :dedent:
+  :language: cpp
 
 If the compilation is successful, one can load the bitcode in a local variable
 using the bitcode APIs provided by HIPRTC.
 
-.. code-block:: cpp
-
-  size_t bitCodeSize;
-  hiprtcGetBitcodeSize(prog, &bitCodeSize);
-
-  vector<char> kernel_bitcode(bitCodeSize);
-  hiprtcGetBitcode(prog, kernel_bitcode.data());
+.. literalinclude:: ../tools/example_codes/linker_apis.cpp
+  :start-after: // [sphinx-bitcode-start]
+  :end-before: // [sphinx-bitcode-end]
+  :dedent:
+  :language: cpp
 
 CU mode vs WGP mode
 -------------------
@@ -419,47 +288,38 @@ Firstly, HIPRTC link instance or a pending linker invocation must be created
 using :cpp:func:`hiprtcLinkCreate`, with the appropriate linker options
 provided.
 
-.. code-block:: cpp
-
-  hiprtcLinkCreate( num_options,           // number of options
-                    options,               // Array of options
-                    option_vals,           // Array of option values cast to void*
-                    &rtc_link_state );     // HIPRTC link state created upon success
+.. literalinclude:: ../tools/example_codes/linker_apis.cpp
+  :start-after: // [sphinx-link-create-start]
+  :end-before: // [sphinx-link-create-end]
+  :dedent:
+  :language: cpp
 
 Following which, the bitcode data can be added to this link instance via
 :cpp:func:`hiprtcLinkAddData` (if the data is present as a string) or
 :cpp:func:`hiprtcLinkAddFile` (if the data is present as a file) with the
 appropriate input type according to the data or the bitcode used.
 
-.. code-block:: cpp
+.. literalinclude:: ../tools/example_codes/linker_apis.cpp
+  :start-after: // [sphinx-link-add-start]
+  :end-before: // [sphinx-link-add-end]
+  :dedent:
+  :language: cpp
 
-  hiprtcLinkAddData(rtc_link_state,        // HIPRTC link state
-                    input_type,            // type of the input data or bitcode
-                    bit_code_ptr,          // input data which is null terminated
-                    bit_code_size,         // size of the input data
-                    "a",                   // optional name for this input
-                    0,                     // size of the options
-                    0,                     // Array of options applied to this input
-                    0);                    // Array of option values cast to void*
-
-.. code-block:: cpp
-
-  hiprtcLinkAddFile(rtc_link_state,        // HIPRTC link state
-                    input_type,            // type of the input data or bitcode
-                    bc_file_path.c_str(),  // path to the input file where bitcode is present
-                    0,                     // size of the options
-                    0,                     // Array of options applied to this input
-                    0);                    // Array of option values cast to void*
+.. literalinclude:: ../tools/example_codes/linker_apis_file.cpp
+  :start-after: // [sphinx-link-add-start]
+  :end-before: // [sphinx-link-add-end]
+  :dedent:
+  :language: cpp
 
 Once the bitcodes for multiple architectures are added to the link instance, the
 linking of the device code must be completed using :cpp:func:`hiprtcLinkComplete`
 which generates the final binary.
 
-.. code-block:: cpp
-
-  hiprtcLinkComplete(rtc_link_state,       // HIPRTC link state
-                     &binary,              // upon success, points to the output binary
-                     &binarySize);         // size of the binary is stored (optional)
+.. literalinclude:: ../tools/example_codes/linker_apis.cpp
+  :start-after: // [sphinx-link-complete-start]
+  :end-before: // [sphinx-link-complete-end]
+  :dedent:
+  :language: cpp
 
 If the :cpp:func:`hiprtcLinkComplete` returns successfully, the generated binary
 can be loaded and run using the ``hipModule*`` APIs.
@@ -556,15 +416,11 @@ Link Options
 
 Example:
 
-.. code-block:: cpp
-
-  const char* isaopts[] = {"-mllvm", "-inline-threshold=1", "-mllvm", "-inlinehint-threshold=1"};
-  std::vector<hiprtcJIT_option> jit_options = {HIPRTC_JIT_IR_TO_ISA_OPT_EXT,
-                                              HIPRTC_JIT_IR_TO_ISA_OPT_COUNT_EXT};
-  size_t isaoptssize = 4;
-  const void* lopts[] = {(void*)isaopts, (void*)(isaoptssize)};
-  hiprtcLinkState linkstate;
-  hiprtcLinkCreate(2, jit_options.data(), (void**)lopts, &linkstate);
+.. literalinclude:: ../tools/example_codes/linker_apis_options.cpp
+  :start-after: // [sphinx-link-create-start]
+  :end-before: // [sphinx-link-create-end]
+  :dedent:
+  :language: cpp
 
 Error Handling
 ===============================================================================
@@ -596,13 +452,11 @@ string describing the given ``hiprtcResult`` code, for example HIPRTC_SUCCESS to
   HIPRTC_ERROR_NAME_EXPRESSION_NOT_VALID = 11,
   HIPRTC_ERROR_INTERNAL_ERROR = 12
 
-.. code-block:: cpp
-
-  hiprtcResult result;
-  result = hiprtcCompileProgram(prog, 1, opts);
-  if (result != HIPRTC_SUCCESS) {
-  std::cout << "hiprtcCompileProgram fails with error " << hiprtcGetErrorString(result);
-  }
+.. literalinclude:: ../tools/example_codes/rtc_error_handling.cpp
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :dedent:
+  :language: cpp
 
 HIPRTC General APIs
 ===============================================================================
@@ -656,73 +510,54 @@ Example
 Kernel containing various definitions ``__global__`` functions/function
 templates and ``__device__/__constant__`` variables can be stored in a string.
 
-.. code-block:: cpp
-
-  static constexpr const char gpu_program[] {
-  R"(
-  __device__ int V1; // set from host code
-  static __global__ void f1(int *result) { *result = V1 + 10; }
-  namespace N1 {
-  namespace N2 {
-  __constant__ int V2; // set from host code
-  __global__ void f2(int *result) { *result = V2 + 20; }
-  }
-  }
-  template<typename T>
-  __global__ void f3(int *result) { *result = sizeof(T); }
-  )"};
+.. literalinclude:: ../tools/example_codes/lowered_names.cpp
+  :start-after: // [sphinx-source-start]
+  :end-before: // [sphinx-source-end]
+  :language: cpp
 
 :cpp:func:`hiprtcAddNameExpression` is called with various name expressions
 referring to the address of ``__global__`` functions and
 ``__device__/__constant__`` variables.
 
-.. code-block:: cpp
-
-  kernel_name_vec.push_back("&f1");
-  kernel_name_vec.push_back("N1::N2::f2");
-  kernel_name_vec.push_back("f3<int>");
-  for (auto&& x : kernel_name_vec) hiprtcAddNameExpression(prog, x.c_str());
-  variable_name_vec.push_back("&V1");
-  variable_name_vec.push_back("&N1::N2::V2");
-  for (auto&& x : variable_name_vec) hiprtcAddNameExpression(prog, x.c_str());
+.. literalinclude:: ../tools/example_codes/lowered_names.cpp
+  :start-after: // [sphinx-add-expression-start]
+  :end-before: // [sphinx-add-expression-end]
+  :dedent:
+  :language: cpp
 
 After which, the program is compiled using :cpp:func:`hiprtcCompileProgram`, the
 generated binary is loaded using :cpp:func:`hipModuleLoadData`, and the mangled
 names can be fetched using :cpp:func:`hirtcGetLoweredName`.
 
-.. code-block:: cpp
+.. literalinclude:: ../tools/example_codes/lowered_names.cpp
+  :start-after: // [sphinx-get-variable-name-start]
+  :end-before: // [sphinx-get-variable-name-end]
+  :dedent:
+  :language: cpp
 
-  for (decltype(variable_name_vec.size()) i = 0; i != variable_name_vec.size(); ++i) {
-    const char* name;
-    hiprtcGetLoweredName(prog, variable_name_vec[i].c_str(), &name);
-  }
-
-.. code-block:: cpp
-
-  for (decltype(kernel_name_vec.size()) i = 0; i != kernel_name_vec.size(); ++i) {
-    const char* name;
-    hiprtcGetLoweredName(prog, kernel_name_vec[i].c_str(), &name);
-  }
+.. literalinclude:: ../tools/example_codes/lowered_names.cpp
+  :start-after: // [sphinx-get-kernel-name-start]
+  :end-before: // [sphinx-get-kernel-name-end]
+  :dedent:
+  :language: cpp
 
 The mangled name of the variables are used to look up the variable in the module
 and update its value.
 
-.. code-block:: cpp
-
-  hipDeviceptr_t variable_addr;
-  size_t bytes{};
-  hipModuleGetGlobal(&variable_addr, &bytes, module, name);
-  hipMemcpyHtoD(variable_addr, &initial_value, sizeof(initial_value));
-
+.. literalinclude:: ../tools/example_codes/lowered_names.cpp
+  :start-after: // [sphinx-update-variable-start]
+  :end-before: // [sphinx-update-variable-end]
+  :dedent:
+  :language: cpp
 
 Finally, the mangled name of the kernel is used to launch it using the
 ``hipModule`` APIs.
 
-.. code-block:: cpp
-
-  hipFunction_t kernel;
-  hipModuleGetFunction(&kernel, module, name);
-  hipModuleLaunchKernel(kernel, 1, 1, 1, 1, 1, 1, 0, nullptr, nullptr, config);
+.. literalinclude:: ../tools/example_codes/lowered_names.cpp
+  :start-after: // [sphinx-launch-kernel-start]
+  :end-before: // [sphinx-launch-kernel-end]
+  :dedent:
+  :language: cpp
 
 For a detailed example, refer to `lowered_names <https://github.com/ROCm/rocm-examples/tree/amd-staging/HIP-Doc/Programming-Guide/Programming-for-HIP-Runtime-Compiler/lowered_names>`__ in `rocm_examples <https://github.com/ROCm/rocm-examples>`__.
 

@@ -124,41 +124,10 @@ The convolution kernel
 
 Here's the complete 2D convolution kernel for image smoothing:
 
-.. code-block:: c++
-
-    __global__ void conv2d(uint8_t *image, float *mask, int image_width,
-                          int image_height, int mask_width, int mask_height)
-    {
-        int x = blockIdx.x * blockDim.x + threadIdx.x;
-        int y = blockIdx.y * blockDim.y + threadIdx.y;
-        
-        if (x >= image_width || y >= image_height) {
-            return;
-        }
-        
-        float sum = 0;
-        for (int i = 0; i < mask_width; i++) {
-            for (int j = 0; j < mask_height; j++) {
-                // Calculate the coordinate of the pixel to read.
-                int image_x = x + i - mask_width / 2;
-                int image_y = y + j - mask_height / 2;
-                
-                // Do not read outside the image.
-                if (image_x < 0 || image_x >= image_width || 
-                    image_y < 0 || image_y >= image_height) {
-                    continue;
-                }
-                
-                // Accumulate the value of the pixel.
-                int image_index = image_y * image_width + image_x;
-                int mask_index = j * mask_width + i;
-                sum += image[image_index] / 255.0f * mask[mask_index];
-            }
-        }
-        
-        int image_index = y * image_width + x;
-        image[image_index] = sum * 255;
-    }
+.. literalinclude:: ../../tools/example_codes/programming_patterns_image_convolution.hip
+    :start-after: // [Sphinx HIP 2D convolution kernel start]
+    :end-before: // [Sphinx HIP 2D convolution kernel end]
+    :language: cpp
 
 Thread identification in 2D
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -197,8 +166,8 @@ The nested loops iterate over the mask dimensions:
 
 .. code-block:: c++
 
-    for (int i = 0; i < mask_width; i++) {
-        for (int j = 0; j < mask_height; j++) {
+    for (int i = 0; i < mask_height; i++) {
+        for (int j = 0; j < mask_width; j++) {
             // Process each mask element
         }
     }
@@ -210,8 +179,8 @@ For each position in the mask, calculate the corresponding image coordinate:
 
 .. code-block:: c++
 
-    int image_x = x + i - mask_width / 2;
-    int image_y = y + j - mask_height / 2;
+    int image_x = x + j - mask_width / 2;
+    int image_y = y + i - mask_height / 2;
 
 The ``- mask_width / 2`` and ``- mask_height / 2`` center the mask over the
 current pixel.
@@ -221,7 +190,7 @@ Edge handling
 
 .. code-block:: c++
 
-    if (image_x < 0 || image_x >= image_width || 
+    if (image_x < 0 || image_x >= image_width ||
         image_y < 0 || image_y >= image_height) {
         continue;
     }
@@ -235,8 +204,8 @@ Accumulation
 
 .. code-block:: c++
 
-    int image_index = image_y * image_width + image_x;
-    int mask_index = j * mask_width + i;
+    int image_index = (image_y * image_width + image_x) * channels + c;
+    int mask_index = i * mask_width + j;
     sum += image[image_index] / 255.0f * mask[mask_index];
 
 For each mask position:
@@ -251,8 +220,8 @@ Writing the result
 
 .. code-block:: c++
 
-    int image_index = y * image_width + x;
-    image[image_index] = sum * 255;
+    int output_index = (y * image_width + x) * channels + c;
+    output[output_index] = static_cast<uint8_t>(sum * 255.0f);
 
 After processing all mask positions, write the accumulated result back to the
 output image, scaling back to the 0-255 range.
@@ -267,23 +236,24 @@ Main function setup
 
     int main() {
         int width, height, channels;
-        static const int maskWidth = 200;
-        static const int maskHeight = 200;
-        std::vector<float> mask(maskWidth * maskHeight * channels);
-        
-        // Initialize mask with uniform averaging weights
-        for (int i = 0; i < maskWidth * maskHeight; ++i) {
-            mask[i] = 1.0f / maskWidth / maskHeight / channels;
-        }
-        
         // Load an image from disk (implementation not shown)
+
+        static const int mask_width = 33;
+        static const int mask_height = 33;
+        std::vector<float> mask(mask_width * mask_height);
+
+        // Initialize mask with uniform averaging weights
+        float mask_value = 1.0f / (mask_width * mask_height);
+        for (int i = 0; i < mask_width * mask_height; ++i) {
+            mask[i] = mask_value;
+        }
 
 Mask initialization
 ~~~~~~~~~~~~~~~~~~~
 
 The mask is initialized with uniform weights that sum to 1.0:
 
-* Each element is ``1.0 / (maskWidth * maskHeight * channels)``
+* Each element is ``1.0f / (mask_width * mask_height)``
 
 * This creates an averaging filter
 
@@ -294,16 +264,21 @@ Memory allocation and data transfer
 
 .. code-block:: c++
 
+        // Allocate output image buffer on host
+        const std::size_t image_size = width * height * channels;
+        std::vector<uint8_t> output_image(image_size);
+
         // Allocate GPU memory and copy data to the GPU.
-        uint8_t *d_image;
+        uint8_t *d_image, *d_output;
         float *d_mask;
-        hipMalloc(&d_image, width * height * channels * sizeof(uint8_t));
-        hipMalloc(&d_mask, maskWidth * maskHeight * channels * sizeof(float));
-        
-        hipMemcpy(d_image, image, width * height * channels * sizeof(uint8_t),
+        hipMalloc(&d_image, image_size * sizeof(uint8_t));
+        hipMalloc(&d_output, image_size * sizeof(uint8_t));
+        hipMalloc(&d_mask, mask_width * mask_height * sizeof(float));
+
+        hipMemcpy(d_image, image, image_size * sizeof(uint8_t),
                   hipMemcpyHostToDevice);
         hipMemcpy(d_mask, mask.data(),
-                  maskWidth * maskHeight * channels * sizeof(float),
+                  mask_width * mask_height * sizeof(float),
                   hipMemcpyHostToDevice);
 
 Grid configuration and kernel launch
@@ -312,12 +287,13 @@ Grid configuration and kernel launch
 .. code-block:: c++
 
         // Calculate grid size and launch the kernel.
-        dim3 block_size = {16, 16, 1};
-        dim3 grid_size = {(width + block_size.x - 1) / block_size.x,
-                         (height + block_size.y - 1) / block_size.y, 1};
-        
-        conv2d<<<grid_size, block_size>>>(d_image, d_mask, width, height,
-                                          maskWidth, maskHeight);
+        dim3 block_size(16, 16, 1);
+        dim3 grid_size((width + block_size.x - 1) / block_size.x,
+                       (height + block_size.y - 1) / block_size.y, 1);
+
+        conv2d<<<grid_size, block_size>>>(d_image, d_output, d_mask, width,
+                                          height, channels, mask_width,
+                                          mask_height);
         hipDeviceSynchronize();
 
 **Grid size calculation:**
@@ -335,14 +311,15 @@ Retrieving results and cleanup
 .. code-block:: c++
 
         // Copy the data back to the host.
-        hipMemcpy(image, d_image, width * height * channels * sizeof(uint8_t),
+        hipMemcpy(output_image.data(), d_output, image_size * sizeof(uint8_t),
                   hipMemcpyDeviceToHost);
-        
+
         // Store the image to disk (implementation not shown)
-        
+
         hipFree(d_image);
+        hipFree(d_output);
         hipFree(d_mask);
-        
+
         return 0;
     }
 

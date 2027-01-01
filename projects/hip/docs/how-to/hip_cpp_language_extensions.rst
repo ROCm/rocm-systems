@@ -192,6 +192,13 @@ Units, also known as SIMDs, each with their own register file. For more
 information see :doc:`../understand/hardware_implementation`.
 :cpp:struct:`hipDeviceProp_t` also has a field ``executionUnitsPerMultiprocessor``.
 
+The following example demonstrates using ``__launch_bounds__`` on a kernel:
+
+.. literalinclude:: ../tools/example_codes/launch_bounds.hip
+    :start-after: // [sphinx-start]
+    :end-before: // [sphinx-end]
+    :language: cpp
+
 Memory space qualifiers
 ================================================================================
 
@@ -234,17 +241,10 @@ higher throughput and lower latency accesses.
 To set the ``__constant__`` variables the host must copy the data to the device
 using :cpp:func:`hipMemcpyToSymbol`, for example:
 
-.. code-block:: cpp
-
-    __constant__ int const_array[8];
-
-    void set_constant_memory(){
-      int host_data[8] {1,2,3,4,5,6,7,8};
-
-      hipMemcpyToSymbol(const_array, host_data, sizeof(int) * 8);
-
-      // call kernel that accesses const_array
-    }
+.. literalinclude:: ../tools/example_codes/set_constant_memory.hip
+    :start-after: // [sphinx-start]
+    :end-before: // [sphinx-end]
+    :language: cpp
 
 __shared__
 --------------------------------------------------------------------------------
