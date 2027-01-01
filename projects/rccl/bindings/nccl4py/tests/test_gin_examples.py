@@ -169,17 +169,21 @@ def test_two_level_rejects_too_many_hosts():
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
+def _load_example(path, monkeypatch):
+    monkeypatch.syspath_prepend(EXAMPLES_DIR)
+    spec = importlib.util.spec_from_file_location("two_level", path)
+    two_level = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(two_level)
+    return two_level
+
+
 def _example_without_backend(path, missing, monkeypatch):
     """The example at ``path`` as a module, with a bitcode that lacks the ``missing`` backend."""
     from nccl.core.device.flydsl import _bitcode
     mask = sum(1 << int(t) for b, t in GIN_TYPES.items() if b != missing)
     monkeypatch.setattr(_bitcode, "find_bitcode", lambda: "fake.bc")
     monkeypatch.setattr(_bitcode, "bitcode_gin_backend_mask", lambda bc=None: mask)
-    monkeypatch.syspath_prepend(EXAMPLES_DIR)
-    spec = importlib.util.spec_from_file_location("two_level", path)
-    two_level = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(two_level)
-    return two_level
+    return _load_example(path, monkeypatch)
 
 
 @pytest.mark.parametrize("missing", sorted(GIN_TYPES))
@@ -240,13 +244,14 @@ TWO_LEVEL_AG = os.path.join(EXAMPLES_DIR, "08_gin_two_level_allgather.py")
 
 @pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
 @pytest.mark.parametrize("layout", ["halves", "pairs", "fake-hosts-proxy",
-                                    "halves-host-ops", "one-step", "one-step-local"])
+                                    "halves-host-ops", "one-step", "one-step-local",
+                                    "one-step-sdma", "one-step-store"])
 def test_two_level_allgather(layout, tmp_path):
     """Example 08 on one node. In two steps: two hosts of half the GPUs and hosts of two, both
     levels on SDMA (--local, no NCCL_HOSTID); two emulated hosts whose rail crosses the NIC over
     proxy; and the halves with GIN_HOST_OPS=1. In one step, which --steps auto picks: no layout
-    option, and --local, which one step ignores. The banner and --out report the layout that
-    ran."""
+    option, --local, which one step ignores, and each --copy. The banner and --out report the
+    layout that ran."""
     nranks = 8 if torch.cuda.device_count() >= 8 else 4
     if layout == "pairs" and nranks == 4:
         pytest.skip("with 4 ranks, hosts of two are the halves")
@@ -258,6 +263,8 @@ def test_two_level_allgather(layout, tmp_path):
                             {"GIN_HOST_OPS": "1"}),
         "one-step": ([], {}),
         "one-step-local": (["--local", str(nranks // 2)], {}),
+        "one-step-sdma": (["--copy", "sdma"], {}),
+        "one-step-store": (["--copy", "store"], {}),
     }[layout]
     _require_gin_backends(*(("proxy", "sdma") if "proxy" in args else ("sdma",)))
     cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", str(nranks), "--max", str(1 << 20),
@@ -274,6 +281,13 @@ def test_two_level_allgather(layout, tmp_path):
     assert f"{steps} step(s) =====" in r.stdout, r.stdout[-6000:]
     out = json.loads((tmp_path / "out.json").read_text())
     assert (out["hosts"], out["local"], out["steps"]) == (nranks // local, local, steps)
+    copies = {r["copy"] for r in out["results"]}
+    if layout in ("one-step-sdma", "one-step-store"):
+        assert copies == {layout.rpartition("-")[2]}
+    elif steps == 2:
+        assert copies == {"sdma"}
+    if steps == 1:
+        assert {r["blocks"] for r in out["results"] if r["copy"] == "sdma"} <= {1}
 
 
 def test_two_level_allgather_needs_two_hosts():
@@ -300,6 +314,27 @@ def test_two_level_allgather_one_step_needs_sdma():
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
     assert r.returncode == 1 and "needs --cross sdma" in r.stdout, \
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_store_needs_one_step():
+    """Stores have no second step; 08 refuses them in two."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "4", "--local", "2", "--steps", "2",
+           "--copy", "store", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "--copy store needs one step" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_store_shape(monkeypatch):
+    """Every chunk is a whole number of the loop's rounds: a partial unrolled round would store
+    past the chunk. At most STORE_MAX_BLOCKS CTAs, which the flags and times are sized for."""
+    ag = _load_example(TWO_LEVEL_AG, monkeypatch)
+    for nranks in range(2, 65):
+        for size in (1 << i for i in range(3, 31)):
+            chunks, vec, unroll = ag.store_shape(size, nranks)
+            assert size % chunks == 0 and size // chunks % vec == 0
+            assert unroll == 1 or size // chunks % (ag.STORE_THREADS * unroll * vec) == 0
+            assert chunks * (nranks - 1) <= ag.STORE_MAX_BLOCKS
 
 
 def test_two_level_allgather_rejects_uneven_fake_hosts():
