@@ -13,18 +13,18 @@ HIP code can be developed on AMD ROCm platform using HIP-Clang compiler.
 Before building and running HIP, make sure drivers and prebuilt packages are
 installed properly on the platform.
 
-You also need to install Python 3, which includes the ``CppHeaderParser`` package.
+You also need to install Python 3, which includes the ``cxxheaderparser`` package.
 Install Python 3 using the following command:
 
 .. code-block:: shell
 
   apt-get install python3
 
-Check and install ``CppHeaderParser`` package using the command:
+Check and install ``cxxheaderparser`` package using the command:
 
 .. code-block:: shell
 
-  pip3 install CppHeaderParser
+  pip3 install cxxheaderparser
 
 Install ``ROCm LLVM`` package using the command:
 
@@ -55,11 +55,11 @@ For guidance on building HIP using TheRock, see the build documentation included
 
 #. Set the repository branch
 
-   Set the branch using the variable: ``ROCM_BRANCH``. For example, for TheRock 7.13, use:
+   Set the branch using the variable: ``ROCM_BRANCH``. For example, for TheRock 10.3, use:
 
    .. code-block:: shell
 
-      export ROCM_BRANCH=release/therock-7.13
+      export ROCM_BRANCH=release/therock-10.3
 
 #. Get HIP source code.
 
@@ -173,7 +173,7 @@ HIP catch tests are built using AMD's ``amdclang`` compiler.
         -DCMAKE_C_COMPILER=$ROCM_PATH/bin/amdclang \
         -DCMAKE_HIP_COMPILER=$ROCM_PATH/bin/amdclang++ \
         -DOFFLOAD_ARCH_STR="--offload-arch=<selected-gpu-arch>"
-      make build_tests
+      make build_tests contract_tests
       ctest # run tests
 
    Note: The value of ``OFFLOAD_ARCH_STR`` should match the GPU architecture present on your system (e.g., gfx1200).
