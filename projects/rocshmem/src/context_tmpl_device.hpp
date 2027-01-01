@@ -84,6 +84,8 @@ __device__ void Context::to_all(T* dest, const T* source, int nreduce, int PE_st
 
 template <typename T, ROCSHMEM_OP Op>
 __device__ int Context::reduce_wg(rocshmem_team_t team, T* dest, const T* source, int nreduce) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nreduce = wave_uniform(nreduce);
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -98,6 +100,8 @@ __device__ int Context::reduce_wg(rocshmem_team_t team, T* dest, const T* source
 template <typename T, ROCSHMEM_OP Op>
 __device__ int Context::reduce_scatter_wg(rocshmem_team_t team, T* dest, const T* source,
                                           int nreduce) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nreduce = wave_uniform(nreduce);
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -111,6 +115,8 @@ __device__ int Context::reduce_scatter_wg(rocshmem_team_t team, T* dest, const T
 
 template <typename T, ROCSHMEM_OP Op>
 __device__ int Context::reduce_wave(rocshmem_team_t team, T* dest, const T* source, int nreduce) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nreduce = wave_uniform(nreduce);
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -125,6 +131,8 @@ __device__ int Context::reduce_wave(rocshmem_team_t team, T* dest, const T* sour
 template <typename T, ROCSHMEM_OP Op>
 __device__ int Context::reduce_scatter_wave(rocshmem_team_t team, T* dest, const T* source,
                                             int nreduce) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nreduce = wave_uniform(nreduce);
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -182,6 +190,8 @@ __device__ void Context::get_nbi(T* dest, const T* source, size_t nelems, int pe
 
 template <typename T>
 __device__ void Context::alltoall_wg(rocshmem_team_t team, T* dest, const T* source, int nelems) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -195,6 +205,8 @@ __device__ void Context::alltoall_wg(rocshmem_team_t team, T* dest, const T* sou
 
 template <typename T>
 __device__ int Context::alltoall_wave(rocshmem_team_t team, T* dest, const T* source, int nelems) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -220,6 +232,8 @@ __device__ void Context::alltoallv(rocshmem_team_t team, T* dest, const size_t d
 
 template <typename T>
 __device__ void Context::fcollect_wg(rocshmem_team_t team, T* dest, const T* source, int nelems) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -233,6 +247,8 @@ __device__ void Context::fcollect_wg(rocshmem_team_t team, T* dest, const T* sou
 
 template <typename T>
 __device__ int Context::fcollect_wave(rocshmem_team_t team, T* dest, const T* source, int nelems) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -247,6 +263,8 @@ __device__ int Context::fcollect_wave(rocshmem_team_t team, T* dest, const T* so
 template <typename T>
 __device__ void Context::broadcast_wg(rocshmem_team_t team, T* dest, const T* source, int nelems,
                                       int pe_root) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -262,6 +280,8 @@ template <typename T>
 __device__ void Context::broadcast_wg(T* dest, const T* source, int nelems, int pe_root,
                                       int pe_start, int log_pe_stride, int pe_size,
                                       long* p_sync) {  // NOLINT(runtime/int)
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -494,6 +514,8 @@ __device__ __forceinline__ int Context::test(T* ivars, int cmp, T val) {
 
 template <typename T>
 __device__ void Context::put_wg(T* dest, const T* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -505,6 +527,8 @@ __device__ void Context::put_wg(T* dest, const T* source, size_t nelems, int pe)
 
 template <typename T>
 __device__ void Context::put_nbi_wg(T* dest, const T* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -516,6 +540,8 @@ __device__ void Context::put_nbi_wg(T* dest, const T* source, size_t nelems, int
 
 template <typename T>
 __device__ void Context::get_wg(T* dest, const T* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -527,6 +553,8 @@ __device__ void Context::get_wg(T* dest, const T* source, size_t nelems, int pe)
 
 template <typename T>
 __device__ void Context::get_nbi_wg(T* dest, const T* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -538,6 +566,8 @@ __device__ void Context::get_nbi_wg(T* dest, const T* source, size_t nelems, int
 
 template <typename T>
 __device__ void Context::put_wave(T* dest, const T* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -549,6 +579,8 @@ __device__ void Context::put_wave(T* dest, const T* source, size_t nelems, int p
 
 template <typename T>
 __device__ void Context::put_nbi_wave(T* dest, const T* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -560,6 +592,8 @@ __device__ void Context::put_nbi_wave(T* dest, const T* source, size_t nelems, i
 
 template <typename T>
 __device__ void Context::get_wave(T* dest, const T* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -571,6 +605,8 @@ __device__ void Context::get_wave(T* dest, const T* source, size_t nelems, int p
 
 template <typename T>
 __device__ void Context::get_nbi_wave(T* dest, const T* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -664,11 +700,13 @@ __device__ void Context::amo_cas(void* dst, T value, T cond, int pe) {
   DISPATCH(amo_cas(dst, value, cond, pe));
 }
 
-#define CONTEXT_PUT_SIGNAL_DEF(SUFFIX, STATS_SUFFIX)                                           \
+#define CONTEXT_PUT_SIGNAL_DEF(SUFFIX, STATS_SUFFIX, UNIFORM)                                  \
   template <typename T>                                                                        \
   __device__ void Context::put_signal##SUFFIX(T* dest, const T* source, size_t nelems,         \
                                               uint64_t* sig_addr, uint64_t signal, int sig_op, \
                                               int pe) {                                        \
+    /* _wave/_wg: uniform by API contract (see wave_uniform); guards a collective call. */     \
+    nelems = wave_uniform_if<UNIFORM>(nelems);                                                 \
     if (nelems == 0) {                                                                         \
       return;                                                                                  \
     }                                                                                          \
@@ -678,12 +716,12 @@ __device__ void Context::amo_cas(void* dst, T value, T cond, int pe) {
     DISPATCH(put_signal##SUFFIX(dest, source, nelems, sig_addr, signal, sig_op, pe));          \
   }
 
-CONTEXT_PUT_SIGNAL_DEF(, )
-CONTEXT_PUT_SIGNAL_DEF(_wg, _WG)
-CONTEXT_PUT_SIGNAL_DEF(_wave, _WAVE)
-CONTEXT_PUT_SIGNAL_DEF(_nbi, _NBI)
-CONTEXT_PUT_SIGNAL_DEF(_nbi_wg, _NBI_WG)
-CONTEXT_PUT_SIGNAL_DEF(_nbi_wave, _NBI_WAVE)
+CONTEXT_PUT_SIGNAL_DEF(, , false)
+CONTEXT_PUT_SIGNAL_DEF(_wg, _WG, true)
+CONTEXT_PUT_SIGNAL_DEF(_wave, _WAVE, true)
+CONTEXT_PUT_SIGNAL_DEF(_nbi, _NBI, false)
+CONTEXT_PUT_SIGNAL_DEF(_nbi_wg, _NBI_WG, true)
+CONTEXT_PUT_SIGNAL_DEF(_nbi_wave, _NBI_WAVE, true)
 
 /******************************************************************************
  *************************** TILE API DISPATCHERS *****************************
