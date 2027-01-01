@@ -37,7 +37,9 @@
 
 class KFDRASTest :  public KFDBaseComponentTest {
  public:
-    KFDRASTest(void) {}
+    KFDRASTest(void) : m_pRasEvent(NULL), m_pHwExceptionEvent(NULL),
+                       m_defaultGPUNode(-1), m_pFile(NULL), m_setupStatus(false),
+                       m_baseSetUpDone(false) {}
     ~KFDRASTest(void) {}
 
     // @brief Executed before every test in KFDRASTest.
@@ -46,11 +48,19 @@ class KFDRASTest :  public KFDBaseComponentTest {
     virtual void TearDown();
 
  protected:
-    static const unsigned int EVENT_TIMEOUT = 5000;  // 5 seconds
-    HsaEvent* m_pRasEvent;
+    // Writes one command to the RAS control file. On failure, records a
+    // non-fatal gtest failure with the reason and returns false.
+    bool InjectRasError(const char* cmd);
+    // Waits for the reset (HW exception) and memory events that KFD raises for
+    // an uncorrectable ECC error, and checks their payloads.
+    void CheckRasResetEvents();
+
+    HsaEvent* m_pRasEvent;          // HSA_EVENTTYPE_MEMORY
+    HsaEvent* m_pHwExceptionEvent;  // HSA_EVENTTYPE_HW_EXCEPTION
     HSAint32 m_defaultGPUNode;
     FILE* m_pFile;
     bool m_setupStatus;
+    bool m_baseSetUpDone;  // KFDBaseComponentTest::SetUp() has run
 };
 
 #endif  // __KFD_RAS_TEST__H__
