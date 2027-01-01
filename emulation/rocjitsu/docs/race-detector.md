@@ -260,9 +260,10 @@ context and gap counts still count individual executed instructions. Waits,
 barriers (including split-barrier signals and LDS barrier arrivals), GWS
 operations, and control-flow instructions are always shown individually.
 
-The installed plugin writes a summary at destruction during VM teardown or
-plugin-group replacement. The loader discards simulation output from rejected
-candidates. The summary counts emitted reports and suppressed observations.
+The installed plugin writes one summary when simulation stops: at VM teardown,
+at plugin-group replacement, or at process exit when the application still
+holds the emulated device open. The loader discards simulation output from
+rejected candidates. The summary counts emitted reports and suppressed observations.
 For register hazards, the detector suppresses repeats of a consumer PC and
 access direction within a dispatch. A later consumer or the write half of a
 read-modify-write can report the same pending producer. For LDS hazards, the
