@@ -4460,6 +4460,11 @@
           "test_filter": "HostApiTest.PutSignalInvalidCtx"
         },
         {
+          "name": "HostApi_PutSignalCountOverflow",
+          "description": "Host API: put signal count overflow",
+          "test_filter": "HostApiTest.PutSignalCountOverflow"
+        },
+        {
           "name": "HostApi_WaitSignalNullDescs",
           "description": "Host API: wait signal null descs",
           "test_filter": "HostApiTest.WaitSignalNullDescs"

@@ -22,6 +22,7 @@
  *   E2  - PutSignalNullWindow:     null peerWin  → error
  *   E3  - PutSignalOffsetOutOfBounds: offset past end → error (or skip)
  *   E4  - PutSignalInvalidSigIdx:  sigIdx=1 on default numRmaSig=1 → error
+ *   E8  - PutSignalCountOverflow: byte size overflows size_t → error
  *   MS1 - PutSignalMultiSigIdx:    numRmaSig=2 unclamped, sigIdx=1 accepted
  *   MC1 - PutSignalMultiCtx:       numRmaCtx=2, striped puts + waits
  *   P7  - DenseAllToAllPutSignal: every rank puts to every peer in one group,
@@ -1894,6 +1895,53 @@ TEST_F(HostApiTest, PutSignalInvalidCtx)
     }
     ASSERT_MPI_NE(ncclSuccess, res);
     TEST_INFO("E5 rank %d: PutSignalInvalidCtx done.", myRank);
+}
+
+// ============================================================================
+// E8 — PutSignalCountOverflow
+// ============================================================================
+
+/**
+ * @test HostApiTest.PutSignalCountOverflow
+ * @brief ncclPutSignal whose byte size, or its rounding up to whole chunks,
+ *        overflows size_t must return ncclInvalidArgument (ROCM-37647).
+ *
+ * Non-collective: only rank 0 calls the API.
+ */
+TEST_F(HostApiTest, PutSignalCountOverflow)
+{
+    if(!validateTestPrerequisites(/*min=*/2))
+    {
+        GTEST_SKIP() << "Need at least 2 MPI processes";
+    }
+
+    const int    myRank = rank();
+    ncclComm_t   comm   = getActiveCommunicator();
+    hipStream_t  stream = getActiveStream();
+
+    void* winBuf = nullptr;
+    ASSERT_MPI_EQ(ncclSuccess, allocFineGrainBuffer(&winBuf, kOneMB));
+    auto winBufGuard = makeScopeGuard([&]() { freeFineGrainBuffer(winBuf); });
+
+    ncclWindow_t win = nullptr;
+    NcclWindowGuard wg(comm, winBuf, kOneMB, &win, winMode());
+    ASSERT_MPI_NE(win, nullptr);
+    ASSERT_MPI_EQ(ncclSuccess, wg.initResult());
+
+    constexpr size_t kLargestUnwrappedCount = SIZE_MAX / sizeof(uint64_t);
+    for(size_t count : {kLargestUnwrappedCount, kLargestUnwrappedCount + 1})
+    {
+        ncclResult_t res = ncclInvalidArgument;
+        if(myRank == 0)
+        {
+            res = ncclPutSignal(
+                winBuf, count, ncclUint64,
+                /*peer=*/1, win, /*peerWinOffset=*/0,
+                kSigIdx, kCtx, kFlags, comm, stream);
+        }
+        ASSERT_MPI_EQ(ncclInvalidArgument, res);
+    }
+    TEST_INFO("E8 rank %d: PutSignalCountOverflow done.", myRank);
 }
 
 // ============================================================================

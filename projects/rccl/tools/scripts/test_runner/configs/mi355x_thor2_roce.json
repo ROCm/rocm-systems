@@ -1038,6 +1038,11 @@
           "test_filter": "HostApiTest.PutSignalInvalidCtx"
         },
         {
+          "name": "HostApi_PutSignalCountOverflow",
+          "description": "Host API: put signal count overflow",
+          "test_filter": "HostApiTest.PutSignalCountOverflow"
+        },
+        {
           "name": "HostApi_PutSignalMultiCtx",
           "description": "Host API: striped puts across ctx 0 and 1 on numRmaCtx=2",
           "test_filter": "HostApiMultiCtxTest.PutSignalMultiCtx"

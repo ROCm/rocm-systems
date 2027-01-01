@@ -1,0 +1,1 @@
+* Fixed `ncclPutSignal` returning `ncclSuccess` without sending the data when the size of the transfer in bytes overflowed. A transfer that extends past the end of the registered window that contains the source buffer now returns `ncclInvalidArgument`.

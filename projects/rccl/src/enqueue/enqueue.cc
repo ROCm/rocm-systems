@@ -4965,6 +4965,14 @@ static ncclResult_t rmaTaskAppend(struct ncclComm* comm, struct ncclInfo* info) 
     }
     srcWinOffset = (char*)srcBuff - (char*)srcWinHost->userPtr;
 
+    // RCCL: count * type size can wrap, so compare element counts.
+    const size_t srcBytesLeft = srcWinHost->size - srcWinOffset;
+    if (info->count > srcBytesLeft / ncclTypeSize(info->datatype)) {
+      WARN("ncclPutSignal: count %zu (element size %d) exceeds the %zu bytes left in the srcBuff window", info->count,
+           ncclTypeSize(info->datatype), srcBytesLeft);
+      return ncclInvalidArgument;
+    }
+
     // Relevant for symmetric window only
     bool isMultiSegment = (comm->symmetricSupport) &&
                           (ncclDevrWindowIsMultiSegment(srcWinHost) || ncclDevrWindowIsMultiSegment(peerWinHost));

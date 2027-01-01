@@ -674,6 +674,7 @@ struct RmaArgsScene : RawTaskScene {
     peerWin.size = 4096;
     peerWin.winFlags = kRmaRegistered;
     srcWin.userPtr = srcBuf;
+    srcWin.size = sizeof(srcBuf);
     srcWin.winFlags = kRmaRegistered | NCCL_WIN_COLL_SYMMETRIC;
     info.peerWin = kPeerWinHandle;
     info.sendbuff = srcBuf + 8;
@@ -808,6 +809,25 @@ TEST_F(EnqueueMicrotest, RmaTaskAppend_EachInvalidArgument_IsRejectedWithItsOwnW
     }
     g_devrWindowIsMultiSegmentValue = false;
     g_devrWindowHasSysmemSegmentValue = false;
+  }
+}
+
+// ROCM-37647: a put may read up to the end of its source window and no further, whatever count * type size wraps to.
+TEST_F(EnqueueMicrotest, RmaTaskAppend_PutSignalCount_IsBoundedByTheSourceWindow) {
+  constexpr size_t kElementsLeft = (sizeof(RmaArgsScene::srcBuf) - 8) / sizeof(uint64_t);
+  constexpr size_t kLargestUnwrappedCount = SIZE_MAX / sizeof(uint64_t);
+  for (size_t count : {kElementsLeft + 1, size_t(1) << 58, kLargestUnwrappedCount, kLargestUnwrappedCount + 1,
+                       kLargestUnwrappedCount + 2, kElementsLeft}) {
+    const bool fits = count == kElementsLeft;
+    RmaArgsScene sc;
+    sc.info.datatype = ncclUint64;
+    sc.info.count = count;
+    std::string log;
+    EXPECT_EQ(fits ? ncclSuccess : ncclInvalidArgument, sc.Run(&log)) << "count=" << count;
+    EXPECT_EQ(!fits, RcclUnitTesting::LogHas(log, "bytes left in the srcBuff window")) << "count=" << count << "\n"
+                                                                                       << log;
+    EXPECT_EQ(fits ? 1 : 0, sc.cc.get()->planner.nTasksRma) << "count=" << count;
+    if (!fits) EXPECT_EQ(nullptr, ncclGroupCommHead[ncclGroupTaskTypeCollective]) << "count=" << count;
   }
 }
 
