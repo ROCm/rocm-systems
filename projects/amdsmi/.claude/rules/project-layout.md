@@ -104,7 +104,7 @@ Python runner details: [tests/python/README.md](../../tests/python/README.md).
 | Build driver | `tests/amdsmi_build/` | `sudo python3 tests/amdsmi_build/run_amdsmi_build.py` | No |
 | ABI checks | `tests/abi_check/` | `abi_check.py` (CI workflow) | No |
 | DME integration | `tests/dme_integration/` | `PYTHONPATH=tests python3 -m dme_integration` | No |
-| API summary | `tests/api_summary.py` | `python3` | No |
+| API summary | `tests/api_summary.py`, `tests/api_summary_test.py` | `python3` | No |
 
 The three Python runners require root and resolve the `amdsmi` package via
 `AMDSMI_PATH` → `ROCM_HOME` → `ROCM_PATH` → `/opt/rocm`. Each discovers only its
