@@ -957,4 +957,111 @@ TEST_F(RmaProxyAllocGraphTest, DestroyContext_CircularBuffersWithoutIndices_Skip
     EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, partial));
 }
 
+// AICOMRCCL-2680: teardown releases every descriptor still pending across the 2^32 index wrap.
+TEST_F(RmaProxyAllocGraphTest, DestroyContext_PendingDescsAcrossIndexWrap_AreAllDestroyed) {
+    constexpr size_t   kQueueSize     = 4;
+    constexpr uint32_t kConsumerIndex = UINT32_MAX - 1;
+    constexpr uint32_t kPendingDescs  = 3;
+
+    auto* ctx = static_cast<ncclRmaProxyCtx*>(calloc(1, sizeof(ncclRmaProxyCtx)));
+    ASSERT_NE(nullptr, ctx);
+    ctx->comm      = comm_.get();
+    ctx->queueSize = kQueueSize;
+    ctx->circularBuffers =
+        static_cast<ncclRmaProxyDesc**>(calloc(static_cast<size_t>(comm_->nRanks) * kQueueSize, sizeof(void*)));
+    ctx->pis = static_cast<uint32_t*>(calloc(comm_->nRanks, sizeof(uint32_t)));
+    ctx->cis = static_cast<uint32_t*>(calloc(comm_->nRanks, sizeof(uint32_t)));
+    ASSERT_NE(nullptr, ctx->circularBuffers);
+    ASSERT_NE(nullptr, ctx->pis);
+    ASSERT_NE(nullptr, ctx->cis);
+
+    ncclRmaProxyDesc            descs[kPendingDescs] = {};
+    std::set<ncclRmaProxyDesc*> pending;
+    for (uint32_t i = 0; i < kPendingDescs; i++) {
+        ctx->circularBuffers[(kConsumerIndex + i) & (kQueueSize - 1)] = &descs[i];
+        pending.insert(&descs[i]);
+    }
+    ctx->cis[0] = kConsumerIndex;
+    ctx->pis[0] = kConsumerIndex + kPendingDescs;
+
+    std::set<ncclRmaProxyDesc*> destroyed;
+    ScopedHook destroy(g_rmaDestroyDesc, [&](ncclComm*, ncclRmaProxyDesc** desc) {
+        destroyed.insert(*desc);
+        *desc = nullptr;
+        return ncclSuccess;
+    });
+
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, ctx));
+    EXPECT_EQ(pending, destroyed);
+}
+
+// AICOMRCCL-2680: the dump lists what is pending across the 2^32 index wrap. It reads the indices while they still
+// move, so it can also see the consumer ahead of the producer; it must then list nothing and return.
+TEST_F(RmaProxyAllocGraphTest, DumpState_ListsPendingDescsAcrossIndexWrapAndNoneFromATornSnapshot) {
+    constexpr size_t   kQueueSize     = 4;
+    constexpr uint32_t kConsumerIndex = UINT32_MAX;
+    constexpr uint32_t kPendingDescs  = 2;
+
+    const size_t                   nRanks = comm_->nRanks;
+    std::vector<uint64_t>          seqs(nRanks, 0);
+    std::vector<uint32_t>          pis(nRanks, 0), cis(nRanks, 0);
+    std::vector<ncclRmaProxyDesc*> circular(nRanks * kQueueSize, nullptr);
+    std::vector<ncclIntruQueue<ncclRmaProxyDesc, &ncclRmaProxyDesc::next>> inProgress(nRanks);
+    for (auto& queue : inProgress) ncclIntruQueueConstruct(&queue);
+
+    ncclRmaProxyDesc descs[kPendingDescs] = {};
+    for (uint32_t i = 0; i < kPendingDescs; i++) {
+        descs[i].opSeq = 101 + i;
+        circular[(kConsumerIndex + i) & (kQueueSize - 1)] = &descs[i];
+    }
+    cis[0] = kConsumerIndex;
+    pis[0] = kConsumerIndex + kPendingDescs;
+
+    ncclRmaProxyCtx ctx{};
+    ctx.comm             = comm_.get();
+    ctx.queueSize        = kQueueSize;
+    ctx.readySeqs        = seqs.data();
+    ctx.doneSeqs         = seqs.data();
+    ctx.opSeqs           = seqs.data();
+    ctx.pis              = pis.data();
+    ctx.cis              = cis.data();
+    ctx.circularBuffers  = circular.data();
+    ctx.inProgressQueues = inProgress.data();
+
+    void*             ctxs[] = {&ctx};
+    ncclRmaProxyState state{};
+    state.comm             = comm_.get();
+    state.rmaProxyCtxs     = ctxs;
+    state.rmaProxyCtxCount = 1;
+
+    testing::internal::CaptureStdout();
+    EXPECT_EQ(ncclSuccess, dumpRmaProxyState(&state));
+    std::string dump = testing::internal::GetCapturedStdout();
+    EXPECT_NE(std::string::npos, dump.find("Pending Descs: 2")) << dump;
+    EXPECT_NE(std::string::npos, dump.find("Desc: seq=101")) << dump;
+    EXPECT_NE(std::string::npos, dump.find("Desc: seq=102")) << dump;
+
+    // Empty slots keep the output small if the walk is not bounded.
+    cis[0] = pis[0] + 1;
+    circular.assign(circular.size(), nullptr);
+    testing::internal::CaptureStdout();
+    EXPECT_EQ(ncclSuccess, dumpRmaProxyState(&state));
+    dump = testing::internal::GetCapturedStdout();
+    EXPECT_NE(std::string::npos, dump.find("PI: 1, CI: 2\n        Pending Descs: 0")) << dump;
+    EXPECT_EQ(std::string::npos, dump.find("Pending Descs: 4294967295")) << dump;
+
+    // A full queue is as far apart as the indices can really be, so all of it is listed.
+    pis[0] = cis[0] + kQueueSize;
+    for (auto& slot : circular) slot = &descs[0];
+    testing::internal::CaptureStdout();
+    EXPECT_EQ(ncclSuccess, dumpRmaProxyState(&state));
+    dump = testing::internal::GetCapturedStdout();
+    EXPECT_NE(std::string::npos, dump.find("Pending Descs: 4")) << dump;
+    size_t listed = 0;
+    for (size_t at = dump.find("Desc: seq="); at != std::string::npos; at = dump.find("Desc: seq=", at + 1)) listed++;
+    EXPECT_EQ(kQueueSize, listed) << dump;
+
+    ncclLastRmaProxyState = nullptr;
+}
+
 }  // namespace

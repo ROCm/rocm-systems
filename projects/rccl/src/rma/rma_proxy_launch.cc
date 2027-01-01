@@ -333,7 +333,8 @@ bool ncclRmaProxyCircularBufFull(struct ncclRmaProxyCtx* ctx, int peer) {
 bool ncclRmaProxyCircularBufEmpty(struct ncclRmaProxyCtx* ctx, int peer) {
   uint32_t ci = COMPILER_ATOMIC_LOAD_32(&ctx->cis[peer], std::memory_order_relaxed);
   uint32_t pi = COMPILER_ATOMIC_LOAD_32(&ctx->pis[peer], std::memory_order_acquire);
-  return ci >= pi;
+  // RCCL: pi and ci are free-running and wrap at 2^32, so only equality means empty.
+  return pi == ci;
 }
 
 // Returns true if the queue this descriptor would enqueue into is full.
