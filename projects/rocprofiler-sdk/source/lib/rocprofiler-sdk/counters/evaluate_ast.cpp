@@ -605,6 +605,15 @@ void
 EvaluateAST::get_required_counters(const std::unordered_map<std::string, EvaluateAST>& asts,
                                    std::set<Metric>& counters) const
 {
+    auto derived_path = std::unordered_set<std::string>{};
+    get_required_counters(asts, counters, derived_path);
+}
+
+void
+EvaluateAST::get_required_counters(const std::unordered_map<std::string, EvaluateAST>& asts,
+                                   std::set<Metric>&                                   counters,
+                                   std::unordered_set<std::string>& derived_path) const
+{
     if(!_metric.empty() && children().empty() && _type != NodeType::NUMBER_NODE)
     {
         // Base counter
@@ -614,17 +623,23 @@ EvaluateAST::get_required_counters(const std::unordered_map<std::string, Evaluat
             return;
         }
 
-        // Derived Counter
+        // Derived Counter. A counter that is already being expanded on this path refers to
+        // itself, directly or through other counters, and would recurse forever.
+        if(!derived_path.emplace(_metric.name()).second)
+        {
+            throw std::runtime_error(
+                fmt::format("derived counter {} is defined in terms of itself", _metric.name()));
+        }
         const auto* expr_ptr = rocprofiler::common::get_val(asts, _metric.name());
         if(!expr_ptr) throw std::runtime_error("could not find derived counter");
-        expr_ptr->get_required_counters(asts, counters);
-        // TODO: Add guards against infinite recursion
+        expr_ptr->get_required_counters(asts, counters, derived_path);
+        derived_path.erase(_metric.name());
         return;
     }
 
     for(const auto& child : children())
     {
-        child.get_required_counters(asts, counters);
+        child.get_required_counters(asts, counters, derived_path);
     }
 }
 
