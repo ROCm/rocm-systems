@@ -306,6 +306,13 @@ synchronize around a single logical operation. ``ncclGin::put`` and similar func
 ``signal``) default their *coop* argument to ``ncclCoopThread()``, whereas ``waitSignal`` and ``waitCounter`` take
 *coop* as a required argument instead (no default).
 
+On RCCL's GIN Anvil SDMA backend (``NCCL_GIN_TYPE=7``), a ``put`` can use more of the coop. When the backend copies the
+payload with loads and stores rather than SDMA (at or below ``NCCL_GIN_ANVIL_SDMA_THRESHOLD`` bytes, or to a peer with no
+SDMA queue), and the payload is larger than 128 bytes, the threads of the coop's first warp share the copy. This applies
+to the predefined multi-thread coops (``ncclCoopTile``, ``ncclCoopWarp``, ``ncclCoopLanes``, ``ncclCoopWarpSpan`` and
+``ncclCoopCta``); with any other class one thread copies. The default threshold is 128 bytes and every peer normally has
+an SDMA queue, so a larger coop speeds up a ``put`` only when the threshold is raised.
+
 A few functions use the coop for a different purpose: for example, :cpp:func:`ncclGin::flush` performs an acquire
 that, by default, waits for any ``put`` that is executed-before it from the calling thread's perspective (``put``
 itself performs a release). What changes with the coop argument is not which puts *can* be drained, but which

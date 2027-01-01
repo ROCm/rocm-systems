@@ -505,7 +505,26 @@ NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::put(
   using nccl::gin::internal::teamRankToGinRank;
   ncclGinCtx_M<beMask> ctx = this->_makeCtx();
   coop.sync();
-  if (coop.thread_rank() == 0) {
+  // [RCCL] A backend may make the put with the whole coop (ncclGinApi_PutCoop).
+  bool done = false;
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  if ((beMask >> (int)NCCL_NET_DEVICE_GIN_ANVIL_SDMA) & 1) {
+    const bool deviceOnly = ncclGin_isDeviceOnly(bufType);
+    if (deviceOnly || (srcWin->numSegments == 1 && dstWin->numSegments == 1)) {
+      done = ncclGinCall<ncclGinApi_PutCoop>(
+        ctx, coop, teamRankToGinRank(this->comm, team, peer),
+        nccl::gin::internal::getGinWindow(dstWin, this->comm.backendIndex, this->connectionId),
+        4096 * size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
+        nccl::gin::internal::getGinWindow(srcWin, this->comm.backendIndex, this->connectionId),
+        4096 * size_t(loadConst(&srcWin->ginOffset4K)) + srcOffset, bytes,
+        ncclGin_getSignalDescriptor(*this, remoteAction), ncclGin_getSignalOp(remoteAction),
+        ncclGin_getSignalOpArg(remoteAction), ncclGin_isCounter(localAction), ncclGin_getCounterId(*this, localAction),
+        // As the calls below: escalated to system unless the buffers are device-only.
+        deviceOnly ? requiredRelease : cuda::thread_scope_system, givenRelease);
+    }
+  }
+#endif
+  if (!done && coop.thread_rank() == 0) {
     if (ncclGin_isDeviceOnly(bufType)) {
       ncclGinCall<ncclGinApi_Put>(
         ctx, ncclCoopThread(), teamRankToGinRank(this->comm, team, peer), /*hasWins=*/true,

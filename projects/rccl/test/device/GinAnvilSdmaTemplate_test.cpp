@@ -1935,6 +1935,70 @@ TEST_F(GinAnvilSdmaTemplateTest, FusedSdmaSignal_WeakIssuesOnlyPutSignal) {
   }
 }
 
+// A put to peer 1 offered to PutCoop by every thread of a CTA. weakerGiven: the caller released to block
+// scope only, so the put owes a system fence. withSignal: a weak SignalInc of indexed signal 1.
+__global__ void kernelPutCoopCta(TemplateHarness* h, size_t bytes, bool weakerGiven, bool withSignal, int* taken) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = 2;
+  ncclGinSignalDescriptor sig{};
+  sig.type = withSignal ? NCCL_GIN_SIGNAL_TYPE_INDEXED : NCCL_GIN_SIGNAL_TYPE_NONE;
+  sig.indexedSignal.signalId = 1;
+  const bool done = ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+      ginCtx, ncclCoopCta{}, 1, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0,
+      reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, bytes, sig, ncclGinSignalInc, 0, false, 0,
+      cuda::thread_scope_system, weakerGiven ? cuda::thread_scope_block : cuda::thread_scope_system);
+  if (threadIdx.x == 0) taken[0] = done;
+}
+
+// PutCoop's scope fence, with no signal so that no other fence is counted: a fence waits for its own wave
+// only, so every lane that copies issues it (the count is per thread), and only rank 0 for an SDMA copy.
+TEST_F(GinAnvilSdmaTemplateTest, PutCoop_ThreadScopeFence) {
+  hipDeviceProp_t prop{};
+  ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&prop, 0));
+  constexpr size_t kN = 256;
+  for (const bool lanes : {true, false}) {
+    for (const bool weakerGiven : {true, false}) {
+      SCOPED_TRACE(::testing::Message() << "lanes=" << lanes << " weakerGiven=" << weakerGiven);
+      StrongSignalFixture f(/*threshold=*/lanes ? static_cast<int>(kN) : 128);
+      DeviceBuffer<int> d_taken(1);
+      d_taken.zero();
+      kernelPutCoopCta<<<1, 64>>>(f.d_h.ptr, kN, weakerGiven, /*withSignal=*/false, d_taken.ptr);
+      syncAndCheck();
+      EXPECT_EQ(d_taken.download(), 1);
+      const unsigned long long fencing = lanes ? static_cast<unsigned long long>(prop.warpSize) : 1ULL;
+      EXPECT_EQ(readThreadfenceCount(), weakerGiven ? fencing : 0ULL);
+    }
+  }
+}
+
+// A signal that rode PutCoop's SDMA copy is not sent again: one putSignal, and the cell, which the stub
+// putSignal does not bump, stays 0.
+TEST_F(GinAnvilSdmaTemplateTest, PutCoop_FusedSignalSentOnce) {
+  if (!sdmaIsOss7()) {
+    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
+  }
+  StrongSignalFixture f(/*threshold=*/128);
+  f.host.ctx.fusedSdmaSignal = 1;
+  f.d_h.upload(f.host);
+  DeviceBuffer<int> d_taken(1);
+  d_taken.zero();
+  sdma_anvil::SdmaStubLog log{};
+  {
+    StubRecordOnlyScope recordOnly;
+    ASSERT_TRUE(readStubLog().recordOnly);
+    kernelPutCoopCta<<<1, 64>>>(f.d_h.ptr, /*bytes=*/256, /*weakerGiven=*/false, /*withSignal=*/true, d_taken.ptr);
+    ASSERT_EQ(hipGetLastError(), hipSuccess);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    log = readStubLog();
+  }
+  EXPECT_EQ(d_taken.download(), 1);
+  ASSERT_EQ(log.count, 1U);
+  EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubPutSignal);
+  EXPECT_EQ(log.calls[0].signal, f.d_signals.ptr + 1);
+  EXPECT_EQ(f.d_signals.copyTo(), (std::vector<uint64_t>{0, 0}));
+}
+
 // H29-H34: Flush and Wait poll the queue until it reaches the target, the budget runs out, or abort is set.
 constexpr uint64_t kShortBudget = 1000;
 constexpr uint64_t kLongBudget = 1ULL << 34;
