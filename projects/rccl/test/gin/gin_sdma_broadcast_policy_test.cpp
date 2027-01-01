@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #define GIN_SDMA_HOST_ONLY 1
 #include "gin_sdma_broadcast_policy.h"
@@ -266,6 +267,29 @@ TEST(BcastLargeTier, MultiNodeWithRingDisabledStillSelectsScatterAllgather) {
             BcastLargeTier::ScatterAG);
 }
 
+TEST(BcastArchRingMinDefault, Gfx1250HasNoRingDefault) {
+  EXPECT_EQ(bcastArchRingMinDefault("gfx1250"), 0u);
+  EXPECT_EQ(bcastArchRingMinDefault("gfx1250-strict"), 0u);
+  EXPECT_EQ(bcastArchRingMinDefault("gfx950"), kBroadcastRingMinDefault);
+  EXPECT_EQ(bcastArchRingMinDefault("gfx942:sramecc+:xnack-"), kBroadcastRingMinDefault);
+  EXPECT_EQ(bcastArchRingMinDefault("gfx12"), kBroadcastRingMinDefault);
+  EXPECT_EQ(bcastArchRingMinDefault(nullptr), kBroadcastRingMinDefault);
+}
+
+// The whole MI450 pod is one LSA team, so the ring's LSA gate passes there and
+// only the gfx1250 default keeps large messages on SAG.
+TEST(BcastArchRingMinDefault, Gfx1250PodSelectsScatterAllgather) {
+  const size_t sagMin = kBroadcastScatterAgMinDefault;
+  for (int nRanks : {4, 16, 36}) {
+    EXPECT_EQ(bcastLargeTier(512u << 20, 128u << 20, nRanks, nRanks,
+                             bcastArchRingMinDefault("gfx1250"), sagMin),
+              BcastLargeTier::ScatterAG);
+    EXPECT_EQ(bcastLargeTier(512u << 20, 128u << 20, nRanks, nRanks,
+                             bcastArchRingMinDefault("gfx950"), sagMin),
+              BcastLargeTier::Ring);
+  }
+}
+
 // ------------------------------- bcastRingChunks -----------------------------
 
 TEST(BcastRingChunks, EnvOverrideWinsClampedToMax) {
@@ -356,6 +380,22 @@ TEST(BcastPolicyCtas, SagKeysOffPerRankSlice) {
   EXPECT_EQ(bcastSagCtas(128ull << 20, 8, thr, kBroadcastCtasUnset, pool), kBroadcastCtasSdma);
   // 2 MiB / 8 = 256 KiB slice -> at threshold -> LSA tier -> 16 CTAs.
   EXPECT_EQ(bcastSagCtas(2ull << 20, 8, thr, kBroadcastCtasUnset, pool), kBroadcastCtasLsa);
+}
+
+TEST(BcastPolicyCtas, SagSdmaGridPerArch) {
+  const int pool = bcastHybridPoolCtas(16);
+  const size_t thr = kBroadcastSdmaThresholdDefault;
+  EXPECT_EQ(bcastArchSagSdmaCtas("gfx1250"), kBroadcastCtasLsa);
+  EXPECT_EQ(bcastArchSagSdmaCtas("gfx950"), kBroadcastCtasSdma);
+  EXPECT_EQ(bcastArchSagSdmaCtas(nullptr), kBroadcastCtasSdma);
+  // GIN-tier slice takes the per-arch grid; an LSA-tier slice and an env pin ignore it.
+  EXPECT_EQ(bcastSagCtas(512ull << 20, 4, thr, kBroadcastCtasUnset, pool,
+                         bcastArchSagSdmaCtas("gfx1250")), 16);
+  EXPECT_EQ(bcastSagCtas(2ull << 20, 8, thr, kBroadcastCtasUnset, pool, 1), kBroadcastCtasLsa);
+  EXPECT_EQ(bcastSagCtas(512ull << 20, 4, thr, 8, pool, 16), 8);
+  // Clamped to the pool, and never below one CTA.
+  EXPECT_EQ(bcastSagCtas(512ull << 20, 4, thr, kBroadcastCtasUnset, 8, 16), 8);
+  EXPECT_EQ(bcastSagCtas(512ull << 20, 4, thr, kBroadcastCtasUnset, pool, 0), 1);
 }
 
 TEST(BcastPolicyCtas, EnvPinHonoredWithinPool) {
@@ -532,6 +572,128 @@ TEST(RingChunk, ComposesWithRingStripeToCoverTheBuffer) {
   }
   EXPECT_EQ(total, count);
   EXPECT_EQ(expectedOffset, count);
+}
+
+// ----------------------- pipelined scatter+allgather -----------------------
+
+constexpr size_t kMiB = 1024 * 1024;
+
+TEST(BcastSagPipe, ArchDefault) {
+  EXPECT_TRUE(bcastArchSagPipelined("gfx1250"));
+  EXPECT_TRUE(bcastArchSagPipelined("gfx1250:sramecc+:xnack-"));
+  EXPECT_FALSE(bcastArchSagPipelined("gfx950"));
+  EXPECT_FALSE(bcastArchSagPipelined("gfx942"));
+  EXPECT_FALSE(bcastArchSagPipelined(nullptr));
+}
+
+TEST(BcastSagPipe, DefaultChunksSmallWorld) {
+  // Up to 8 ranks: pipelined from 128 MiB, 2 chunks minimum, one per 128 MiB, at most 8.
+  EXPECT_EQ(bcastSagPipeChunksDefault(64 * kMiB, 4), 0);
+  EXPECT_EQ(bcastSagPipeChunksDefault(128 * kMiB - 1, 8), 0);
+  EXPECT_EQ(bcastSagPipeChunksDefault(128 * kMiB, 4), 2);
+  EXPECT_EQ(bcastSagPipeChunksDefault(256 * kMiB, 8), 2);
+  EXPECT_EQ(bcastSagPipeChunksDefault(512 * kMiB, 4), 4);
+  EXPECT_EQ(bcastSagPipeChunksDefault(1024 * kMiB, 8), 8);
+  EXPECT_EQ(bcastSagPipeChunksDefault(4096 * kMiB, 4), 8);
+}
+
+TEST(BcastSagPipe, DefaultChunksLargeWorld) {
+  // Above 8 ranks: pipelined from 256 MiB and at most 4 chunks.
+  EXPECT_EQ(bcastSagPipeChunksDefault(128 * kMiB, 16), 0);
+  EXPECT_EQ(bcastSagPipeChunksDefault(256 * kMiB - 1, 32), 0);
+  EXPECT_EQ(bcastSagPipeChunksDefault(256 * kMiB, 16), 2);
+  EXPECT_EQ(bcastSagPipeChunksDefault(512 * kMiB, 32), 4);
+  EXPECT_EQ(bcastSagPipeChunksDefault(1024 * kMiB, 56), 4);
+}
+
+TEST(BcastSagPipe, ChunksEnvAndArch) {
+  // Unset: the default only where the arch pipelines.
+  EXPECT_EQ(bcastSagPipeChunks(1024 * kMiB, 4, kUnset, true), 8);
+  EXPECT_EQ(bcastSagPipeChunks(1024 * kMiB, 4, kUnset, false), 0);
+  // Set: wins on any arch, 0 keeps the unpipelined kernel, large values clamp.
+  EXPECT_EQ(bcastSagPipeChunks(1024 * kMiB, 4, 0, true), 0);
+  EXPECT_EQ(bcastSagPipeChunks(1024 * kMiB, 4, 3, false), 3);
+  EXPECT_EQ(bcastSagPipeChunks(16 * kMiB, 4, 3, true), 3);
+  EXPECT_EQ(bcastSagPipeChunks(1024 * kMiB, 4, 1000, false), kBroadcastSagPipeMaxChunks);
+  // A single rank has nothing to pipeline.
+  EXPECT_EQ(bcastSagPipeChunks(1024 * kMiB, 1, 4, true), 0);
+}
+
+TEST(BcastSagPipe, ChunksLeaveNoPieceEmpty) {
+  // 2 MiB is 512 units of 4 KiB; over 7 owners that allows 73 chunks, over 63 only 8.
+  EXPECT_EQ(bcastSagPipeChunks(2 * kMiB, 8, 64, true), 64);
+  EXPECT_EQ(bcastSagPipeChunks(2 * kMiB, 64, 64, true), 8);
+  // Fewer units than owners: no chunk fits, so the unpipelined kernel runs.
+  EXPECT_EQ(bcastSagPipeChunks(16 * 4096, 32, 4, true), 0);
+  // At every allowed count each piece is non-empty and the pieces tile the message.
+  for (size_t bytes : {size_t(2 * kMiB), size_t(2 * kMiB + 12), size_t(256 * kMiB + 12)}) {
+    for (int nRanks : {2, 4, 8, 13, 64}) {
+      for (size_t env : {size_t(1), size_t(7), size_t(64)}) {
+        const int K = bcastSagPipeChunks(bytes, nRanks, env, true);
+        const size_t count = bytes / 4;
+        const size_t unit = kBroadcastSagPipeAlignBytes / 4;
+        size_t expectedOffset = 0;
+        for (int k = 0; k < K; ++k) {
+          for (int o = 0; o < nRanks - 1; ++o) {
+            Chunk pc = bcastSagPipePiece(count, unit, K, nRanks - 1, k, o);
+            EXPECT_GT(pc.count, 0u) << "bytes=" << bytes << " N=" << nRanks << " K=" << K;
+            EXPECT_EQ(pc.eltOffset, expectedOffset);
+            expectedOffset += pc.count;
+          }
+        }
+        if (K > 0) {
+          EXPECT_EQ(expectedOffset, count) << "bytes=" << bytes << " N=" << nRanks;
+        }
+      }
+    }
+  }
+}
+
+TEST(BcastSagPipe, OwnersAreTheNonRootRanksInRingOrder) {
+  EXPECT_EQ(bcastSagPipeOwner(0, 0, 4), -1);
+  EXPECT_EQ(bcastSagPipeOwner(1, 0, 4), 0);
+  EXPECT_EQ(bcastSagPipeOwner(3, 0, 4), 2);
+  EXPECT_EQ(bcastSagPipeOwner(2, 2, 4), -1);
+  EXPECT_EQ(bcastSagPipeOwner(3, 2, 4), 0);
+  EXPECT_EQ(bcastSagPipeOwner(0, 2, 4), 1);
+  EXPECT_EQ(bcastSagPipeOwner(1, 2, 4), 2);
+  EXPECT_EQ(bcastSagPipeOwner(0, 0, 0), -1);
+  // Every non-root rank gets a distinct owner index in [0, N-2].
+  for (int N : {2, 5, 56}) {
+    for (int root : {0, N / 2, N - 1}) {
+      std::vector<int> seen(N - 1, 0);
+      for (int r = 0; r < N; ++r) {
+        const int o = bcastSagPipeOwner(r, root, N);
+        if (r == root) continue;
+        ASSERT_GE(o, 0);
+        ASSERT_LT(o, N - 1);
+        seen[o]++;
+      }
+      for (int c : seen) EXPECT_EQ(c, 1) << "N=" << N << " root=" << root;
+    }
+  }
+}
+
+TEST(BcastSagPipe, PiecesAlignAndGuardRange) {
+  // Boundaries on whole units except the message end.
+  const size_t unit = 1024;
+  const size_t count = 10 * unit + 7;
+  for (int k = 0; k < 2; ++k) {
+    for (int o = 0; o < 3; ++o) {
+      Chunk pc = bcastSagPipePiece(count, unit, 2, 3, k, o);
+      EXPECT_EQ(pc.eltOffset % unit, 0u);
+      if (pc.eltOffset + pc.count != count) {
+        EXPECT_EQ(pc.count % unit, 0u);
+      }
+    }
+  }
+  EXPECT_EQ(bcastSagPipePiece(count, unit, 0, 3, 0, 0).count, 0u);
+  EXPECT_EQ(bcastSagPipePiece(count, unit, 2, 0, 0, 0).count, 0u);
+  EXPECT_EQ(bcastSagPipePiece(count, unit, 2, 3, 2, 0).count, 0u);
+  EXPECT_EQ(bcastSagPipePiece(count, unit, 2, 3, 0, 3).count, 0u);
+  EXPECT_EQ(bcastSagPipePiece(count, unit, 2, 3, -1, 0).count, 0u);
+  // unit 0 is treated as 1.
+  EXPECT_EQ(bcastSagPipePiece(6, 0, 2, 3, 1, 2).eltOffset, 5u);
 }
 
 }  // namespace
