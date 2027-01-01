@@ -739,7 +739,7 @@ def test_v3_pc_sampling_options(
 
 
 # ---------------------------------------------------------------------------
-# RocProfCompute.sanitize(): block 30 experimental-gating and --set
+# RocProfCompute.sanitize(): block 30 gating and --set
 # ---------------------------------------------------------------------------
 def _make_rpc_args(
     *,
@@ -835,24 +835,16 @@ def _fake_pc_sampling_limits(method: str, _sdk_tool_path=None) -> PCSamplingLimi
         ),
         pytest.param(
             _make_rpc_args(filter_blocks=["30"], membw_analysis=True),
-            True,
-            None,
-            id="membw_analysis_without_experimental_errors",
-        ),
-        pytest.param(
-            _make_rpc_args(
-                filter_blocks=["30"], membw_analysis=True, experimental=True
-            ),
             False,
             ["30"],
-            id="block30_with_membw_analysis_experimental_passes",
+            id="block30_with_membw_analysis_passes",
         ),
     ],
 )
-def test_sanitize_block_experimental_gating(
+def test_sanitize_block_gating(
     args, expect_error, expected_filter_blocks, monkeypatch
 ):
-    """Unit test: block 30 needs its experimental flags; --set rejects --pc-sampling."""
+    """Block 30 needs --membw-analysis; --set rejects --pc-sampling."""
     # sanitize() resolves the workload binary; the gating runs before that.
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
     instance = _make_profiler_with_args(args)
@@ -868,7 +860,7 @@ def test_sanitize_block_experimental_gating(
     "args, expected_filter_blocks",
     [
         pytest.param(
-            _make_rpc_args(membw_analysis=True, experimental=True, filter_blocks=[]),
+            _make_rpc_args(membw_analysis=True, filter_blocks=[]),
             [],
             id="membw_analysis_empty_filter_stays_empty",
         ),
@@ -876,42 +868,33 @@ def test_sanitize_block_experimental_gating(
             _make_rpc_args(
                 pc_sampling=True,
                 membw_analysis=True,
-                experimental=True,
                 filter_blocks=[],
             ),
             ["30"],
             id="membw_analysis_with_pc_sampling_only_adds_30",
         ),
         pytest.param(
-            _make_rpc_args(filter_blocks=["3"], membw_analysis=True, experimental=True),
+            _make_rpc_args(filter_blocks=["3"], membw_analysis=True),
             ["3", "30"],
             id="membw_analysis_with_existing_blocks_appends_30",
         ),
         pytest.param(
-            _make_rpc_args(
-                filter_blocks=["3.1"], membw_analysis=True, experimental=True
-            ),
+            _make_rpc_args(filter_blocks=["3.1"], membw_analysis=True),
             ["3.1", "30"],
             id="membw_analysis_with_sub_block_appends_30",
         ),
         pytest.param(
-            _make_rpc_args(
-                filter_blocks=["30.13"], membw_analysis=True, experimental=True
-            ),
+            _make_rpc_args(filter_blocks=["30.13"], membw_analysis=True),
             ["30.13"],
             id="membw_analysis_with_block_30_sub_no_duplicate",
         ),
         pytest.param(
-            _make_rpc_args(
-                filter_blocks=["toy.stall"], membw_analysis=True, experimental=True
-            ),
+            _make_rpc_args(filter_blocks=["toy.stall"], membw_analysis=True),
             ["toy.stall"],
             id="membw_analysis_with_block_30_metric_no_duplicate",
         ),
         pytest.param(
-            _make_rpc_args(
-                filter_blocks=["toy.hit"], membw_analysis=True, experimental=True
-            ),
+            _make_rpc_args(filter_blocks=["toy.hit"], membw_analysis=True),
             ["toy.hit", "30"],
             id="membw_analysis_with_metric_block_30_also_shows_appends_30",
         ),
@@ -940,7 +923,6 @@ def test_pre_processing_persists_membw_analysis_config(
     effective_filter_blocks = ["30.13"]
     profiling_args = argparse.Namespace(
         attach_pid=None,
-        experimental=True,
         filter_blocks=[],
         membw_analysis=True,
         output_directory=str(tmp_path),
