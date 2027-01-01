@@ -294,8 +294,6 @@ private:
   int firstRoutedEvent = 0;
   EventRegistry::RoutedChanges routedChanges;
 
-  static constexpr size_t kNumWaitCounters =
-      static_cast<size_t>(amdgpu::WaitCounterType::BVHCNT) + 1;
   static constexpr size_t kNumOrderClasses = static_cast<size_t>(MemoryOrderClass::UNORDERED) + 1;
   std::array<std::array<int, kNumOrderClasses>, kNumWaitCounters> pendingTokens_{};
   int pendingTotalForCounter(amdgpu::WaitCounterType waitType) const;
@@ -303,6 +301,11 @@ private:
   void adjustPendingTokens(amdgpu::MemoryCounterObligation obligation, int delta);
 
   std::vector<EventId> waveMemoryEvents;
+  /// EventRegistry::pendingWaitMask() of each waveMemoryEvents entry, as of
+  /// its registration or its last wait. Obligations only become satisfied, so
+  /// a stale mask has extra bits; a clear bit proves the event is not pending
+  /// on that wait counter.
+  std::vector<uint16_t> waveMemoryEventWaits;
   std::vector<EventId> barrierPendingEvents;
   /// Conservative bounds avoid scanning another group's history when its
   /// LDS tile is disjoint. Reset when starting a new, previously empty history.
