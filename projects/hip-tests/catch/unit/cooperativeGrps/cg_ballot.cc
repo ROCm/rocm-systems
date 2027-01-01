@@ -147,3 +147,62 @@ HIP_TEST_CASE(Unit_binary_part_ballot) {
   HIP_CHECK(hipFree(d_res));
   HIP_CHECK(hipFree(data));
 }
+
+namespace {
+struct TileVotes {
+  unsigned long long ballot, any, all, full;
+  int unanimous, full_predicate;
+};
+
+template <unsigned Width> __global__ void fixedTileVotes(TileVotes* output) {
+  auto tile = cooperative_groups::tiled_partition<Width>(cooperative_groups::this_thread_block());
+  const unsigned i = threadIdx.y * blockDim.x + threadIdx.x;
+  const int key = (i / Width) % 2 == 0 ? 7 : static_cast<int>(i % Width);
+  output[i].ballot = tile.ballot(i % 3 == 0);
+  output[i].any = tile.match_any(static_cast<int>(i % 3));
+  int unanimous = 0;
+  output[i].all = tile.match_all(key, unanimous);
+  output[i].unanimous = unanimous;
+  int full_predicate = 0;
+  output[i].full = tile.match_all(7, full_predicate);
+  output[i].full_predicate = full_predicate;
+}
+
+template <unsigned Width> void checkFixedTileVotes() {
+  constexpr unsigned long long full_mask = ~0ull >> (64 - Width);
+  TileVotes result[64];
+  TileVotes* device;
+  HIP_CHECK(hipMalloc(&device, sizeof(result)));
+  hipLaunchKernelGGL(fixedTileVotes<Width>, 1, dim3(8, 8), 0, 0, device);
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipMemcpy(result, device, sizeof(result), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipFree(device));
+
+  for (unsigned i = 0; i < 64; ++i) {
+    CAPTURE(Width, i);
+    unsigned long long ballot = 0, any = 0;
+    for (unsigned j = 0; j < Width; ++j) {
+      const unsigned lane = (i / Width) * Width + j;
+      if (lane % 3 == 0) ballot |= 1ull << j;
+      if (lane % 3 == i % 3) any |= 1ull << j;
+    }
+    const bool unanimous = Width == 1 || (i / Width) % 2 == 0;
+    CHECK(result[i].ballot == ballot);
+    CHECK(result[i].any == any);
+    CHECK(result[i].all == (unanimous ? full_mask : 0ull));
+    CHECK(result[i].unanimous == unanimous);
+    CHECK(result[i].full == full_mask);
+    CHECK(result[i].full_predicate == 1);
+  }
+}
+}  // namespace
+
+HIP_TEST_CASE(Unit_Thread_Block_Tile_Fixed_Votes) {
+  checkFixedTileVotes<1>();
+  checkFixedTileVotes<2>();
+  checkFixedTileVotes<4>();
+  checkFixedTileVotes<8>();
+  checkFixedTileVotes<16>();
+  checkFixedTileVotes<32>();
+  if (getWarpSize() == 64) checkFixedTileVotes<64>();
+}
