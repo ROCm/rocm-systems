@@ -485,6 +485,9 @@ amdsmi_status_t amdsmi_get_socket_info(amdsmi_socket_handle socket_handle, size_
   if (socket_handle == nullptr || name == nullptr) {
     return AMDSMI_STATUS_INVAL;
   }
+  if (len == 0) {
+    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
+  }
 
   amd::smi::AMDSmiSocket* socket = nullptr;
   amdsmi_status_t r =
@@ -503,6 +506,9 @@ amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_hand
 
   if (processor_handle == nullptr || name == nullptr) {
     return AMDSMI_STATUS_INVAL;
+  }
+  if (len == 0) {
+    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
   }
 
   amd::smi::AMDSmiProcessor* processor = nullptr;
@@ -3536,6 +3542,9 @@ amdsmi_status_t amdsmi_get_gpu_vram_vendor(amdsmi_processor_handle processor_han
   // future ROCm release.
   if (brand == nullptr) {
     return AMDSMI_STATUS_INVAL;
+  }
+  if (len == 0) {
+    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
   }
   amdsmi_vram_info_t info = {};
   amdsmi_status_t r = amdsmi_get_gpu_vram_info(processor_handle, &info);
