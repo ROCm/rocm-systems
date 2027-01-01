@@ -14,10 +14,17 @@ name: RCCL coco PR (fork)
 # the default branch. Only the authorize job mints the token that reads team
 # membership. Never copy that into a job that a fork can edit.
 #
-# On every push it replaces the comment of the bot (request) and cancels the
-# runs approved for an older commit (supersede). It posts the check "RCCL coco (approved)"
-# on the sha that was authorized, then re-runs the failed jobs of the fork's own
-# rccl-coco-pr.yml run. Its "RCCL PR gate" job reads that check. No secret goes
+# On every push it replaces the comment of the bot (request; none when the
+# pull request changes no RCCL path) and cancels the runs approved for an
+# older commit (supersede). Once a member approves, it posts
+# the check "RCCL coco (approved)" on the authorized sha as in progress, with a
+# link to this run, and re-runs the failed jobs of the fork's own
+# rccl-coco-pr.yml run (start, wake). Its "RCCL PR gate" job then waits for that
+# check, so the pull request shows a running gate. When the cluster jobs end,
+# the bot posts the coco report of each cluster (comment). Then the check gets
+# the result, and a new comment of the bot gives it (report). The gate ends
+# with the check. If GitHub holds the fork's own run for "Approve workflows to
+# run", wake and rerun post a comment that asks for that click. No secret goes
 # to the cluster jobs.
 run-name: >-
   ${{ github.event_name == 'issue_comment'
@@ -107,6 +114,7 @@ jobs:
       proceed: ${{ steps.authorize.outputs.proceed }}
       sha: ${{ steps.authorize.outputs.sha }}
       number: ${{ steps.authorize.outputs.number }}
+      approver: ${{ steps.authorize.outputs.approver }}
     steps:
       # The base branch, never the PR head.
       - name: Checkout the base branch scripts
@@ -136,12 +144,72 @@ jobs:
           FREEZE: ${{ vars.RCCL_PR_FREEZE }}
         run: python3 .github/scripts/rccl_coco_fork_gate.py authorize
 
-  # Same legs and coco parameters as the gate in rccl-coco-pr.yml. A fork run
-  # needs no harness here, so the resolve action skips the harness clone.
-  setup:
-    name: Setup
+  # The pull request shows that the run began: the check is in progress and
+  # links to this run, and the comment of the bot says who approved.
+  start:
+    name: Show the run on the pull request
     needs: authorize
     if: ${{ needs.authorize.outputs.proceed == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    outputs:
+      check_id: ${{ steps.start.outputs.check_id }}
+    steps:
+      - name: Checkout the base branch scripts
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Post the check as in progress
+        id: start
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.authorize.outputs.number }}
+          HEAD_SHA: ${{ needs.authorize.outputs.sha }}
+          APPROVER: ${{ needs.authorize.outputs.approver }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 .github/scripts/rccl_coco_fork_gate.py start
+
+  # The fork's gate job failed when the push came. Start it again now: it waits
+  # for the check that `start` posted.
+  wake:
+    name: Restart the fork gate
+    needs: [authorize, start]
+    if: ${{ needs.start.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: write
+    steps:
+      - name: Checkout the base branch scripts
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Re-run the failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.authorize.outputs.number }}
+          HEAD_SHA: ${{ needs.authorize.outputs.sha }}
+        run: python3 .github/scripts/rccl_coco_fork_gate.py rerun
+
+  # Same legs and coco parameters as the gate in rccl-coco-pr.yml. A fork run
+  # needs no harness here, so the resolve action skips the harness clone.
+  # Waits for `start`: if the pull request cannot show the run, no cluster time is spent.
+  setup:
+    name: Setup
+    needs: [authorize, start]
+    if: ${{ needs.authorize.outputs.proceed == 'true' && needs.start.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -205,16 +273,35 @@ jobs:
       timeout_minutes: 100
       concurrency_group: rccl-coco-pr-${{ needs.authorize.outputs.number }}-${{ matrix.prefix }}
 
-  # Posted on the authorized sha, not on a later one.
+  # The coco report of each cluster, as rccl-coco-pr.yml posts it for a pull
+  # request of this repository.
+  comment:
+    name: Post coco summaries
+    needs: [setup, run]
+    if: ${{ always() && needs.setup.result == 'success' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/rccl-coco-pr-summaries.yml
+    with:
+      pr_number: ${{ needs.setup.outputs.pr_number }}
+      pr_repo: ${{ needs.setup.outputs.pr_repo }}
+      untrusted: true
+
+  # Finishes the check that `start` posted, on the authorized sha, not on a
+  # later one. It runs after `comment`, so the result is the newest comment.
+  # It reads the jobs of this run to say which one failed.
   report:
     name: Post the approval check
-    needs: [authorize, setup, run]
+    needs: [authorize, start, setup, run, comment]
     if: ${{ always() && needs.authorize.outputs.proceed == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
       checks: write
+      pull-requests: write
     steps:
       - name: Checkout the base branch scripts
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -226,13 +313,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.authorize.outputs.number }}
           HEAD_SHA: ${{ needs.authorize.outputs.sha }}
+          APPROVER: ${{ needs.authorize.outputs.approver }}
+          CHECK_ID: ${{ needs.start.outputs.check_id }}
           RUN_ID: ${{ github.run_id }}
+          START_RESULT: ${{ needs.start.result }}
+          COMMENT_RESULT: ${{ needs.comment.result }}
           SETUP_RESULT: ${{ needs.setup.result }}
           RUN_RESULT: ${{ needs.run.result }}
         run: python3 .github/scripts/rccl_coco_fork_gate.py report
 
-  # The fork's own gate job read the check as missing, if it ran before this one.
+  # Safety net: the gate job of the fork waits for a limited time. If it gave up
+  # or ended before this check was done, start it again.
   rerun:
     name: Re-run the fork gate
     needs: [authorize, report]
@@ -242,6 +335,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      pull-requests: write
     steps:
       - name: Checkout the base branch scripts
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -253,5 +347,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.authorize.outputs.number }}
           HEAD_SHA: ${{ needs.authorize.outputs.sha }}
         run: python3 .github/scripts/rccl_coco_fork_gate.py rerun
