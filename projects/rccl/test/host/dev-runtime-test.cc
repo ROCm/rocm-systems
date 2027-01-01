@@ -1158,6 +1158,7 @@ protected:
   // reinterpret_cast is not a constant expression, so these are plain members.
   const hipDeviceptr_t kAddr = reinterpret_cast<hipDeviceptr_t>(0x100000);
   const hipMemGenericAllocationHandle_t kLocal = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+  static constexpr int kSegment = 2;
 
   void SetUp() override {
     DevRuntimeMicroTest::SetUp();
@@ -1179,6 +1180,25 @@ protected:
     ncclCuMemHandleType = savedHandleType;
     ResetDevRuntimeMicroFakes();
   }
+  // Runs an import that must fail and checks that the warning names the step that failed, the peer and the
+  // handle. LSA rank 1 is global rank 3, so a peer looked up by LSA rank instead of global rank shows up.
+  void ExpectFailureAt(const char* step, const char* label, hipMemGenericAllocationHandle_t handle = {},
+                       bool reuseLocal = false) {
+    lsaRankList[1] = 3;
+    peers.resize(4);
+    comm->peerInfo = peers.data();
+    peers[3].rank = 3;
+    peers[3].busId = 0xc1000;
+    ncclResult_t res = ncclSuccess;
+    const std::string log = RcclUnitTesting::CaptureLog(
+        [&] { res = symMemoryImportAndMapSegmentHandle(comm, 1, kSegment, kAddr, &msg, handle, reuseLocal); });
+    EXPECT_NE(res, ncclSuccess);
+    const std::string expected =
+        std::string("Symmetric window: ") + step + " failed for segment 2 of LSA rank 1 (rank 3, busId c1000,";
+    EXPECT_TRUE(RcclUnitTesting::LogHas(log, expected.c_str())) << "actual log:\n" << log;
+    const std::string handleText = std::string(" bytes, ") + label + " handle, at ";
+    EXPECT_TRUE(RcclUnitTesting::LogHas(log, handleText.c_str())) << "actual log:\n" << log;
+  }
 };
 
 // Branch: reuseLocal skips both the import and the matching release -- the
@@ -1194,7 +1214,8 @@ TEST_F(SymImportAndMapSegmentTest, ReuseLocal_MapsWithoutImportingOrReleasing) {
                    return hipSuccess;
                  });
 
-  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, kLocal, /*reuseLocal=*/true), ncclSuccess);
+  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kSegment, kAddr, &msg, kLocal, /*reuseLocal=*/true),
+            ncclSuccess);
   EXPECT_EQ(import.calls, 0);
   EXPECT_EQ(release.calls, 0);
   EXPECT_EQ(map.calls, 1);
@@ -1211,7 +1232,7 @@ TEST_F(SymImportAndMapSegmentTest, PosixFd_ImportsThenReleases) {
   });
   ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
 
-  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kSegment, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
   EXPECT_EQ(proxy.calls, 1);
   EXPECT_EQ(release.calls, 1);
 }
@@ -1232,7 +1253,7 @@ TEST_F(SymImportAndMapSegmentTest, PosixSegmentInNonPosixComm_ImportsThroughProx
                       return hipSuccess;
                     });
 
-  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kSegment, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
   EXPECT_EQ(proxy.calls, 1);
   EXPECT_EQ(importedAs, hipMemHandleTypePosixFileDescriptor);
 }
@@ -1249,7 +1270,7 @@ TEST_F(SymImportAndMapSegmentTest, NonPosixHandle_ImportsWithoutProxy) {
                       return hipSuccess;
                     });
 
-  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kSegment, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
   EXPECT_EQ(proxy.calls, 0);
   EXPECT_EQ(import.calls, 1);
 }
@@ -1262,13 +1283,13 @@ TEST_F(SymImportAndMapSegmentTest, ProxyFdFails_ReturnsErrorWithoutImporting) {
   ScopedHook import(g_hipMemImportFromShareableHandle,
                     [](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType) { return hipSuccess; });
 
-  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  ExpectFailureAt("fd fetch", "POSIX fd");
   EXPECT_EQ(import.calls, 0);
 }
 
 // Branch: the import itself fails.
 TEST_F(SymImportAndMapSegmentTest, ImportFails_ReturnsErrorWithoutMapping) {
-  UseHandleType(kMemHandleTypeNonPosix);
+  UseHandleType(kFabricHandle);
   ScopedHook import(g_hipMemImportFromShareableHandle,
                     [](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType) {
                       return hipErrorInvalidValue;
@@ -1276,7 +1297,7 @@ TEST_F(SymImportAndMapSegmentTest, ImportFails_ReturnsErrorWithoutMapping) {
   ScopedHook map(g_hipMemMap,
                  [](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) { return hipSuccess; });
 
-  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  ExpectFailureAt("import", "fabric");
   EXPECT_EQ(map.calls, 0);
 }
 
@@ -1304,7 +1325,7 @@ TEST_F(SymImportAndMapSegmentTest, PosixFdImportFails_ReturnsError) {
                       return hipErrorInvalidValue;
                     });
 
-  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  ExpectFailureAt("import", "POSIX fd");
   EXPECT_EQ(import.calls, 1);
 
   ASSERT_GE(handedOut, 0);
@@ -1320,7 +1341,7 @@ TEST_F(SymImportAndMapSegmentTest, CloseFdFails_ReturnsError) {
     return ncclSuccess;
   });
 
-  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  ExpectFailureAt("fd close", "POSIX fd");
   EXPECT_EQ(proxy.calls, 1);
 }
 
@@ -1332,7 +1353,7 @@ TEST_F(SymImportAndMapSegmentTest, MapFails_ReturnsErrorWithoutSettingAccess) {
   ScopedHook setAccess(g_hipMemSetAccess,
                        [](void*, size_t, const hipMemAccessDesc*, size_t) { return hipSuccess; });
 
-  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, kLocal, /*reuseLocal=*/true), ncclSuccess);
+  ExpectFailureAt("map", "local", kLocal, /*reuseLocal=*/true);
   EXPECT_EQ(setAccess.calls, 0);
 }
 
@@ -1341,7 +1362,7 @@ TEST_F(SymImportAndMapSegmentTest, SetAccessFails_ReturnsError) {
   ScopedHook setAccess(g_hipMemSetAccess,
                        [](void*, size_t, const hipMemAccessDesc*, size_t) { return hipErrorInvalidValue; });
 
-  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, kLocal, /*reuseLocal=*/true), ncclSuccess);
+  ExpectFailureAt("access", "local", kLocal, /*reuseLocal=*/true);
   EXPECT_EQ(setAccess.calls, 1);
 }
 
@@ -1350,7 +1371,7 @@ TEST_F(SymImportAndMapSegmentTest, ReleaseFails_ReturnsError) {
   UseHandleType(kMemHandleTypeNonPosix);
   ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipErrorInvalidValue; });
 
-  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  ExpectFailureAt("release", "unknown");
   EXPECT_EQ(release.calls, 1);
 }
 
@@ -1538,6 +1559,24 @@ TEST_F(SymImportAndMapForRankTest, SegmentFails_StopsWithoutMappingTheRest) {
                                                  kMaxSegments, 0),
             ncclSuccess);
   EXPECT_EQ(map.calls, 1);  // stopped after the first, did not attempt the second
+}
+
+// The warning names the segment that failed, not the rank or the first segment. This comm has no
+// peerInfo, so the warning names only the step, segment and LSA rank.
+TEST_F(SymImportAndMapForRankTest, SecondSegmentFails_WarnsWithItsIndex) {
+  int mapCalls = 0;
+  ScopedHook map(g_hipMemMap, [&](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) {
+    return ++mapCalls == 2 ? hipErrorInvalidValue : hipSuccess;
+  });
+
+  ncclResult_t res = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog([&] {
+    res = symMemoryImportAndMapSegmentsForRank(comm, 0, messages.data(), kMaxSegments, 2, memHandles.data(),
+                                               kMaxSegments, 0);
+  });
+  EXPECT_NE(res, ncclSuccess);
+  EXPECT_EQ(map.calls, 2);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "Symmetric window: map failed for segment 1 of LSA rank 0")) << log;
 }
 
 

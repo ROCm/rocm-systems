@@ -573,31 +573,70 @@ fail:
   return ret;
 }
 
-static ncclResult_t symMemoryImportAndMapSegmentHandle(struct ncclComm* comm, int r, CUdeviceptr addr,
+// RCCL: names the peer and the step, so the first failing GPU pair can be found by matching ranks' logs.
+static void symMemoryWarnSegmentFailure(struct ncclComm* comm, int r, int segment, const symLsaMessage* msg,
+                                        bool reuseLocal, const char* step, CUdeviceptr addr) {
+  if (comm->peerInfo == nullptr || comm->devrState.lsaDomainRankList == nullptr) {
+    WARN("Symmetric window: %s failed for segment %d of LSA rank %d", step, segment, r);
+    return;
+  }
+  const struct ncclPeerInfo* self = comm->peerInfo + comm->rank;
+  const struct ncclPeerInfo* peer = comm->peerInfo + comm->devrState.lsaDomainRankList[r];
+  const char* handle = "unknown";
+  if (reuseLocal) {
+    handle = "local";
+  } else if (msg->handleType == CU_MEM_HANDLE_TYPE_FABRIC) {
+    handle = "fabric";
+  } else if (msg->handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+    handle = "POSIX fd";
+  }
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  WARN("Symmetric window: %s failed for segment %d of LSA rank %d (rank %d, busId %lx, hostHash %lx, fabric accel %u "
+       "from accel %u), %zu bytes, %s handle, at %p",
+       step, segment, r, peer->rank, peer->busId, peer->hostHash, peer->fabricInfo.acceleratorId,
+       self->fabricInfo.acceleratorId, msg->segmentSize, handle, reinterpret_cast<void*>(addr));
+#else
+  WARN("Symmetric window: %s failed for segment %d of LSA rank %d (rank %d, busId %lx, hostHash %lx), %zu bytes, %s "
+       "handle, at %p",
+       step, segment, r, peer->rank, peer->busId, peer->hostHash, msg->segmentSize, handle,
+       reinterpret_cast<void*>(addr));
+#endif
+}
+
+static ncclResult_t symMemoryImportAndMapSegmentHandle(struct ncclComm* comm, int r, int segment, CUdeviceptr addr,
                                                        symLsaMessage* msg, CUmemGenericAllocationHandle memHandle,
                                                        bool reuseLocal) {
   ncclResult_t ret = ncclSuccess;
   CUmemGenericAllocationHandle impHandle;
+  const char* step = "import";
   if (reuseLocal) {
     impHandle = memHandle;
   } else {
     if (msg->handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
       ncclIpcFd fd = NCCL_INVALID_IPC_FD;
+      step = "fd fetch";
       NCCLCHECKGOTO(ncclProxyClientGetFdBlocking(comm, comm->devrState.lsaDomainRankList[r], msg, &fd), ret, fail);
+      step = "import";
       CUCHECKGOTO(cuMemImportFromShareableHandle(&impHandle, reinterpret_cast<void*>((uintptr_t)fd),
                                                  CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR),
                   ret, fail);
+      step = "fd close";
       SYSCHECKGOTO(ncclIpcFdClose(fd), "close", ret, fail);
     } else {
       CUCHECKGOTO(cuMemImportFromShareableHandle(&impHandle, (void*)&msg->fabricHandle, msg->handleType), ret, fail);
     }
   }
+  step = "map";
   CUCHECKGOTO(cuMemMap(addr, msg->segmentSize, 0, impHandle, 0), ret, fail);
+  // ROCr imports a fabric handle into the GPU only here, so a fabric import failure surfaces as "access".
+  step = "access";
   NCCLCHECKGOTO(symMemorySetAccessForVASegment(comm, msg, addr), ret, fail);
   if (!reuseLocal) {
+    step = "release";
     CUCHECKGOTO(cuMemRelease(impHandle), ret, fail);
   }
 fail:
+  if (ret != ncclSuccess) symMemoryWarnSegmentFailure(comm, r, segment, msg, reuseLocal, step, addr);
   return ret;
 }
 
@@ -625,8 +664,8 @@ static ncclResult_t symMemoryImportAndMapSegmentsForRank(struct ncclComm* comm, 
       INFO(NCCL_REG, "Symmetric window reusing system-memory handle rank %d segment %d", r, segment);
     }
     CUmemGenericAllocationHandle handle = reuseLocal ? memHandles[segment] : (CUmemGenericAllocationHandle)0ULL;
-    NCCLCHECKGOTO(symMemoryImportAndMapSegmentHandle(comm, r, reinterpret_cast<CUdeviceptr>(addr), msg, handle,
-                                                     reuseLocal),
+    NCCLCHECKGOTO(symMemoryImportAndMapSegmentHandle(comm, r, segment, reinterpret_cast<CUdeviceptr>(addr), msg,
+                                                     handle, reuseLocal),
                   ret, fail);
     addr += msg->segmentSize;
   }
