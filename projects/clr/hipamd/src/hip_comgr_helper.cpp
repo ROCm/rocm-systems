@@ -911,15 +911,19 @@ bool LinkProgram::AddLinkerDataImpl(std::string_view link_data, hipJitInputType 
     input_type = hipJitInputLLVMBitcode;
   }
 
-  if ((data_kind_ = GetCOMGRDataKind(input_type)) == AMD_COMGR_DATA_KIND_UNDEF) {
+  // Only commit the data kind once the input is accepted. A rejected input must leave the
+  // state of the inputs already added untouched, otherwise hipLinkComplete would skip them.
+  const amd_comgr_data_kind_t data_kind = GetCOMGRDataKind(input_type);
+  if (data_kind == AMD_COMGR_DATA_KIND_UNDEF) {
     LogError("Cannot find the correct COMGR data kind");
     return false;
   }
 
-  if (!helpers::addCodeObjData(link_input_, llvm_code_object_view, link_file_name, data_kind_)) {
+  if (!helpers::addCodeObjData(link_input_, llvm_code_object_view, link_file_name, data_kind)) {
     LogError("Error in hip Linker: unable to add linked code object");
     return false;
   }
+  data_kind_ = data_kind;
 
   return true;
 }

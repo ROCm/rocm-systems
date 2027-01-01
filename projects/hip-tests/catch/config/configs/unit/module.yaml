@@ -282,6 +282,12 @@ module:
   Unit_hipLinkAddFile_Negative:
     <<: *level_default
     tags: [resource]
+  Unit_hipLinkAddData_RejectedInput_KeepsAddedInputs:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows, gfx1251]
+      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs load_co_from_file(filename, co_source) == true -> false == true (Rock window failures on gfx1151); llvm.amdgcn.* intrinsics as unresolvable spirv.llvm_amdgcn_* imports -> hipLinkComplete Code 9"
+    tags: [resource]
   Unit_hipModuleLaunchCooperativeKernelMultiDevice_Positive_Basic:
     <<: *level_default
     disabled:
