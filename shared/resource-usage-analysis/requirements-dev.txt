@@ -1,0 +1,12 @@
+# Checks for changes to these tools (see README.md, "Development"). The tools
+# themselves run on Python 3.9+ with the standard library (matplotlib only for
+# the PNG charts); these pins need Python 3.10+ (matplotlib 3.10.9 is the last
+# release that installs on 3.10). quickjs compiles the dashboard's JavaScript
+# and shellcheck-py provides shellcheck for the tests, which skip those checks
+# without them.
+black==26.5.1
+matplotlib==3.10.9
+mypy==2.5.0
+pytest==9.2.0
+quickjs==1.19.4
+shellcheck-py==0.12.0.1

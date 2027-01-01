@@ -1,0 +1,10 @@
+# Development settings for resource-usage-analysis (the tools themselves are
+# plain scripts with no install step). See README.md, "Development".
+
+[tool.mypy]
+strict = true
+files = ["*.py", "tests"]
+mypy_path = "."
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
