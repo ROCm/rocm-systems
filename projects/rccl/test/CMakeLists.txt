@@ -726,6 +726,7 @@ if(BUILD_TESTS)
 
   # rccl-UnitTestsGinAnvilSdmaFactory: exercises the real gin_anvil_sdma_factory
   # Self-contained SDMA factory test: compiles gin_anvil_sdma_factory.cc +
+  # gin_anvil_sdma_host_inc.cc +
   # anvil.cpp directly (no librccl.so link). HW-dependent tests skip via
   # GTEST_SKIP when probe() fails.
   if(ENABLE_ROCSHMEM_GIN)
@@ -734,6 +735,7 @@ if(BUILD_TESTS)
     add_executable(rccl-UnitTestsGinAnvilSdmaFactory
       gin/GinAnvilSdmaFactory_test.cpp
       ../src/gin/gin_anvil_sdma_factory.cc
+      ../src/gin/gin_anvil_sdma_host_inc.cc
       common/main_fixtures.cpp
       common/EnvVars.cpp
     )
