@@ -159,11 +159,13 @@ HIP_TEST_CASE(Unit_hipMemcpy2DFromArrayAsync_Capture) {
   hipStream_t stream = nullptr;
   HIP_CHECK(hipStreamCreate(&stream));
 
+  // host_dst is pageable, so with hipMemcpyDefault the captured node has the array on one side
+  // and a pageable pointer on the other.
+  const auto kind = GENERATE(hipMemcpyDeviceToHost, hipMemcpyDefault);
   GENERATE_CAPTURE();
   BEGIN_CAPTURE(stream);
   HIP_CHECK(hipMemcpy2DFromArrayAsync(host_dst.get(), sizeof(int) * num_cols, device_array, 0, 0,
-                                      sizeof(int) * num_cols, num_rows, hipMemcpyDeviceToHost,
-                                      stream));
+                                      sizeof(int) * num_cols, num_rows, kind, stream));
   END_CAPTURE(stream);
 
   HIP_CHECK(hipStreamSynchronize(stream));
