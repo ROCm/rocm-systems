@@ -1,6 +1,6 @@
 ---
 name: rocprof-compute-memory
-description: Analyzes the AMD GPU memory hierarchy with rocprof-compute, covering the Memory Chart, vL1D and L2 caches, LDS bank conflicts, Infinity Fabric traffic, and the experimental gfx950 memory bandwidth analysis. Use when the user asks about memory bandwidth, cache hit rates, coalescing, LDS conflicts, data locality, HBM traffic, or says a kernel is memory-bound. Not for CUDA tools, Nsight, Windows, host-memory leaks, GPU out-of-memory allocation failures, or system-wide tracing.
+description: Analyzes the AMD GPU memory hierarchy with rocprof-compute, covering the Memory Chart, vL1D and L2 caches, LDS bank conflicts, Infinity Fabric traffic, and the tech preview gfx950 memory bandwidth analysis. Use when the user asks about memory bandwidth, cache hit rates, coalescing, LDS conflicts, data locality, HBM traffic, or says a kernel is memory-bound. Not for CUDA tools, Nsight, Windows, host-memory leaks, GPU out-of-memory allocation failures, or system-wide tracing.
 ---
 
 # Analyze the AMD GPU memory hierarchy
@@ -161,15 +161,16 @@ What usually follows from what:
 | High fabric read or write stalls | traffic exceeds what the fabric can absorb |
 | Near-peak HBM with low cache hits | reduce traffic or add reuse; more bandwidth is not available |
 
-## 4. Memory bandwidth analysis (experimental, gfx950)
+## 4. Memory bandwidth analysis (tech preview, gfx950)
 
 A guided breakdown that walks the bandwidth tree and names the limiting level.
-It is experimental and currently shipped for gfx950 only; see
-[memory bandwidth analysis](../../docs/how-to/membw_analysis.rst). It needs
-only the memory chart (block 3) and block 30, so profile only those two blocks:
+It is currently shipped for gfx950 only; see
+[memory bandwidth analysis](../../docs/how-to/membw_analysis.rst). On ROCm
+10.3 and earlier, also pass `--experimental`. It needs only the memory chart
+(block 3) and block 30, so profile only those two blocks:
 
 ```bash
-rocprof-compute profile --experimental --membw-analysis --memory-chart -b 30 \
+rocprof-compute profile --membw-analysis --memory-chart -b 30 \
     --name <name> -- <application>
 
 rocprof-compute analyze --path ./workloads/<name>/<gpu_model> -k <kernel_id>
