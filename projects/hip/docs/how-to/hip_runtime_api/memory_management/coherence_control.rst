@@ -101,7 +101,7 @@ following table:
     * - ``hipExtMallocWithFlags``
       - ``hipDeviceMallocFinegrained``
       -
-      - Fine-grained
+      - Fine-grained :sup:`3`
     * - ``hipMallocManaged``
       -
       -
@@ -128,6 +128,13 @@ allocation is coarse-grained.
 
 :sup:`2` Registering host memory as coarse-grained is supported on Linux and on
 supported Windows configurations.
+
+:sup:`3` ``hipDeviceMallocFinegrained`` requests fine-grained device memory.
+If the device does not support it, :cpp:func:`hipExtMallocWithFlags` may succeed
+with coarse-grained memory. If your application requires fine-grained coherency,
+check ``hipDeviceAttributeFineGrainSupport`` with :cpp:func:`hipDeviceGetAttribute`
+before allocating. To determine whether an allocation is fine-grained, call
+:cpp:func:`hipMemRangeGetAttribute` with ``hipMemRangeAttributeCoherencyMode``.
 
 .. warning::
 
