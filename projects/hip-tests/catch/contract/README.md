@@ -116,7 +116,7 @@ The first domains are:
 - `logging`: AMD-gated extended logging enable/disable and parameter-configuration contracts
 - `profiler`: deprecated profiler start/stop accepted-or-unsupported contracts
 - `driver_entry_point`: driver entry-point symbol resolution contracts
-- `ipc`: capability-gated same-process IPC memory and event handle contracts
+- `ipc`: capability-gated same-process IPC memory and event handle contracts, and an AMD-gated memory import across different visible devices
 - `external_resource`: external memory and semaphore import, mapping, destroy, and signal/wait invalid-input rejection contracts
 - `module`: HIPRTC-backed module load, function, global, launch, and function-attribute contracts
 - `module_load_ex`: HIPRTC-backed module load-data-with-options contracts

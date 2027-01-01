@@ -34,6 +34,9 @@ multiproc:
     <<: *level_default
     tags: [multigpu]
   Unit_hipIpcEventHandle_ParameterValidation: *level_default
+  Unit_hipIpcOpenMemHandle_VisibleDevices:
+    <<: *level_default
+    tags: [multigpu]
   Unit_hipIpcMemAccess_Semaphores:
     <<: *level_default
   Unit_hipIpcMemAccess_ParameterValidation:
