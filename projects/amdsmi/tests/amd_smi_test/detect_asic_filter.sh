@@ -10,6 +10,13 @@
 #   source detect_asic_filter.sh    # sets GTEST_EXCLUDE
 #   ./amdsmitst --gtest_filter="-${GTEST_EXCLUDE}"
 #
+# AMDSMI_TEST_GFX=<gfx> (optional, for example gfx1100): choose the filter for this gfx target
+# instead of for the first GPU found. A CI job routed to one gfx target sets it, because a host
+# can own GPUs of several models. The filter key is the ASIC name from GFX_TO_ASIC, else the
+# gfx_target_version (the key of ip-discovery GPUs), else the gfx name. A log line says when
+# the variable applies. The tests still run on every GPU, so on a host with two GPU models
+# the filter follows the target, not the GPUs the tests touch.
+#
 # Requires: FILTER (associative array) and BLACKLIST_ALL_ASICS from
 #           amdsmitst.exclude to already be sourced.
 
@@ -26,6 +33,24 @@ declare -A GFX_TO_ASIC=(
     [gfx942]=90402
     [gfx1030]=sienna_cichlid
 )
+
+# FILTER key for a gfx name: the ASIC name from GFX_TO_ASIC, else its gfx_target_version (the
+# key style of ip-discovery GPUs, such as FILTER[90400]), else the gfx name itself. Prints
+# nothing when amdsmitst.exclude has none of them.
+filter_key_for_gfx() {
+    local gfx=$1 digits=${1#gfx} version="" key
+    if [[ "$digits" =~ ^[0-9]+[0-9a-f][0-9a-f]$ ]]; then
+        # gfx90a -> 90010: major, one minor digit, one stepping digit (hex).
+        version=$(( ${digits:0:${#digits}-2} * 10000 + 16#${digits: -2:1} * 100 + 16#${digits: -1} ))
+    fi
+    for key in "${GFX_TO_ASIC[$gfx]:-}" "$version" "$gfx"; do
+        if [ -n "$key" ] && [ -n "${FILTER[$key]+x}" ]; then
+            echo "$key"
+            return 0
+        fi
+    done
+    return 0
+}
 
 # ---------- ASIC detection ----------
 # Method 1: KFD topology nodes expose the ASIC name.  Newer GPUs
@@ -61,13 +86,26 @@ if [ -z "$ASIC_NAME" ] && command -v amd-smi >/dev/null 2>&1; then
               | head -1 \
               | awk '{print $NF}')
     if [ -n "$gfx_str" ]; then
-        # Map gfx string to FILTER key via lookup table
-        if [ -n "${GFX_TO_ASIC[$gfx_str]+x}" ]; then
-            ASIC_NAME="${GFX_TO_ASIC[$gfx_str]}"
+        # Map gfx string to FILTER key
+        key=$(filter_key_for_gfx "$gfx_str")
+        if [ -n "$key" ]; then
+            ASIC_NAME="$key"
             echo "KFD detection failed — amd-smi detected $gfx_str → $ASIC_NAME" >&2
         else
             echo "KFD detection failed — amd-smi detected $gfx_str (no FILTER mapping)" >&2
         fi
+    fi
+fi
+
+# A CI job routed to one gfx target picks its filter by that target, not by the first GPU found:
+# a host can own several GPU models. No FILTER entry for the target means the global list.
+if [ -n "${AMDSMI_TEST_GFX:-}" ]; then
+    detected_asic="${ASIC_NAME:-unknown}"
+    ASIC_NAME=$(filter_key_for_gfx "$AMDSMI_TEST_GFX")
+    if [ -n "$ASIC_NAME" ]; then
+        echo "AMDSMI_TEST_GFX=$AMDSMI_TEST_GFX overrides the detected ASIC ($detected_asic): filter key $ASIC_NAME" >&2
+    else
+        echo "AMDSMI_TEST_GFX=$AMDSMI_TEST_GFX overrides the detected ASIC ($detected_asic): no FILTER entry, using the global list" >&2
     fi
 fi
 
