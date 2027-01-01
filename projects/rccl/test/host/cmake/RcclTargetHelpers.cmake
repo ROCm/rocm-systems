@@ -71,6 +71,30 @@ function(rccl_register_test_categories _tgt _categories_yaml)
   endif()
 endfunction()
 
+# Install files a micro test reads at run time under bin/micro/data/<subdir>, where
+# MicroTestData.h's rcclMicroTestPath() finds them when the test runs from an installed
+# package, which has no source or build tree. DIRECTORIES installs each directory's contents.
+# In-build only: the standalone build installs nothing.
+#
+#   rccl_install_micro_data(<subdir> [FILES <file>...] [DIRECTORIES <dir>...] [PATTERN <glob>])
+function(rccl_install_micro_data _subdir)
+  if(NOT BUILD_TESTS)
+    return()
+  endif()
+  cmake_parse_arguments(_rimd "" "PATTERN" "FILES;DIRECTORIES" ${ARGN})
+  set(_dest "${CMAKE_INSTALL_BINDIR}/${RCCL_MICRO_SUBDIR}/data/${_subdir}")
+  if(_rimd_FILES)
+    install(FILES ${_rimd_FILES} DESTINATION "${_dest}" COMPONENT tests)
+  endif()
+  set(_match "")
+  if(_rimd_PATTERN)
+    set(_match FILES_MATCHING PATTERN "${_rimd_PATTERN}")
+  endif()
+  foreach(_dir ${_rimd_DIRECTORIES})
+    install(DIRECTORY "${_dir}/" DESTINATION "${_dest}" COMPONENT tests ${_match})
+  endforeach()
+endfunction()
+
 # Apply the host-only compile/link flags shared by the in-build micro targets,
 # plus the optional AddressSanitizer wiring.
 function(rccl_apply_host_only_flags _tgt)

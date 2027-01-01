@@ -51,6 +51,9 @@ set(_MICRO_PLUGIN_DEFS
   RMA_V15_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v15.cc"
   RMA_V16_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v16.cc"
   RMA_V17_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v17.cc")
+# csv-tuner-test.cc compares the embedded CSVs with this copy when run from a package.
+rccl_install_micro_data(tuner
+  DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../tuner" PATTERN "*.csv")
 
 # One src/plugin/ test file per binary; see rccl_add_unit_micro_binary().
 macro(rccl_add_plugin_micro_binary _name _test)

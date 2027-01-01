@@ -36,6 +36,7 @@
 #include <sched.h>
 
 #include "LogCapture.hpp"
+#include "MicroTestData.h"
 #include "ScopedDir.h"
 
 #define RCCL_HOST_DISPATCH_NO_MAIN
@@ -1094,8 +1095,8 @@ TEST(HostDispatchManifestMicrotest, ANameTheManifestRepeatsIsFrontedOnce)
 namespace {
 
 // An executable shell script named *name* under *dir*, or an empty string when this filesystem
-// will not let us run one. Give *dir* the RCCL_HOST_TEST_BUILD_DIR base: TMPDIR may be mounted
-// noexec, the build tree cannot be.
+// will not let us run one. Give *dir* the rcclMicroTestExecScratchBase() base: TMPDIR may be
+// mounted noexec, the build tree cannot be.
 std::string addScript(const ScopedDir &dir, const std::string &name, const std::string &body)
 {
     const std::filesystem::path file = std::filesystem::path(dir.path()) / name;
@@ -1115,8 +1116,8 @@ constexpr std::chrono::seconds kListingSlack{5};
 TEST(HostDispatchListTestsMicrotest, ABinaryThatAnswersIsListed)
 {
     const ScopedStopHandling handling;
-    RCCL_SKIP_WITHOUT_DIRECTORY(RCCL_HOST_TEST_BUILD_DIR);
-    const ScopedDir dir("rccl-host-dispatch-listing", RCCL_HOST_TEST_BUILD_DIR);
+    const ScopedDir dir("rccl-host-dispatch-listing",
+                        rcclMicroTestExecScratchBase(RCCL_HOST_TEST_BUILD_DIR));
     const std::string script = addScript(dir, "lister", "echo 'Suite.'\necho '  Case'\n");
     ASSERT_FALSE(script.empty()) << "cannot execute a file written under " << dir.path();
 
@@ -1132,8 +1133,8 @@ TEST(HostDispatchListTestsMicrotest, WhatABinarySaysOnStderrStaysOutOfItsListing
     // The listing is parsed, and a line of noise in the middle of it is indistinguishable from a
     // suite name. This used to be a 2>/dev/null in a shell command; the shell has gone, so the
     // redirection has to be done to the child itself.
-    RCCL_SKIP_WITHOUT_DIRECTORY(RCCL_HOST_TEST_BUILD_DIR);
-    const ScopedDir dir("rccl-host-dispatch-listing", RCCL_HOST_TEST_BUILD_DIR);
+    const ScopedDir dir("rccl-host-dispatch-listing",
+                        rcclMicroTestExecScratchBase(RCCL_HOST_TEST_BUILD_DIR));
     const std::string script =
         addScript(dir, "noisy", "echo 'Loading plugin' >&2\necho 'Suite.'\necho '  Case'\n");
     ASSERT_FALSE(script.empty()) << "cannot execute a file written under " << dir.path();
@@ -1150,8 +1151,8 @@ TEST(HostDispatchListTestsMicrotest, ABinaryThatWillNotAnswerIsKilledAtItsTimeou
     // The failure this exists for. A listing was a popen(), which hands back no pid, so there
     // was nothing to time out and nothing to signal: one binary hanging in a static constructor
     // hung the entire run, and the child timeout the caller had set did not apply to it.
-    RCCL_SKIP_WITHOUT_DIRECTORY(RCCL_HOST_TEST_BUILD_DIR);
-    const ScopedDir dir("rccl-host-dispatch-listing", RCCL_HOST_TEST_BUILD_DIR);
+    const ScopedDir dir("rccl-host-dispatch-listing",
+                        rcclMicroTestExecScratchBase(RCCL_HOST_TEST_BUILD_DIR));
     const std::string script = addScript(dir, "hanger", "exec sleep 600\n");
     ASSERT_FALSE(script.empty()) << "cannot execute a file written under " << dir.path();
 
@@ -1168,8 +1169,8 @@ TEST(HostDispatchListTestsMicrotest, AStopEndsAListingThatHasNoTimeout)
     // An unbounded listing is still the default, and must not be the one phase of the run that
     // a stop cannot reach.
     const ScopedStopHandling handling;
-    RCCL_SKIP_WITHOUT_DIRECTORY(RCCL_HOST_TEST_BUILD_DIR);
-    const ScopedDir dir("rccl-host-dispatch-listing", RCCL_HOST_TEST_BUILD_DIR);
+    const ScopedDir dir("rccl-host-dispatch-listing",
+                        rcclMicroTestExecScratchBase(RCCL_HOST_TEST_BUILD_DIR));
     const std::string script = addScript(dir, "hanger", "exec sleep 600\n");
     ASSERT_FALSE(script.empty()) << "cannot execute a file written under " << dir.path();
 

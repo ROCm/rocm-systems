@@ -47,6 +47,11 @@ rccl_add_derived_transport_binary(rccl-UnitTestsMicroTransportNetIbMsegConnect n
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/init_tmp.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/reg_tmp.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/seg_p2p.cc)
+# NetIbMsegParamCopies reads these copies when run from a package.
+file(GLOB _net_ib_mseg_param_copies CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fakes/net_ib_mseg_params*.cc")
+rccl_install_micro_data(net_ib_mseg/fakes FILES ${_net_ib_mseg_param_copies})
+rccl_install_micro_data(net_ib_mseg/net_ib
+  DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../src/transport/net_ib" PATTERN "*.cc")
 
 rccl_add_derived_transport_binary(rccl-UnitTestsMicroTransportNetIbMsegGin net_ib_multiseg/gin-test.cc
   DERIVED net_ib_multiseg

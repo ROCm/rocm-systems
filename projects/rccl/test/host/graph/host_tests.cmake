@@ -35,6 +35,9 @@ set(_MICRO_GRAPH_DEFS
   TREES_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/trees.cc"
   XML_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/xml.cc"
   TOPO_EXPL_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../tools/topo_expl/models")
+# topo-test.cc's TopoExplModels() reads this copy when run from a package.
+rccl_install_micro_data(topo_expl/models
+  DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/topo_expl/models" PATTERN "*.xml")
 
 # One src/graph/ test file per binary; see rccl_add_unit_micro_binary().
 macro(rccl_add_graph_micro_binary _name _test)

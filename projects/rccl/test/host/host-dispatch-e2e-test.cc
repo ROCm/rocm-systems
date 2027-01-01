@@ -42,6 +42,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "MicroTestData.h"
 #include "ScopedDir.h"
 
 namespace {
@@ -69,10 +70,21 @@ struct DispatchRun {
     std::chrono::duration<double> wall{0};
 };
 
+// The front door and fixture binary to copy in: the build tree's, or the copies installed with
+// this binary (bin/rccl-UnitTestsHostAll, bin/micro/fixtures/) when run from a package.
+std::string frontDoorSource()
+{
+    return rcclMicroTestPath(HOST_DISPATCH_FRONT_DOOR_PATH, "../rccl-UnitTestsHostAll");
+}
+
+std::string fixtureSource()
+{
+    return rcclMicroTestPath(HOST_DISPATCH_FIXTURE_PATH, "fixtures/rccl-host-dispatch-fixture");
+}
+
 // The dispatcher, its fixture binaries and its manifest, in a directory of the test's own.
 //
-// Under the build directory, not TMPDIR: TMPDIR may be mounted noexec, and the fixture binaries
-// these tests copy in already live in the build tree.
+// Under the build directory when there is one, not TMPDIR: TMPDIR may be mounted noexec.
 class FixtureTree {
 public:
     // Copy the dispatcher in, and the fixture binary in once per name in *binaries*. The
@@ -80,18 +92,21 @@ public:
     bool build(const std::vector<std::string> &binaries)
     {
         if (!dir_) {
-            dir_.emplace("rccl-host-dispatch-e2e", RCCL_HOST_TEST_BUILD_DIR);
+            dir_.emplace("rccl-host-dispatch-e2e",
+                         rcclMicroTestExecScratchBase(RCCL_HOST_TEST_BUILD_DIR));
         }
         std::error_code ec;
         fs::create_directories(micro(), ec);
-        fs::copy_file(HOST_DISPATCH_FRONT_DOOR_PATH, frontDoor(),
+        fs::copy_file(frontDoorSource(), frontDoor(),
                       fs::copy_options::overwrite_existing, ec);
-        if (ec) {
+        // From a package the tree is under TMPDIR, which may be mounted noexec: report that here
+        // rather than as every child failing to start.
+        if (ec || ::access(frontDoor().c_str(), X_OK) != 0) {
             return false;
         }
         std::string manifest;
         for (const std::string &binary : binaries) {
-            fs::copy_file(HOST_DISPATCH_FIXTURE_PATH, fs::path(micro()) / binary,
+            fs::copy_file(fixtureSource(), fs::path(micro()) / binary,
                           fs::copy_options::overwrite_existing, ec);
             if (ec) {
                 return false;
@@ -232,15 +247,22 @@ std::vector<EnvVar> baseEnvironment(const FixtureTree &tree)
     };
 }
 
-// The whole tree, one fixture binary per name.
+// The whole tree, one fixture binary per name. The fixture is a dependency of this binary and both
+// are installed with it, so the fixture must exist, and so must the front door from a package. Only
+// a build tree may lack the front door: it is not a dependency of this target (see CMakeLists.txt),
+// so a build of this target alone has none, and these tests skip there.
 #define RCCL_REQUIRE_TREE(tree, ...)                                                      \
     do {                                                                                  \
-        RCCL_SKIP_WITHOUT_DIRECTORY(RCCL_HOST_TEST_BUILD_DIR);                            \
-        if (!fs::exists(HOST_DISPATCH_FRONT_DOOR_PATH) ||                                 \
-            !fs::exists(HOST_DISPATCH_FIXTURE_PATH)) {                                    \
-            GTEST_SKIP() << "no build tree to copy the front door and fixture from";      \
+        if (!fs::exists(frontDoorSource())) {                                             \
+            if (fs::is_directory(RCCL_HOST_TEST_BUILD_DIR)) {                             \
+                GTEST_SKIP() << "no front door to copy: build rccl-UnitTestsHostAll";     \
+            }                                                                             \
+            FAIL() << "no front door at " HOST_DISPATCH_FRONT_DOOR_PATH                   \
+                      " or ../rccl-UnitTestsHostAll beside this binary";                  \
         }                                                                                 \
-        ASSERT_TRUE((tree).build({__VA_ARGS__})) << "could not build the fixture tree";   \
+        ASSERT_TRUE(fs::exists(fixtureSource())) << "no fixture binary to copy";          \
+        ASSERT_TRUE((tree).build({__VA_ARGS__}))                                          \
+            << "could not build an executable fixture tree under " << (tree).path();      \
     } while (false)
 
 // Whether *text* contains *needle*, as a gtest-friendly predicate.

@@ -32,8 +32,9 @@
 // a hardcoded /tmp, so a test run with a TMPDIR of its own keeps its files there.
 //
 // *base* overrides that. A test that has to EXECUTE something it wrote needs it: TMPDIR is
-// mounted noexec on some developer machines and in some containers, so such tests pass the build
-// directory (RCCL_HOST_TEST_BUILD_DIR) instead.
+// mounted noexec on some developer machines and in some containers, so such tests pass
+// rcclMicroTestExecScratchBase(RCCL_HOST_TEST_BUILD_DIR) (MicroTestData.h), the build directory
+// when there is one.
 class ScopedDir {
 public:
     explicit ScopedDir(std::string_view prefix, std::string_view base = {})
@@ -71,15 +72,5 @@ public:
 private:
     std::string path_;
 };
-
-// Skip the current test when *dir* does not exist. A ScopedDir under a missing *base* aborts the
-// whole binary, and RCCL_HOST_TEST_BUILD_DIR is missing wherever the tests run from an installed
-// package rather than the build tree.
-#define RCCL_SKIP_WITHOUT_DIRECTORY(dir)                                \
-    do {                                                                \
-        if (!std::filesystem::is_directory(dir)) {                      \
-            GTEST_SKIP() << (dir) << " does not exist: no build tree";  \
-        }                                                               \
-    } while (false)
 
 #endif  // RCCL_TEST_HOST_SCOPED_DIR_H_
