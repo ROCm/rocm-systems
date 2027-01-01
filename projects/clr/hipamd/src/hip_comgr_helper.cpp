@@ -601,14 +601,7 @@ std::vector<std::string> getLinkOptions(const LinkArguments& args) {
     res.push_back(opt);
   }
 
-  const auto irArgCount = args.linker_ir2isa_args_count_;
-  if (irArgCount > 0) {
-    res.reserve(irArgCount);
-    const auto irArg = args.linker_ir2isa_args_;
-    for (size_t i = 0; i < irArgCount; i++) {
-      res.emplace_back(std::string(irArg[i]));
-    }
-  }
+  res.insert(res.end(), args.linker_ir2isa_opts_.begin(), args.linker_ir2isa_opts_.end());
   return res;
 }
 
@@ -843,6 +836,28 @@ bool LinkProgram::AddLinkerOptions(unsigned int num_options, hipJitOption* optio
         break;
       default:
         break;
+    }
+  }
+
+  // The options are only consumed at hipLinkComplete, while the caller owns the array and is
+  // free to release it once hipLinkCreate returns. Keep a copy and drop the caller's pointer.
+  const char** ir2isa_args = link_args_.linker_ir2isa_args_;
+  const uint64_t ir2isa_args_count = link_args_.linker_ir2isa_args_count_;
+  link_args_.linker_ir2isa_args_ = nullptr;
+  link_args_.linker_ir2isa_args_count_ = 0;
+  link_args_.linker_ir2isa_opts_.clear();
+  if (ir2isa_args_count > 0) {
+    if (ir2isa_args == nullptr) {
+      LogError("IR to ISA options count is set without the options");
+      return false;
+    }
+    link_args_.linker_ir2isa_opts_.reserve(ir2isa_args_count);
+    for (uint64_t i = 0; i < ir2isa_args_count; ++i) {
+      if (ir2isa_args[i] == nullptr) {
+        LogError("IR to ISA option can not be nullptr");
+        return false;
+      }
+      link_args_.linker_ir2isa_opts_.emplace_back(ir2isa_args[i]);
     }
   }
 

@@ -213,6 +213,26 @@ HIP_TEST_CASE(Unit_RTC_LinkAddFile_Default) {
   }
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *  - Creates a link state with a non zero HIPRTC_JIT_IR_TO_ISA_OPT_COUNT_EXT but without the
+ *    HIPRTC_JIT_IR_TO_ISA_OPT_EXT array. The count has no array to index, so the options are
+ *    rejected at creation instead of crashing later in hiprtcLinkComplete.
+ * Test source
+ * ------------------------
+ *  - unit/rtc/linker.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_RTC_LinkCreate_IrToIsaCountWithoutArray) {
+  hiprtcJIT_option options[] = {HIPRTC_JIT_IR_TO_ISA_OPT_COUNT_EXT};
+  void* values[] = {reinterpret_cast<void*>(uintptr_t{1})};
+  hiprtcLinkState linkstate = nullptr;
+  REQUIRE(hiprtcLinkCreate(1, options, values, &linkstate) == HIPRTC_ERROR_INVALID_OPTION);
+}
+
 #if HT_AMD
 /**
  * Test Description

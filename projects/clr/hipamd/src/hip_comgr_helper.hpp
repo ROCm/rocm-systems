@@ -172,6 +172,8 @@ struct LinkArguments {
                                                 ///< to compiler
   uint64_t linker_ir2isa_args_count_ = 0;       ///< Hip Only Count of linker options to be passed
                                                 ///< on to compiler
+  std::vector<std::string> linker_ir2isa_opts_; ///< Copy of the linker_ir2isa_args_ strings, owned
+                                                ///< by the link state
 };
 
 class RTCProgram {

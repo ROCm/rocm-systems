@@ -78,6 +78,9 @@ rtc:
   Unit_RTC_LinkAddFile_Default:
     <<: *level_default
     tags: [link]
+  Unit_RTC_LinkCreate_IrToIsaCountWithoutArray:
+    <<: *level_default
+    tags: [link]
   Unit_RTC_LinkAddData_BundledBitcode:
     <<: *level_default
     unsupported:
