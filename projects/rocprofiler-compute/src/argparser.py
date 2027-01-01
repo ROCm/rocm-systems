@@ -104,9 +104,7 @@ def add_general_group(
         help=(
             "Enable experimental feature(s):\n"
             "   ML API trace (--trace-ml-api, --list-operators, --operator)\n"
-            "   Memory Bandwidth Analysis (--membw-analysis)\n"
-            "   PC Sampling (--pc-sampling, --pc-sampling-method, "
-            "--pc-sampling-interval)\n" + gpus_help
+            + gpus_help
         ),
     )
     general_group.add_argument(
@@ -482,8 +480,7 @@ Examples:
         required=False,
         default=False,
         base_action="store_true",
-        action=ExperimentalAction,
-        experimental_enabled=experimental_enabled,
+        action=TechPreviewAction,
         feature_label="Memory Bandwidth Analysis",
         help="Enable Memory Bandwidth Analysis counters (block 30).",
     )
@@ -494,8 +491,7 @@ Examples:
         required=False,
         default=False,
         base_action="store_true",
-        action=ExperimentalAction,
-        experimental_enabled=experimental_enabled,
+        action=TechPreviewAction,
         feature_label="PC Sampling",
         help="Enable PC sampling in profile mode. Without -b, collect no counters.",
     )
@@ -507,8 +503,7 @@ Examples:
         default="stochastic",
         choices=["stochastic", "host_trap"],
         base_action="store",
-        action=ExperimentalAction,
-        experimental_enabled=experimental_enabled,
+        action=TechPreviewAction,
         feature_label="PC Sampling",
         help=(
             "Set the PC sampling method. The stochastic method needs MI300 or newer "
@@ -524,8 +519,7 @@ Examples:
         default=None,
         type=int,
         base_action="store",
-        action=ExperimentalAction,
-        experimental_enabled=experimental_enabled,
+        action=TechPreviewAction,
         feature_label="PC Sampling",
         help=(
             "Set the interval of pc sampling.\n"
