@@ -36,6 +36,11 @@ rocprofiler_add_option(
 
 rocprofiler_add_option(ROCPROFILER_BUILD_TESTS "Enable building the tests"
                        ${ROCPROFILER_BUILD_CI})
+rocprofiler_add_option(
+    ROCPROFILER_BUILD_AQLPROFILE_TESTS
+    "Enable building only the embedded aqlprofile test subtree without the full SDK test tree"
+    OFF
+    ADVANCED)
 rocprofiler_add_option(ROCPROFILER_BUILD_SAMPLES "Enable building the code samples"
                        ${ROCPROFILER_BUILD_CI})
 

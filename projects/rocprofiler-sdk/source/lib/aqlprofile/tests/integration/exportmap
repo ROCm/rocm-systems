@@ -1,4 +1,4 @@
 {
-  global: HSA_AMD_TOOL_PRIORITY; OnLoad;
+  global: HSA_AMD_TOOL_PRIORITY; OnLoad; AqlprofileV2GetHsaApiTable;
   local: *;
 };
