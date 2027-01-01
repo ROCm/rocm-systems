@@ -1723,8 +1723,8 @@ TEST(ExecutionPluginTest, DppInstructionReuseRestagesOriginalSource) {
 }
 
 TEST(ExecutionPluginTest, SdwaFp8ConversionsIgnoreNumericalOutputModifiers) {
-  // CDNA3 section 7.2 and CDNA4 section 7.3: these VOP1 conversions use only
-  // the SDWA source register and byte selection; CLAMP and OMOD are ignored.
+  // CDNA3 section 7.2 ignores SDWA destination modifiers (CLAMP and OMOD) on FP8/BF8 widening,
+  // whereas CDNA4 (gfx950 / MI350X silicon) decodes and applies gated OMOD and CLAMP.
   for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     amdgpu::GpuMemory memory("sdwa_fp8_memory");
     amdgpu::L2Cache cache("sdwa_fp8_cache");
@@ -1741,7 +1741,7 @@ TEST(ExecutionPluginTest, SdwaFp8ConversionsIgnoreNumericalOutputModifiers) {
     std::unique_ptr<Decoder> decoder = Decoder::create(arch);
     amdgpu::Wavefront *wave = cu->dispatch_wf(0, 0, 106, 256);
     ASSERT_NE(wave, nullptr);
-    wave->set_mode_raw(0); // Enable ordinary OMOD so the opcode exception is exercised.
+    wave->set_mode_raw(0); // Enable ordinary OMOD (!IEEE && FLUSH_OUTPUT_DENORMALS).
     const uint32_t base = wave->vgpr_alloc().base;
     for (uint32_t opcode : {84u, 85u}) {
       // Both encodings represent +2; CDNA3 uses the FNUZ biases.
@@ -1751,6 +1751,17 @@ TEST(ExecutionPluginTest, SdwaFp8ConversionsIgnoreNumericalOutputModifiers) {
         for (uint32_t modifiers = 0; modifiers < 8; ++modifiers) {
           SCOPED_TRACE(::testing::Message() << "arch=" << arch << " opcode=" << opcode
                                             << " byte=" << byte << " modifiers=" << modifiers);
+          uint32_t expected = 0x40000000u;
+          if (arch == rocjitsu::IsaFamily::Cdna4) {
+            const uint32_t omod = modifiers >> 1;
+            expected = omod == 1   ? 0x40800000u
+                       : omod == 2 ? 0x41000000u
+                       : omod == 3 ? 0x3f800000u
+                                   : 0x40000000u;
+            if (modifiers & 1u) {
+              expected = 0x3f800000u;
+            }
+          }
           const std::array<uint32_t, 2> words{
               0x7e000000u | (6u << 17) | (opcode << 9) | amdgpu::SRC_SDWA,
               2u | (amdgpu::sdwa::DWORD << 8) | (modifiers << 13) | (byte << 16),
@@ -1766,7 +1777,7 @@ TEST(ExecutionPluginTest, SdwaFp8ConversionsIgnoreNumericalOutputModifiers) {
             ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
             for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
               EXPECT_EQ(cu->read_vgpr_storage(base + 6, lane),
-                        (exec & (uint64_t{1} << lane)) ? 0x40000000u : 0xdeadbeefu);
+                        (exec & (uint64_t{1} << lane)) ? expected : 0xdeadbeefu);
             }
           }
         }
