@@ -70,6 +70,7 @@ test_categories:
       - "DdaVecElementAdd.*"
       - "DdaLL128PollWire.*"
       - "DdaLL128ArchGeometry.*"
+      - "DdaAlltoallTdmPhased.*"
       - "Fp8ReduceTest.*"
       - "CheapPostSendFenceTests.*"
       - "Gfx1250SendRecvLl128WindowTests.*"

@@ -10,9 +10,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
+#include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -22,6 +26,8 @@
 #include "fakes/param_redirect.h"
 
 #include DDA_ALLTOALL_FABRIC_CC_PATH
+// The peer-phased TDM push's own TU (its kernel and launcher), recorded through the same launch seam.
+#include DDA_ALLTOALL_FABRIC_TDM_PHASED_CC_PATH
 
 #undef hipExtLaunchKernelGGL
 
@@ -269,6 +275,10 @@ const void* TdmPeerPushKernel() {
   return KernelPtr(&dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>);
 }
 
+const void* TdmPeerPushPhasedKernel() {
+  return KernelPtr(&dda::common::ddaAllToAllFabricTdmPushPeerPhased<kA2ATdmTileBytes, kA2ATdmUnrollPeers>);
+}
+
 constexpr size_t kMiB = size_t{1} << 20;
 
 class DdaAlltoallFabricPushMicrotest : public ::testing::Test {
@@ -298,7 +308,13 @@ class DdaAlltoallFabricPushMicrotest : public ::testing::Test {
   ncclComm& comm() { return mock_.comm; }
 
   // Push CVARs on top of their defaults (PUSH=1, PUSH_PEER=1, TDM=1, PUSH_PEER_PIECES=0, PUSH_PEER_DRAIN=-1).
-  void SetParams(std::initializer_list<std::pair<const char*, int64_t>> kv) { g_loadParam = ParamOverride(kv); }
+  void SetParams(std::initializer_list<std::pair<const char*, int64_t>> kv) {
+    // TDM_PEERS_IN_FLIGHT reads 0 unless listed, so older rows keep the default kernel.
+    const auto listed = ParamOverride(kv);
+    g_loadParam = [listed](const char* env, int64_t deft) {
+      return listed(env, std::string(env) == "RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT" ? 0 : deft);
+    };
+  }
 
   // One alltoall of `bytes` per peer (float32); returns its only launch, or nullptr if it failed or launched more.
   const DdaLaunch* RunBytes(size_t bytes, bool inPlace = false) {
@@ -320,6 +336,7 @@ class DdaAlltoallFabricPushMicrotest : public ::testing::Test {
 #define SKIP_WITHOUT_TDM_TOOLCHAIN() \
   if (!TDM_TOOLCHAIN_AVAILABLE) GTEST_SKIP() << "built without the TDM toolchain"
 
+// SetParams pins TDM_PEERS_IN_FLIGHT to 0; TdmPeersInFlight_UnsetIsHalfTheRanksFromEightOnGfx1250 covers its default.
 TEST_F(DdaAlltoallFabricPushMicrotest, Dispatch_DefaultIsPeerMajorTdmWithoutStaging) {
   SKIP_WITHOUT_TDM_TOOLCHAIN();
   const DdaLaunch* launch = RunBytes(kMiB);
@@ -532,6 +549,276 @@ TEST_F(DdaAlltoallFabricPushMicrotest, PeerTdmLaunch_PassesBuffersRankPiecesAndB
   EXPECT_EQ(launch->Arg<int>(5), 8);
   EXPECT_EQ(launch->Arg<unsigned>(7), 3u);
   EXPECT_TRUE(SameBarrier(launch->Arg<FabricGpuBarrier>(9), barrier_->barrierHost));
+}
+
+// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT: the peer-phased peer-major TDM push (ddaAllToAllFabricTdmPushPeerPhased).
+
+// 0: the default kernel with its 10 arguments, at every rank count.
+TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_ZeroKeepsTheDefaultKernel) {
+  SKIP_WITHOUT_TDM_TOOLCHAIN();
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 0}});
+  for (int nRanks : {3, 4, 16, 32, 64}) {
+    comm().nRanks = nRanks;
+    comm().rank = nRanks - 1;
+    const DdaLaunch* launch = RunBytes(4 * kMiB);
+    ASSERT_NE(launch, nullptr) << "nRanks " << nRanks;
+    EXPECT_EQ(launch->kernel, TdmPeerPushKernel()) << "nRanks " << nRanks;
+    EXPECT_EQ(launch->args.size(), 10u) << "nRanks " << nRanks;
+  }
+}
+
+// Unset or negative on gfx1250, 32 MiB per peer: K = nRanks / 2 from 8 ranks (K >= 4); fewer ranks keep the default.
+TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_UnsetIsHalfTheRanksFromEightOnGfx1250) {
+  SKIP_WITHOUT_TDM_TOOLCHAIN();
+  const std::vector<std::function<int64_t(const char*, int64_t)>> params = {
+      ParamOverride({}), ParamOverride({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", -1}}),
+      ParamOverride({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", -16}})};
+  const int cases[][2] = {{2, 0},  {4, 0},   {7, 0},   {8, 4},   {9, 4},  {12, 6},
+                          {16, 8}, {17, 8}, {24, 12}, {32, 16}, {64, 32}};
+  for (size_t i = 0; i < params.size(); ++i) {
+    for (const auto& c : cases) {
+      SCOPED_TRACE("params " + std::to_string(i) + " nRanks " + std::to_string(c[0]));
+      g_loadParam = params[i];
+      comm().nRanks = c[0];
+      comm().rank = c[0] - 1;
+      const DdaLaunch* launch = RunBytes(32 * kMiB);
+      ASSERT_NE(launch, nullptr);
+      if (c[1] == 0) {
+        EXPECT_EQ(launch->kernel, TdmPeerPushKernel());
+        EXPECT_EQ(launch->args.size(), 10u);
+        continue;
+      }
+      EXPECT_EQ(launch->kernel, TdmPeerPushPhasedKernel());
+      ASSERT_EQ(launch->args.size(), 11u);
+      EXPECT_EQ(launch->Arg<int>(10), c[1]);
+    }
+  }
+  EXPECT_TRUE(copies_.empty());
+}
+
+// 128 MiB per peer clears the default's total-size floor at every rank count.
+constexpr size_t kAboveFloor = 128 * kMiB;
+
+// The rule, also without the TDM toolchain: unset is nRanks / 2 on gfx1250 from K = 4; 0 is off; K < nRanks - 1 wins.
+TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_RuleIsGfx1250OnlyUnlessSet) {
+  comm().nRanks = 32;
+  g_loadParam = ParamOverride({});
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 16);
+  for (const auto& c : {std::pair<int, int>{7, 0}, {8, 4}, {9, 4}, {12, 6}}) {
+    comm().nRanks = c.first;
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), c.second) << "nRanks " << c.first;
+  }
+  comm().nRanks = 32;
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, false), 0);
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 0, true), 0);
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 0}});
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 0);
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 30}});
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 30);
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 31}});
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 0);
+  // The floor applies to the default only: an explicit K = 1 at 4 ranks engages.
+  comm().nRanks = 4;
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 1}});
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 1);
+  comm().nRanks = 32;
+  for (const char* arch : {"gfx942", "gfx950", static_cast<const char*>(nullptr)}) {
+    comm().archName = const_cast<char*>(arch);
+    g_loadParam = ParamOverride({});
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 0) << (arch ? arch : "null arch");
+    SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 8}});
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 8) << (arch ? arch : "null arch");
+  }
+}
+
+// The default needs 128 MiB in total: just below it is off, at it on, at 8 to 64 ranks; an explicit K skips the floor.
+TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_DefaultNeedsOneHundredTwentyEightMiBTotal) {
+  for (int nRanks : {8, 16, 32, 64}) {
+    comm().nRanks = nRanks;
+    const size_t atFloor = 128 * kMiB / static_cast<size_t>(nRanks);
+    g_loadParam = ParamOverride({});
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), atFloor, 1, true), nRanks / 2) << "nRanks " << nRanks;
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), atFloor - 1, 1, true), 0) << "nRanks " << nRanks;
+    SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 4}});
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 16, 1, true), 4) << "nRanks " << nRanks;
+  }
+}
+
+// K engages only where nRanks - 1 > K; then only the kernel changes and K is appended to the default launch.
+TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_EngagesAboveKPeersWithTheSameLaunch) {
+  SKIP_WITHOUT_TDM_TOOLCHAIN();
+  for (int nRanks : {2, 4, 8, 9, 10, 16, 17, 32, 64}) {
+    for (int64_t k : {int64_t{1}, int64_t{7}, int64_t{8}, int64_t{16}, int64_t{63}}) {
+      SCOPED_TRACE("nRanks " + std::to_string(nRanks) + " k " + std::to_string(k));
+      comm().nRanks = nRanks;
+      comm().rank = nRanks / 2;
+      for (size_t bytes : {3 * kMiB, 8 * kMiB + 48}) {
+        SetParams({});
+        comm().addonStopEvent = kStopEvent;
+        const DdaLaunch* launch = RunBytes(bytes);
+        ASSERT_NE(launch, nullptr);
+        const DdaLaunch off = *launch;
+        ASSERT_EQ(off.kernel, TdmPeerPushKernel());
+        SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", k}});
+        comm().addonStopEvent = kStopEvent;
+        launch = RunBytes(bytes);
+        ASSERT_NE(launch, nullptr);
+        if (nRanks - 1 <= k) {
+          EXPECT_EQ(launch->kernel, TdmPeerPushKernel());
+          EXPECT_EQ(launch->args.size(), 10u);
+          continue;
+        }
+        EXPECT_EQ(launch->kernel, TdmPeerPushPhasedKernel());
+        EXPECT_EQ(launch->grid.x, off.grid.x);
+        EXPECT_EQ(launch->grid.y, off.grid.y);
+        EXPECT_EQ(launch->block.x, off.block.x);
+        EXPECT_EQ(launch->sharedMemBytes, off.sharedMemBytes);
+        EXPECT_EQ(launch->stream, kStream);
+        EXPECT_EQ(launch->startEvent, nullptr);
+        EXPECT_EQ(launch->stopEvent, kStopEvent);
+        EXPECT_EQ(launch->flags, 0u);
+        ASSERT_EQ(launch->args.size(), 11u);
+        EXPECT_EQ(launch->Arg<uint8_t* const*>(0), off.Arg<uint8_t* const*>(0));
+        EXPECT_EQ(launch->Arg<uint8_t*>(1), off.Arg<uint8_t*>(1));
+        EXPECT_EQ(launch->Arg<const uint8_t*>(2), off.Arg<const uint8_t*>(2));
+        EXPECT_EQ(launch->Arg<size_t>(3), off.Arg<size_t>(3));
+        EXPECT_EQ(launch->Arg<int>(4), off.Arg<int>(4));
+        EXPECT_EQ(launch->Arg<int>(5), off.Arg<int>(5));
+        EXPECT_EQ(launch->Arg<int>(6), off.Arg<int>(6));
+        EXPECT_EQ(launch->Arg<unsigned>(7), off.Arg<unsigned>(7));
+        EXPECT_EQ(launch->Arg<unsigned>(8), off.Arg<unsigned>(8));
+        EXPECT_GT(launch->Arg<unsigned>(8), 0u);
+        EXPECT_TRUE(SameBarrier(launch->Arg<FabricGpuBarrier>(9), off.Arg<FabricGpuBarrier>(9)));
+        EXPECT_EQ(launch->Arg<int>(10), static_cast<int>(k));
+      }
+    }
+  }
+}
+
+// The phased kernel needs drain blocks and epoch flags: with PUSH_PEER_DRAIN=0 or CAS flags the default kernel runs.
+TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_NeedsDrainBlocksAndEpochFlags) {
+  SKIP_WITHOUT_TDM_TOOLCHAIN();
+  comm().nRanks = 32;
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 16}, {"RCCL_DDA_A2A_PUSH_PEER_DRAIN", 0}});
+  const DdaLaunch* launch = RunBytes(4 * kMiB);
+  ASSERT_NE(launch, nullptr);
+  EXPECT_EQ(launch->kernel, TdmPeerPushKernel());
+  EXPECT_EQ(launch->Arg<unsigned>(8), 0u);
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 16}, {"RCCL_DDA_A2A_PUSH_PEER_DRAIN", 1}});
+  launch = RunBytes(4 * kMiB);
+  ASSERT_NE(launch, nullptr);
+  EXPECT_EQ(launch->kernel, TdmPeerPushPhasedKernel());
+  EXPECT_EQ(launch->Arg<unsigned>(8), 1u);
+  barrier_->barrierHost.setEpochFlags(false);
+  for (int64_t drain : {int64_t{-1}, int64_t{2}}) {
+    SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 16}, {"RCCL_DDA_A2A_PUSH_PEER_DRAIN", drain}});
+    launch = RunBytes(4 * kMiB);
+    ASSERT_NE(launch, nullptr) << "drain " << drain;
+    EXPECT_EQ(launch->kernel, TdmPeerPushKernel()) << "drain " << drain;
+  }
+}
+
+// The knob reaches only the peer-major TDM push: all-peer and vector pushes, in-place and the fallback keep theirs.
+TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_LeavesTheOtherPushesAlone) {
+  comm().nRanks = 32;
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 16}, {"RCCL_DDA_A2A_TDM", 0}});
+  const DdaLaunch* launch = RunBytes(kMiB);
+  ASSERT_NE(launch, nullptr);
+  EXPECT_EQ(launch->kernel, PeerPushKernel());
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 16}});
+  launch = RunBytes(kMiB, /*inPlace=*/true);
+  ASSERT_NE(launch, nullptr);
+  EXPECT_EQ(launch->kernel, PushKernel<0>());
+  if (!TDM_TOOLCHAIN_AVAILABLE) {
+    return;
+  }
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 16}, {"RCCL_DDA_A2A_PUSH_PEER", 0}});
+  launch = RunBytes(kMiB);
+  ASSERT_NE(launch, nullptr);
+  EXPECT_EQ(launch->kernel, TdmPushKernel());
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 16}});
+  comm().ddaFabricMaxBlocks = 16;
+  launch = RunBytes(kMiB);
+  ASSERT_NE(launch, nullptr);
+  EXPECT_EQ(launch->kernel, TdmPushKernel());
+}
+
+// Every non-self offset once; groups own contiguous slots, differ by at most a phase; ddaA2ATdmPhaseGroup inverts.
+TEST(DdaAlltoallFabricTdmPhases, EveryOffsetOnceAndAtMostGroupsInFlight) {
+  using dda::common::ddaA2ATdmPhaseFirstSlot;
+  using dda::common::ddaA2ATdmPhaseGroup;
+  using dda::common::ddaA2ATdmPhaseOffset;
+  using dda::common::ddaA2ATdmPhases;
+  for (int n = 3; n <= dda::common::kDdaMaxNranks; ++n) {
+    for (int groups = 1; groups < n - 1; ++groups) {
+      SCOPED_TRACE("nRanks " + std::to_string(n) + " groups " + std::to_string(groups));
+      std::vector<int> seen(n, 0);
+      int slot = 0;
+      int maxPhases = 0;
+      int minPhases = n;
+      for (int g = 0; g < groups; ++g) {
+        const int phases = ddaA2ATdmPhases(n, groups, g);
+        ASSERT_GE(phases, 1);
+        ASSERT_EQ(ddaA2ATdmPhaseFirstSlot(n, groups, g), slot);
+        maxPhases = std::max(maxPhases, phases);
+        minPhases = std::min(minPhases, phases);
+        for (int q = 0; q < phases; ++q, ++slot) {
+          ASSERT_EQ(ddaA2ATdmPhaseGroup(n, groups, slot), g) << "slot " << slot;
+          const int k = ddaA2ATdmPhaseOffset(groups, g, q);
+          ASSERT_GE(k, 1);
+          ASSERT_LT(k, n);
+          ++seen[k];
+        }
+      }
+      EXPECT_EQ(slot, n - 1);
+      EXPECT_EQ(ddaA2ATdmPhases(n, groups, 0), maxPhases);
+      EXPECT_LE(maxPhases - minPhases, 1);
+      EXPECT_EQ(seen[0], 0);
+      for (int k = 1; k < n; ++k) {
+        EXPECT_EQ(seen[k], 1) << "offset " << k;
+      }
+      for (int q = 0; q < maxPhases; ++q) {
+        std::set<int> inFlight;
+        for (int g = 0; g < groups; ++g) {
+          if (q < ddaA2ATdmPhases(n, groups, g)) {
+            inFlight.insert(ddaA2ATdmPhaseOffset(groups, g, q));
+          }
+        }
+        EXPECT_LE(static_cast<int>(inFlight.size()), groups) << "phase " << q;
+      }
+    }
+  }
+}
+
+// Hand-derived schedules at 64, 32 and 16 ranks, the default K = nRanks / 2 included.
+TEST(DdaAlltoallFabricTdmPhases, ScheduleAtSixtyFourThirtyTwoAndSixteenRanks) {
+  using dda::common::ddaA2ATdmPhaseFirstSlot;
+  using dda::common::ddaA2ATdmPhaseOffset;
+  using dda::common::ddaA2ATdmPhases;
+  // 64 ranks, the default 32 in flight: groups 0..30 push g + 1 then g + 33, group 31 only offset 32.
+  EXPECT_EQ(ddaA2ATdmPhases(64, 32, 0), 2);
+  EXPECT_EQ(ddaA2ATdmPhases(64, 32, 31), 1);
+  EXPECT_EQ(ddaA2ATdmPhaseFirstSlot(64, 32, 31), 62);
+  EXPECT_EQ(ddaA2ATdmPhaseOffset(32, 0, 1), 33);
+  // 32 ranks, the default 16 in flight: groups 0..14 push offsets g + 1 then g + 17, group 15 only offset 16.
+  for (int g = 0; g < 15; ++g) {
+    EXPECT_EQ(ddaA2ATdmPhases(32, 16, g), 2) << "g " << g;
+    EXPECT_EQ(ddaA2ATdmPhaseFirstSlot(32, 16, g), 2 * g) << "g " << g;
+    EXPECT_EQ(ddaA2ATdmPhaseOffset(16, g, 1), g + 17) << "g " << g;
+  }
+  EXPECT_EQ(ddaA2ATdmPhases(32, 16, 15), 1);
+  EXPECT_EQ(ddaA2ATdmPhaseFirstSlot(32, 16, 15), 30);
+  EXPECT_EQ(ddaA2ATdmPhaseOffset(16, 15, 0), 16);
+  // 32 ranks, 8 in flight: groups 0..6 take four offsets, group 7 three (8, 16, 24).
+  EXPECT_EQ(ddaA2ATdmPhases(32, 8, 6), 4);
+  EXPECT_EQ(ddaA2ATdmPhases(32, 8, 7), 3);
+  EXPECT_EQ(ddaA2ATdmPhaseFirstSlot(32, 8, 7), 28);
+  EXPECT_EQ(ddaA2ATdmPhaseOffset(8, 7, 2), 24);
+  // 16 ranks, the default 8 in flight: groups 0..6 push g + 1 then g + 9, group 7 only offset 8.
+  EXPECT_EQ(ddaA2ATdmPhases(16, 8, 0), 2);
+  EXPECT_EQ(ddaA2ATdmPhases(16, 8, 7), 1);
+  EXPECT_EQ(ddaA2ATdmPhaseFirstSlot(16, 8, 7), 14);
+  EXPECT_EQ(ddaA2ATdmPhaseOffset(8, 6, 1), 15);
 }
 
 TEST_F(DdaAlltoallFabricPushMicrotest, AllPeerTdmLaunch_PassesBuffersRankAndBarrier) {

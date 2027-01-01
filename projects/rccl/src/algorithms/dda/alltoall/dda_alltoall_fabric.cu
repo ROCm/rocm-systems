@@ -9,6 +9,7 @@
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/alltoall/alltoall_dda_fabric.h"
 #include "algorithms/dda/alltoall/alltoall_dda_fabric_tdm.h"
+#include "algorithms/dda/alltoall/alltoall_dda_fabric_tdm_phased_launch.h"
 #include "archinfo.h"
 #include "checks.h"
 #include "comm.h"
@@ -43,6 +44,9 @@ RCCL_PARAM(DdaA2APushPeerPieces, "DDA_A2A_PUSH_PEER_PIECES", 0);
 // Dedicated drains copy received data from local scratch to recvbuff. All ranks must use the same value.
 // Forced to 0 with RCCL_DDA_A2A_PUSH_PEER_EPOCH=0 (see ddaAllToAllFabricPeerDrain).
 RCCL_PARAM(DdaA2APushPeerDrain, "DDA_A2A_PUSH_PEER_DRAIN", -1);
+// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT: about K peers at a time; -1 (default) = the gfx1250 default, 0 = off, K > 0 = K.
+// All ranks must use the same value.
+RCCL_PARAM(DdaA2ATdmPeersInFlight, "DDA_A2A_TDM_PEERS_IN_FLIGHT", -1);
 
 namespace {
 
@@ -116,9 +120,36 @@ static inline unsigned ddaAllToAllFabricPeerDrain(ncclComm* comm, bool tdm) {
   return drain;
 }
 
-// The TDM pushes use 8 KiB tiles, two per wave window. The kernels keep the <TileBytes, UnrollPeers> template so
-// other tile shapes can be instantiated again later.
-constexpr int kA2ATdmTileBytes = 8 << 10;
+// The default K is half the ranks; below this floor (under 8 ranks) the default stays off.
+constexpr int64_t kA2ATdmDefaultMinPeersInFlight = 4;
+// The default stays off below this total AllToAll size (nRanks x bytes per peer).
+constexpr size_t kA2ATdmDefaultMinTotalBytes = size_t{128} << 20;
+
+// K peers in flight of the peer-major TDM push, 0 = the default kernel. Default: nRanks / 2 on gfx1250 if K >= 4
+// and the total is >= 128 MiB.
+static inline int ddaAllToAllFabricTdmPeersInFlight(ncclComm* comm, size_t bytesPerPeer, unsigned drain,
+                                                    bool epochFlags) {
+  const int64_t nRanks = comm->nRanks;
+  // An explicit knob wins with no floors (for A/B runs): 0 is off, K > 0 is K.
+  int64_t k = rcclParamDdaA2ATdmPeersInFlight();
+  if (k < 0) {
+    const bool gfx1250 = comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250");
+    k = gfx1250 ? nRanks / 2 : 0;
+    // The default also needs at least 128 MiB in total; smaller calls keep the default kernel.
+    const size_t totalBytes = bytesPerPeer * static_cast<size_t>(nRanks);
+    if (k < kA2ATdmDefaultMinPeersInFlight || totalBytes < kA2ATdmDefaultMinTotalBytes) {
+      k = 0;
+    }
+  }
+  // The phased kernel needs 0 < K < nRanks - 1, drain blocks and epoch flags; every input is equal on all ranks.
+  if (k <= 0 || k >= nRanks - 1 || drain == 0 || !epochFlags) {
+    return 0;
+  }
+  return static_cast<int>(k);
+}
+
+// The kernels keep the <TileBytes, UnrollPeers> template so other tile shapes can be instantiated again later.
+constexpr int kA2ATdmTileBytes = dda::common::kDdaA2ATdmTileBytes;
 constexpr int kA2ATdmUnrollPeers = dda::common::kDdaA2ATdmWindowBytes / kA2ATdmTileBytes;
 
 // One warp per window of UnrollPeers tiles. The block count stays inside the
@@ -224,19 +255,29 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
       const uint8_t* sendBytes = static_cast<const uint8_t*>(sendbuff);
       uint8_t* recvBytes = static_cast<uint8_t*>(recvbuff);
       uint8_t* const* scratch = reinterpret_cast<uint8_t* const*>(d_ipcbuffs);
-      const ncclResult_t prep = ddaAllToAllFabricTdmPrepare<
-          dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>>();
+      const int inFlight = ddaAllToAllFabricTdmPeersInFlight(comm, count, drain, barrierHost.epochFlags());
+      const ncclResult_t prep =
+          inFlight > 0 ? dda::common::ddaAllToAllFabricTdmPhasedPrepare()
+                       : ddaAllToAllFabricTdmPrepare<
+                             dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>>();
       if (prep == ncclSuccess) {
         const unsigned pieces = ddaAllToAllFabricPeerPieces(count, 32);
         INFO(NCCL_COLL,
              "DDA fabric AllToAll: launching peer-major TDM push kernel: nRanks=%d count=%zu tile=%d grid=%u "
-             "block=%u blocksPerPeer=%d smem=%d pieces=%u drain=%u",
-             nRanks, count, tileBytes, peerGrid.x, pg.block.x, pg.blocksPerPeer, smemBytes, pieces, drain);
+             "block=%u blocksPerPeer=%d smem=%d pieces=%u drain=%u peersInFlight=%d",
+             nRanks, count, tileBytes, peerGrid.x, pg.block.x, pg.blocksPerPeer, smemBytes, pieces, drain, inFlight);
         const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-        hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>),
-                              peerGrid, pg.block, smemBytes, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0,
-                              scratch, recvBytes, sendBytes, count, comm->rank, nRanks, pg.blocksPerPeer, pieces, drain,
-                              barrierHost);
+        if (inFlight > 0) {
+          // The peer-phased kernel lives in its own TU (dda_alltoall_fabric_tdm_phased.cu), not instantiated here.
+          dda::common::ddaAllToAllFabricTdmPhasedLaunch(peerGrid, pg.block, smemBytes, stream, stopEvent, scratch,
+                                                        recvBytes, sendBytes, count, comm->rank, nRanks,
+                                                        pg.blocksPerPeer, pieces, drain, barrierHost, inFlight);
+        } else {
+          hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>),
+                                peerGrid, pg.block, smemBytes, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0,
+                                scratch, recvBytes, sendBytes, count, comm->rank, nRanks, pg.blocksPerPeer, pieces,
+                                drain, barrierHost);
+        }
         CUDACHECK(cudaGetLastError());
         return ncclSuccess;
       }
