@@ -13,6 +13,7 @@
 #include "core.h"
 #include "utils.h"
 #include "rccl_decision.h"
+#include "config/collconfig.h"
 
 // Used to pass NCCL call information between functions
 struct ncclInfo {
@@ -45,8 +46,9 @@ struct ncclInfo {
   int nDesc;
   ncclWaitSignalDesc_t* signalDescs;
   // A config copied from config passed by user so older user config can be safely accessed
-  // during synchronous host scheduling (never at launch/replay).
-  ncclCollConfig_t collConfig;
+  // during synchronous host scheduling (never at launch/replay). Starts as "no user config", so a plain API
+  // call that builds an ncclInfo directly has every option unset, as with a NULL config.
+  ncclCollConfig_t collConfig = ncclCollConfigNone();
   // Implementation decision precomputed by ncclAllReduce_impl() /
   // ncclAllGather_impl() / ncclReduceScatter_impl() / ncclAlltoAll_impl() via
   // the matching rcclSelect*() and consumed by taskAppend() so it does not
