@@ -620,6 +620,8 @@ enumerate()
             read_property_value(properties, "cwsr_size", internal_info.cwsr_size);
         if(properties.count("ctl_stack_size") > 0)
             read_property_value(properties, "ctl_stack_size", internal_info.ctl_stack_size);
+        if(properties.count("debug_prop") > 0)
+            read_property_value(properties, "debug_prop", internal_info.debug_prop);
 
         agent_info.name         = "";
         agent_info.product_name = "";

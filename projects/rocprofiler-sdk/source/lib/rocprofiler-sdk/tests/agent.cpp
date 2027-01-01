@@ -374,6 +374,7 @@ struct LocalTopologyExpectedAgent
     uint32_t                 cu_per_simd_array;
     uint32_t                 cwsr_size;
     uint32_t                 ctl_stack_size;
+    uint64_t                 debug_prop;
     // uint32_t                 mem_banks_count;
     // uint32_t                 io_links_count;
     // uint32_t                 wave_front_size;
@@ -390,19 +391,19 @@ const int ExpectedAgentsCount{7};
 
 const std::array<LocalTopologyExpectedAgent, ExpectedAgentsCount> kLocalTopologyExpectedAgents = {{
     // Node 0: CPU (from data/topology/nodes/0/properties)
-    {ROCPROFILER_AGENT_TYPE_CPU, 24, 0, 0, 0, 0, 0, 0},
+    {ROCPROFILER_AGENT_TYPE_CPU, 24, 0, 0, 0, 0, 0, 0, 0},
     // Node 1: GPU gfx906 (simd_count/simd_per_cu=60, array_count/simd_arrays_per_engine=4)
-    {ROCPROFILER_AGENT_TYPE_GPU, 0, 240, 90006, 10, 16, 0, 0},
+    {ROCPROFILER_AGENT_TYPE_GPU, 0, 240, 90006, 10, 16, 0, 0, 1494},
     // Node 2: GPU gfx1102
-    {ROCPROFILER_AGENT_TYPE_GPU, 0, 56, 110002, 16, 8, 0, 0},
+    {ROCPROFILER_AGENT_TYPE_GPU, 0, 56, 110002, 16, 8, 0, 0, 1495},
     // Node 3: GPU gfx1032
-    {ROCPROFILER_AGENT_TYPE_GPU, 0, 64, 100302, 16, 8, 0, 0},
+    {ROCPROFILER_AGENT_TYPE_GPU, 0, 64, 100302, 16, 8, 0, 0, 1495},
     // Node 4: GPU gfx942 (num_shader_banks = array_count/simd_arrays_per_engine = 32/1)
-    {ROCPROFILER_AGENT_TYPE_GPU, 0, 1216, 90402, 8, 10, 23203840, 12288},
+    {ROCPROFILER_AGENT_TYPE_GPU, 0, 1216, 90402, 8, 10, 23203840, 12288, 1511},
     // Node 5: GPU gfx950
-    {ROCPROFILER_AGENT_TYPE_GPU, 0, 1024, 90500, 8, 9, 22687744, 12288},
+    {ROCPROFILER_AGENT_TYPE_GPU, 0, 1024, 90500, 8, 9, 22687744, 12288, 1494},
     // Node 6: GPU gfx1201 (num_shader_banks = 8/2 = 4)
-    {ROCPROFILER_AGENT_TYPE_GPU, 0, 128, 120001, 16, 8, 30699520, 28672},
+    {ROCPROFILER_AGENT_TYPE_GPU, 0, 128, 120001, 16, 8, 30699520, 28672, 1495},
 }};
 
 void
@@ -424,6 +425,7 @@ expect_agent_matches_local_topology(const rocprofiler_agent_t*        actual,
     ASSERT_NE(internal, nullptr);
     EXPECT_EQ(internal->cwsr_size, expected.cwsr_size) << msg("cwsr_size");
     EXPECT_EQ(internal->ctl_stack_size, expected.ctl_stack_size) << msg("ctl_stack_size");
+    EXPECT_EQ(internal->debug_prop, expected.debug_prop) << msg("debug_prop");
     // EXPECT_EQ(actual->mem_banks_count, expected.mem_banks_count) << msg("mem_banks_count");
     // EXPECT_EQ(actual->io_links_count, expected.io_links_count) << msg("io_links_count");
     // EXPECT_EQ(actual->wave_front_size, expected.wave_front_size) << msg("wave_front_size");
