@@ -240,6 +240,20 @@ TEST(papi_backend, multiplex_set_orders_assign_multiplex_attach)
     EXPECT_EQ(papi.state.multiplexed, (std::set<std::int32_t>{ *event_set }));
 }
 
+TEST(papi_backend, thread_is_attached_after_an_event_that_does_not_add)
+{
+    auto papi              = papi_with_components();
+    papi.state.uncountable = { "perf::CYCLES" };
+    const auto backend     = papi.make_backend();
+
+    const auto names = backend.countable({ "PAPI_TOT_INS", "perf::CYCLES" });
+    const auto set   = backend.start_attached_set(k_target_tid, names);
+
+    EXPECT_EQ(names, (std::vector<std::string>{ "PAPI_TOT_INS" }));
+    ASSERT_TRUE(set.has_value());
+    EXPECT_TRUE(papi.state.running.contains(set.value_or(-1)));
+}
+
 TEST(papi_backend, no_thread_is_attached_after_a_failed_stop)
 {
     auto       papi      = papi_for_attach();

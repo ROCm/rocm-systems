@@ -238,7 +238,9 @@ public:
     void release_set(std::int32_t event_set) const noexcept
     {
         const std::int32_t stopped = Wrapper::stop(event_set, nullptr);
-        if(stopped != Wrapper::k_ok && stopped != Wrapper::k_enotrun)
+        // k_enocmp: no event was ever added, so the set has no component and never ran.
+        if(stopped != Wrapper::k_ok && stopped != Wrapper::k_enotrun &&
+           stopped != Wrapper::k_enocmp)
         {
             m_stop_failed = true;
             LOG_ERROR("PAPI_stop failed: {}; no more threads will be attached",
