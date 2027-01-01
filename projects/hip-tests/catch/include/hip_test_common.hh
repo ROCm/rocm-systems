@@ -91,15 +91,32 @@ inline bool isQuickLevel() {
   } while (0)
 #endif
 
-// Not thread-safe
+namespace HipTest {
+// Set during static init, which runs on the main thread.
+inline const std::thread::id mainThreadId = std::this_thread::get_id();
+
+// Catch2 assertions aren't thread-safe and need a running test case, so passing checks are only
+// counted when both hold.
+inline bool canCountAssertion() {
+  return std::this_thread::get_id() == mainThreadId &&
+      Catch::getCurrentContext().getResultCapture() != nullptr;
+}
+}  // namespace HipTest
+
+// Not thread-safe on failure
+// REQUIRE runs on success too so Catch2 counts the check; the message is only built on failure.
 #define HIP_CHECK(error)                                                                           \
   {                                                                                                \
     hipError_t localError = error;                                                                 \
-    if ((localError != hipSuccess) && (localError != hipErrorPeerAccessAlreadyEnabled)) {          \
-      INFO("Error: " << hipGetErrorString(localError) << "\n    Code: " << localError              \
-                     << "\n    Str: " << #error << "\n    In File: " << __FILE__                   \
-                     << "\n    At line: " << __LINE__);                                            \
-      REQUIRE(false);                                                                              \
+    bool hipCheckOk =                                                                              \
+        (localError == hipSuccess) || (localError == hipErrorPeerAccessAlreadyEnabled);            \
+    if (!hipCheckOk) {                                                                             \
+      UNSCOPED_INFO("Error: " << hipGetErrorString(localError) << "\n    Code: " << localError     \
+                              << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
+                              << "\n    At line: " << __LINE__);                                   \
+    }                                                                                              \
+    if (!hipCheckOk || HipTest::canCountAssertion()) {                                             \
+      REQUIRE(hipCheckOk);                                                                         \
     }                                                                                              \
   }
 
@@ -112,11 +129,15 @@ inline bool isQuickLevel() {
                      << "\n    At line: " << __LINE__);                                            \
       return;                                                                                      \
     }                                                                                              \
-    if ((localError != hipSuccess) && (localError != hipErrorPeerAccessAlreadyEnabled)) {          \
-      INFO("Error: " << hipGetErrorString(localError) << "\n    Code: " << localError              \
-                     << "\n    Str: " << #error << "\n    In File: " << __FILE__                   \
-                     << "\n    At line: " << __LINE__);                                            \
-      REQUIRE(false);                                                                              \
+    bool hipCheckOk =                                                                              \
+        (localError == hipSuccess) || (localError == hipErrorPeerAccessAlreadyEnabled);            \
+    if (!hipCheckOk) {                                                                             \
+      UNSCOPED_INFO("Error: " << hipGetErrorString(localError) << "\n    Code: " << localError     \
+                              << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
+                              << "\n    At line: " << __LINE__);                                   \
+    }                                                                                              \
+    if (!hipCheckOk || HipTest::canCountAssertion()) {                                             \
+      REQUIRE(hipCheckOk);                                                                         \
     }                                                                                              \
   }
 
@@ -225,11 +246,14 @@ inline std::string& threadInfoMessageBuffer() {
 #define HIPRTC_CHECK(error)                                                                        \
   {                                                                                                \
     auto localError = error;                                                                       \
-    if (localError != HIPRTC_SUCCESS) {                                                            \
-      INFO("Error: " << hiprtcGetErrorString(localError) << "\n    Code: " << localError           \
-                     << "\n    Str: " << #error << "\n    In File: " << __FILE__                   \
-                     << "\n    At line: " << __LINE__);                                            \
-      REQUIRE(false);                                                                              \
+    bool hiprtcCheckOk = (localError == HIPRTC_SUCCESS);                                           \
+    if (!hiprtcCheckOk) {                                                                          \
+      UNSCOPED_INFO("Error: " << hiprtcGetErrorString(localError) << "\n    Code: " << localError  \
+                              << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
+                              << "\n    At line: " << __LINE__);                                   \
+    }                                                                                              \
+    if (!hiprtcCheckOk || HipTest::canCountAssertion()) {                                          \
+      REQUIRE(hiprtcCheckOk);                                                                      \
     }                                                                                              \
   }
 
