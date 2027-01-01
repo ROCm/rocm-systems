@@ -31,6 +31,7 @@ from rocprofiler_sdk.pytest_utils.dotdict import dotdict
 from rocprofiler_sdk.pytest_utils import collapse_dict_list
 from rocprofiler_sdk.pytest_utils.perfetto_reader import PerfettoReader
 from rocprofiler_sdk.pytest_utils.otf2_reader import OTF2Reader
+from rocprofiler_sdk.pytest_utils.rocpd_reader import RocpdReader
 
 
 def pytest_addoption(parser):
@@ -57,6 +58,12 @@ def pytest_addoption(parser):
         action="store",
         default="rocjpeg-tracing/out_rocjpeg_api_trace.csv",
         help="Input CSV",
+    )
+    parser.addoption(
+        "--rocpd-input",
+        action="store",
+        default="rocjpeg-tracing/out_results.db",
+        help="Input rocpd SQLite3 database",
     )
 
 
@@ -100,3 +107,11 @@ def pftrace_data(request):
     if not os.path.isfile(filename):
         return pytest.skip("rocjpeg tracing unavailable")
     return PerfettoReader(filename).read()[0]
+
+
+@pytest.fixture
+def rocpd_data(request):
+    filename = request.config.getoption("--rocpd-input")
+    if not os.path.isfile(filename):
+        return pytest.skip("rocjpeg tracing unavailable")
+    return RocpdReader(filename).read()[0]

@@ -56,7 +56,7 @@ rocprofiler_add_integration_execute_test(
     COMMAND
         $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --rocjpeg-trace -d
         ${CMAKE_CURRENT_BINARY_DIR}/%tag%-trace -o out --output-format json csv pftrace
-        otf2 --log-level env --
+        otf2 rocpd --log-level env --
         $<IF:$<TARGET_EXISTS:rocjpeg-demo>,$<TARGET_FILE:rocjpeg-demo>,rocjpeg-demo> -i
         ${rocjpeg_IMAGE_DIR}
     DEPENDS rocjpeg-demo
@@ -79,6 +79,8 @@ rocprofiler_add_integration_validate_test(
          ${CMAKE_CURRENT_BINARY_DIR}/rocjpeg-demo-trace/out_results.pftrace
          --csv-input
          ${CMAKE_CURRENT_BINARY_DIR}/rocjpeg-demo-trace/out_rocjpeg_api_trace.csv
+         --rocpd-input
+         ${CMAKE_CURRENT_BINARY_DIR}/rocjpeg-demo-trace/out_results.db
     TIMEOUT 45
     LABELS "integration-tests"
     FIXTURES_REQUIRED rocprofv3-test-rocjpeg-tracing

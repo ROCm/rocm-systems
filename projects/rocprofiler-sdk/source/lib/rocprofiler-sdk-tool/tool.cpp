@@ -4439,6 +4439,7 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
                           kfd_output.get_generator(),
                           rccl_output.get_generator(),
                           rocdecode_output.get_generator(),
+                          rocjpeg_output.get_generator(),
                           counters_output.get_generator(),
                           spm_counters_output.get_generator(),
                           ompt_output.get_generator(),

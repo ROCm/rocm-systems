@@ -159,6 +159,38 @@ def test_otf2_data(otf2_data, json_data):
     )
 
 
+def test_rocpd_data(rocpd_data, json_data):
+    rocjpeg_data = json_data["rocprofiler-sdk-tool"]["buffer_records"]["rocjpeg_api"]
+    # If rocJPEG tracing is not supported, end early
+    if len(rocjpeg_data) == 0:
+        return pytest.skip("rocjpeg tracing unavailable")
+
+    rocpd_regions = rocpd_data.execute(
+        "SELECT name, tid, start, end FROM regions WHERE category = 'ROCJPEG_API'"
+    ).fetchall()
+
+    assert len(rocpd_regions) == len(rocjpeg_data)
+
+    api_calls = []
+    for name, tid, start, end in rocpd_regions:
+        assert tid > 0
+        assert start > 0
+        assert end > 0
+        assert start < end
+        api_calls.append(name)
+
+    for call in [
+        "rocJpegCreate",
+        "rocJpegStreamCreate",
+        "rocJpegStreamParse",
+        "rocJpegGetImageInfo",
+        "rocJpegDecode",
+        "rocJpegDestroy",
+        "rocJpegStreamDestroy",
+    ]:
+        assert call in api_calls
+
+
 if __name__ == "__main__":
     exit_code = pytest.main(["-x", __file__] + sys.argv[1:])
     sys.exit(exit_code)
