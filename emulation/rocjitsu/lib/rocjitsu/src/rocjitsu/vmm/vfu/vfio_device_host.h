@@ -232,6 +232,9 @@ public:
   /// otherwise produce one message per page.
   void note_unreachable_region(const simdojo::DmaRegion &region);
 
+  /// @brief Count a faulted device access to guest memory; warn at the client's first.
+  void note_faulted_access(uint64_t guest_phys, std::size_t length, const char *kind);
+
   /// @brief Forget a guest memory window that the client withdrew.
   /// @param[in] region The window being withdrawn.
   /// @details Returns only once no copy is still using the window's mapping,
@@ -292,6 +295,7 @@ private:
   [[nodiscard]] bool
   finish_session_reset(simdojo::ResetKind kind,
                        std::shared_ptr<simdojo::PciTransportSession> closing_session);
+  [[nodiscard]] std::string report_prefix() const;
   [[nodiscard]] bool target_quiesce_drained() const noexcept;
   void end_target_quiesce() noexcept;
 
@@ -393,6 +397,8 @@ private:
   bool warned_unreachable_region_ = false;
   uint64_t declined_regions_ = 0;
   uint64_t declined_bytes_ = 0;
+  bool warned_faulted_access_ = false;
+  uint64_t faulted_accesses_ = 0;
   /// Read and publish only from the serving thread while holding vfu_mutex_.
   void refresh_peer_bar_window();
   std::optional<simdojo::PciBarAddressDecoder::Window> last_published_peer_bar_;

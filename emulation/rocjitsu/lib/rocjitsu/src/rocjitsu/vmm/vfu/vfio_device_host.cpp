@@ -456,6 +456,9 @@ VfioDeviceHost::prepare_peer_read(uint64_t requester_generation, uint64_t iova, 
     return std::nullopt;
   }
   if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
+    if (prepared.outcome == simdojo::DmaAccessOutcome::Faulted) {
+      note_faulted_access(iova, length, "read");
+    }
     return terminal_peer_token(length, amdgpu::VmAccessOutcome::Faulted);
   }
   if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
@@ -516,6 +519,9 @@ VfioDeviceHost::prepare_peer_write(uint64_t requester_generation, uint64_t iova,
     return std::nullopt;
   }
   if (prepared.kind != VfioTargetGrants::PeerKind::Ready) {
+    if (prepared.outcome == simdojo::DmaAccessOutcome::Faulted) {
+      note_faulted_access(iova, bytes.size(), "write");
+    }
     return terminal_peer_token(bytes.size(), amdgpu::VmAccessOutcome::Faulted);
   }
   if (executing_access == nullptr || selected_translation == nullptr || !pt_epoch || !*pt_epoch) {
@@ -985,6 +991,8 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
         warned_unreachable_region_ = false;
         declined_regions_ = 0;
         declined_bytes_ = 0;
+        warned_faulted_access_ = false;
+        faulted_accesses_ = 0;
       }
       {
         const std::lock_guard lock(vfu_mutex_);
@@ -999,6 +1007,7 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
     bool stop_after_disconnect = false;
     uint64_t declined_regions = 0;
     uint64_t declined_bytes = 0;
+    uint64_t faulted_accesses = 0;
     std::optional<simdojo::ResetKind> reset;
     std::shared_ptr<simdojo::PciTransportSession> closing_session;
     {
@@ -1050,8 +1059,6 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       }
       if (disconnected) {
         clear_guest_regions_locked();
-        declined_regions = declined_regions_;
-        declined_bytes = declined_bytes_;
         stop_after_disconnect = single_client_;
       }
     }
@@ -1071,6 +1078,9 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       const std::lock_guard lock(state_mutex_);
       ++completed_disconnects_;
       disconnect_in_progress_ = false;
+      declined_regions = declined_regions_;
+      declined_bytes = declined_bytes_;
+      faulted_accesses = faulted_accesses_;
     }
 
     if (reset.has_value() && !disconnected) {
@@ -1085,6 +1095,17 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
     }
 
     if (disconnected) {
+      if (declined_regions != 0) {
+        util::Logger::warn(
+            std::format("{}declined {} guest window(s) totalling {} bytes during that connection "
+                        "because they could not be admitted",
+                        report_prefix(), declined_regions, declined_bytes));
+      }
+      if (faulted_accesses != 0) {
+        util::Logger::warn(
+            std::format("{}{} device access(es) to guest memory faulted during that connection",
+                        report_prefix(), faulted_accesses));
+      }
       if (stop_after_disconnect) {
         util::Logger::warn("vfu: client disconnected; this device shares memory by descriptor, "
                            "which cannot be reclaimed, so serving ends here");
@@ -1093,12 +1114,6 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       // The client went away and had nothing mapped, so wait for a new one rather
       // than tearing the server down: a VMM may be restarted against a server
       // that keeps running. The next attach receives a new session generation.
-      if (declined_regions != 0) {
-        util::Logger::warn(std::format(
-            "vfu: declined {} guest window(s) totalling {} bytes during that connection "
-            "because they could not be admitted",
-            declined_regions, declined_bytes));
-      }
       continue;
     }
 
@@ -1119,9 +1134,28 @@ void VfioDeviceHost::note_unreachable_region(const simdojo::DmaRegion &region) {
   }
   warned_unreachable_region_ = true;
   util::Logger::warn(
-      std::format("vfu: ignoring the guest window at {:#x}+{} and any others like it: no usable "
+      std::format("{}ignoring the guest window at {:#x}+{} and any others like it: no usable "
                   "shared mapping or peer route, and a count follows when the client disconnects",
-                  region.guest_phys, region.length));
+                  report_prefix(), region.guest_phys, region.length));
+}
+
+void VfioDeviceHost::note_faulted_access(uint64_t guest_phys, std::size_t length,
+                                         const char *kind) {
+  const std::lock_guard lock(state_mutex_);
+  ++faulted_accesses_;
+  if (warned_faulted_access_) {
+    return;
+  }
+  warned_faulted_access_ = true;
+  util::Logger::warn(
+      std::format("{}a device {} of guest memory at {:#x}+{} faulted because "
+                  "no admitted window or peer route served it; further faults are counted, and "
+                  "the count follows when the client disconnects",
+                  report_prefix(), kind, guest_phys, length));
+}
+
+std::string VfioDeviceHost::report_prefix() const {
+  return target_grants_ == nullptr ? "vfu: " : std::format("vfu: GPU {}: ", target_ordinal_);
 }
 
 bool VfioDeviceHost::record_guest_region(const simdojo::DmaRegion &region, std::byte *host_address,
@@ -1204,7 +1238,12 @@ bool VfioDeviceHost::write(uint64_t guest_phys, std::span<const std::byte> src) 
 
 simdojo::DmaAccessOutcome VfioDeviceHost::read_outcome(uint64_t guest_phys,
                                                        std::span<std::byte> dst) {
-  return copy_guest_memory(guest_phys, dst.data(), dst.size(), /*to_guest=*/false);
+  const simdojo::DmaAccessOutcome outcome =
+      copy_guest_memory(guest_phys, dst.data(), dst.size(), /*to_guest=*/false);
+  if (outcome == simdojo::DmaAccessOutcome::Faulted) {
+    note_faulted_access(guest_phys, dst.size(), "read");
+  }
+  return outcome;
 }
 
 simdojo::DmaAccessOutcome VfioDeviceHost::write_outcome(uint64_t guest_phys,
@@ -1213,6 +1252,9 @@ simdojo::DmaAccessOutcome VfioDeviceHost::write_outcome(uint64_t guest_phys,
   const simdojo::DmaAccessOutcome outcome =
       copy_guest_memory(guest_phys, const_cast<std::byte *>(src.data()), src.size(),
                         /*to_guest=*/true);
+  if (outcome == simdojo::DmaAccessOutcome::Faulted) {
+    note_faulted_access(guest_phys, src.size(), "write");
+  }
   if (outcome != simdojo::DmaAccessOutcome::Complete) {
     return outcome;
   }
@@ -1303,15 +1345,23 @@ simdojo::DmaAtomicLoadResult VfioDeviceHost::atomic_load(uint64_t guest_phys, ui
                                       result.value = util::shared_load_word(word, width);
                                       return false;
                                     });
+  if (result.outcome == simdojo::DmaAccessOutcome::Faulted) {
+    note_faulted_access(guest_phys, width, "atomic load");
+  }
   return result;
 }
 
 simdojo::DmaAccessOutcome VfioDeviceHost::atomic_store(uint64_t guest_phys, uint32_t width,
                                                        uint64_t value) {
-  return with_atomic_word(guest_phys, width, simdojo::DmaAccess::Write, [=](std::byte *word, bool) {
-    util::shared_store_word(word, width, value);
-    return true;
-  });
+  const simdojo::DmaAccessOutcome outcome =
+      with_atomic_word(guest_phys, width, simdojo::DmaAccess::Write, [=](std::byte *word, bool) {
+        util::shared_store_word(word, width, value);
+        return true;
+      });
+  if (outcome == simdojo::DmaAccessOutcome::Faulted) {
+    note_faulted_access(guest_phys, width, "atomic store");
+  }
+  return outcome;
 }
 
 simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_t guest_phys,
@@ -1327,6 +1377,9 @@ simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_
                              word, width, result.observed, desired);
                          return result.exchanged;
                        });
+  if (result.outcome == simdojo::DmaAccessOutcome::Faulted) {
+    note_faulted_access(guest_phys, width, "compare-exchange");
+  }
   return result;
 }
 
