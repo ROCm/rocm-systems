@@ -9,3 +9,6 @@ g++:
   Unit_gcc_fp_headers:
     <<: *level_default
     tags: [types, compiler]
+  Unit_gcc_hip_complex_warnings:
+    <<: *level_default
+    tags: [types, compiler]

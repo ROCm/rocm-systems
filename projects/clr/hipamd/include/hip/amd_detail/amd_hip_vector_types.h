@@ -39,35 +39,39 @@ template <typename T, unsigned int n> struct HIP_vector_base;
 template <typename T, unsigned int rank> struct HIP_vector_type;
 
 namespace hip_impl {
-template <typename T, unsigned int n> __attribute__((always_inline)) __HOST_DEVICE__
+template <typename T, unsigned int n> inline __attribute__((always_inline)) __HOST_DEVICE__
     typename HIP_vector_base<T, n>::Native_vec_*
     get_native_pointer(HIP_vector_base<T, n>& base_vec) {
-  static_assert(sizeof(base_vec) == sizeof(typename HIP_vector_base<T, n>::Native_vec_));
+  static_assert(sizeof(base_vec) == sizeof(typename HIP_vector_base<T, n>::Native_vec_),
+                "HIP_vector_base and its native vector must have the same size");
   static_assert(
       (__hip_internal::alignment_of<HIP_vector_base<T, n>>::value %
-       __hip_internal::alignment_of<typename HIP_vector_base<T, n>::Native_vec_>::value) == 0);
+       __hip_internal::alignment_of<typename HIP_vector_base<T, n>::Native_vec_>::value) == 0,
+      "HIP_vector_base must be aligned at least as its native vector");
   return reinterpret_cast<typename HIP_vector_base<T, n>::Native_vec_*>(&base_vec);
 };
 
-template <typename T, unsigned int n>
-__attribute__((always_inline)) __HOST_DEVICE__ const typename HIP_vector_base<T, n>::Native_vec_*
+template <typename T, unsigned int n> inline __attribute__((always_inline)) __HOST_DEVICE__
+    const typename HIP_vector_base<T, n>::Native_vec_*
 get_native_pointer(const HIP_vector_base<T, n>& base_vec) {
-  static_assert(sizeof(base_vec) == sizeof(typename HIP_vector_base<T, n>::Native_vec_));
+  static_assert(sizeof(base_vec) == sizeof(typename HIP_vector_base<T, n>::Native_vec_),
+                "HIP_vector_base and its native vector must have the same size");
   static_assert(
       (__hip_internal::alignment_of<HIP_vector_base<T, n>>::value %
-       __hip_internal::alignment_of<typename HIP_vector_base<T, n>::Native_vec_>::value) == 0);
+       __hip_internal::alignment_of<typename HIP_vector_base<T, n>::Native_vec_>::value) == 0,
+      "HIP_vector_base must be aligned at least as its native vector");
   return reinterpret_cast<const typename HIP_vector_base<T, n>::Native_vec_*>(&base_vec);
 };
 }  // Namespace hip_impl.
 
-template <typename T, unsigned int n> __attribute__((always_inline)) __HOST_DEVICE__
+template <typename T, unsigned int n> inline __attribute__((always_inline)) __HOST_DEVICE__
     typename HIP_vector_base<T, n>::Native_vec_&
     get_native_vector(HIP_vector_base<T, n>& base_vec) {
   return *hip_impl::get_native_pointer(base_vec);
 };
 
-template <typename T, unsigned int n>
-__attribute__((always_inline)) __HOST_DEVICE__ const typename HIP_vector_base<T, n>::Native_vec_&
+template <typename T, unsigned int n> inline __attribute__((always_inline)) __HOST_DEVICE__
+    const typename HIP_vector_base<T, n>::Native_vec_&
 get_native_vector(const HIP_vector_base<T, n>& base_vec) {
   return *hip_impl::get_native_pointer(base_vec);
 };
@@ -168,7 +172,7 @@ template <typename T> struct HIP_vector_base<T, 3> {
               typename __hip_internal::enable_if<__hip_internal::is_signed<U>{}>::type* = nullptr>
     __HOST_DEVICE__ Native_vec_ operator-() const noexcept {
       auto r{*this};
-      for (auto&& x : r.d) x = -x;
+      for (auto&& e : r.d) e = -e;
       return r;
     }
 
@@ -176,7 +180,7 @@ template <typename T> struct HIP_vector_base<T, 3> {
               typename __hip_internal::enable_if<__hip_internal::is_integral<U>{}>::type* = nullptr>
     __HOST_DEVICE__ Native_vec_ operator~() const noexcept {
       auto r{*this};
-      for (auto&& x : r.d) x = ~x;
+      for (auto&& e : r.d) e = ~e;
       return r;
     }
     template <typename U = T,
@@ -342,7 +346,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   }
 
   __HOST_DEVICE__ HIP_vector_type& operator+=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) += get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] += get_native_vector(x)[i];
@@ -356,7 +360,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   }
 
   __HOST_DEVICE__ HIP_vector_type& operator-=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) -= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] -= get_native_vector(x)[i];
@@ -370,7 +374,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   }
 
   __HOST_DEVICE__ HIP_vector_type& operator*=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) *= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] *= get_native_vector(x)[i];
@@ -395,7 +399,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   }
 
   __HOST_DEVICE__ HIP_vector_type& operator/=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) /= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] /= get_native_vector(x)[i];
@@ -412,7 +416,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
             typename __hip_internal::enable_if<__hip_internal::is_signed<U>{}>::type* = nullptr>
   __HOST_DEVICE__ HIP_vector_type operator-() const noexcept {
     auto tmp(*this);
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(tmp) = -get_native_vector(tmp);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(tmp)[i] = -get_native_vector(tmp)[i];
@@ -424,7 +428,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
             typename __hip_internal::enable_if<__hip_internal::is_integral<U>{}>::type* = nullptr>
   __HOST_DEVICE__ HIP_vector_type operator~() const noexcept {
     HIP_vector_type r{*this};
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(r) = ~get_native_vector(r);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(r)[i] = ~get_native_vector(r)[i];
@@ -435,7 +439,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   template <typename U = T,
             typename __hip_internal::enable_if<__hip_internal::is_integral<U>{}>::type* = nullptr>
   __HOST_DEVICE__ HIP_vector_type& operator%=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) %= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] %= get_native_vector(x)[i];
@@ -446,7 +450,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   template <typename U = T,
             typename __hip_internal::enable_if<__hip_internal::is_integral<U>{}>::type* = nullptr>
   __HOST_DEVICE__ HIP_vector_type& operator^=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) ^= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] ^= get_native_vector(x)[i];
@@ -457,7 +461,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   template <typename U = T,
             typename __hip_internal::enable_if<__hip_internal::is_integral<U>{}>::type* = nullptr>
   __HOST_DEVICE__ HIP_vector_type& operator|=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) |= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] |= get_native_vector(x)[i];
@@ -468,7 +472,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   template <typename U = T,
             typename __hip_internal::enable_if<__hip_internal::is_integral<U>{}>::type* = nullptr>
   __HOST_DEVICE__ HIP_vector_type& operator&=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) &= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] &= get_native_vector(x)[i];
@@ -479,7 +483,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   template <typename U = T,
             typename __hip_internal::enable_if<__hip_internal::is_integral<U>{}>::type* = nullptr>
   __HOST_DEVICE__ HIP_vector_type& operator>>=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) >>= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] >>= get_native_vector(x)[i];
@@ -490,7 +494,7 @@ template <typename T, unsigned int rank> struct HIP_vector_type : public HIP_vec
   template <typename U = T,
             typename __hip_internal::enable_if<__hip_internal::is_integral<U>{}>::type* = nullptr>
   __HOST_DEVICE__ HIP_vector_type& operator<<=(const HIP_vector_type& x) noexcept {
-#if __HIP_USE_NATIVE_VECTOR__
+#if defined(__HIP_USE_NATIVE_VECTOR__) && __HIP_USE_NATIVE_VECTOR__
     get_native_vector(*this) <<= get_native_vector(x);
 #else
     for (auto i = 0u; i != rank; ++i) get_native_vector(*this)[i] <<= get_native_vector(x)[i];
