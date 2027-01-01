@@ -107,9 +107,24 @@ else()
     message(STATUS "libnl-3 not found: building without netlink transport backend")
 endif()
 
-add_library(amdsminic STATIC ${CPP_SRCS})
-set_target_properties(amdsminic PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${NIC_BUILD_DIR})
+if(AMDSMINIC_BUILD_SHARED_LIBS)
+    add_library(amdsminic SHARED ${CPP_SRCS})
+    set_target_properties(
+        amdsminic
+        PROPERTIES
+            VERSION "${SO_VERSION_STRING}"
+            SOVERSION "${MAJOR}"
+    )
+else()
+    add_library(amdsminic STATIC ${CPP_SRCS})
+endif()
 
+set_target_properties(
+    amdsminic
+    PROPERTIES
+        ARCHIVE_OUTPUT_DIRECTORY "${NIC_BUILD_DIR}"
+        LIBRARY_OUTPUT_DIRECTORY "${NIC_BUILD_DIR}"
+)
 # Vendor plugins live under src/vendors/<name>/; expose the vendors root so the
 # registry and plugin translation units resolve their headers.
 target_include_directories(amdsminic PRIVATE "${NIC_SOURCE_DIR}/vendors")
