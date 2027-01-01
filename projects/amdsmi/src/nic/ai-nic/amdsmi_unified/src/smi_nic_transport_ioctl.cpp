@@ -10,7 +10,6 @@
 #include <cstring>
 #include <memory>
 #include <string>
-#include <vector>
 
 #include "smi_ethtool_ioctl.h"
 #include "smi_nic_driver_stats.h"
@@ -243,22 +242,23 @@ class IoctlBackend : public NicTransport {
   Result<PermanentAddress> get_permanent_address(const std::string& iface) override {
     /**
      * ethtool_perm_addr is followed by the MAC bytes; size the buffer for
-     * both. Heap-allocate so the storage is suitably aligned for the struct's
-     * __u32 fields (a plain uint8_t[] would be alignment-1).
+     * both. Allocate via make_zeroed so the pointer already carries
+     * ethtool_perm_addr alignment without casting from uint8_t* (-Wcast-align).
      */
-    std::vector<uint8_t> buffer(sizeof(ethtool_perm_addr) + kMacLen, 0);
+    auto perm = make_zeroed<ethtool_perm_addr>(sizeof(ethtool_perm_addr) + kMacLen);
+    if (!perm) {
+      return {false, {}, ENOMEM};
+    }
 
-    auto* perm = reinterpret_cast<ethtool_perm_addr*>(buffer.data());
     perm->cmd = ETHTOOL_GPERMADDR;
     perm->size = kMacLen;
 
-    int ret = smi_ethtool_ioctl(iface, perm);
+    int ret = smi_ethtool_ioctl(iface, perm.get());
     if (ret != 0) {
       return {false, {}, errno};
     }
 
-    const uint8_t* mac_data = buffer.data() + sizeof(ethtool_perm_addr);
-    return parse_perm_addr(perm->size, mac_data);
+    return parse_perm_addr(perm->size, perm->data);
   }
 
   std::string backend_name() const override { return "ioctl"; }
