@@ -181,6 +181,9 @@ stream:
   Unit_hipStreamDestroy_WithPendingWork:
     <<: *level_default
     tags: [lifecycle, P0]
+  Unit_hipStreamDestroy_RecreateWithPendingWork:
+    <<: *level_default
+    tags: [lifecycle, P1]
   Unit_hipMemcpyAsync_hipStreamLegacy_H2H_H2D_D2H_H2PinMem:
     <<: *level_default
     tags: [memory]
