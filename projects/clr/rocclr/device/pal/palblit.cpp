@@ -532,12 +532,44 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
     size_t pitchLimit = (0x3FFF * bytesPerElement) | 0xF;
     size_t sizeLimit = (0x3FFF * bytesPerElement) | 0xF;
 
+    constexpr size_t maxRows = 0x3fff;
     if (!optimalElementSize || (srcRect.rowPitch_ > pitchLimit) ||
         (dstRect.rowPitch_ > pitchLimit) || (size[0] > sizeLimit) ||  // See above
-        (size[1] > 0x3fff) ||                                         // 14 bits limit in HW
+        (size[1] > maxRows) ||                                         // 14 bits limit in HW
         (size[2] > 0x7ff)) {                                          // 11 bits limit in HW
       // Restriction with rectLinearDRMDMA packet
       subWindowRectCopy = false;
+    }
+
+    // An origin may only be DWORD aligned even when both pitches allow 16-byte elements.
+    const size_t alignment = srcOffset | dstOffset | gpuMem(srcMemory).offset() |
+                             gpuMem(dstMemory).offset() | srcRect.rowPitch_ | dstRect.rowPitch_ |
+                             size[0];
+    const uint tileBytes = (alignment & 15) == 0 ? 16 : 4;
+    constexpr auto fitsPitch = [](size_t pitch, uint bytes) { return pitch <= 0x3fff * bytes; };
+    static_assert(fitsPitch(65532, 4) && !fitsPitch(65536, 4));
+    static_assert(fitsPitch(262128, 16) && !fitsPitch(262144, 16));
+    if (amd::IS_HIP && size[1] > maxRows && size[2] == 1 && (alignment & 3) == 0 &&
+        size[0] != 0 && srcRect.rowPitch_ >= size[0] && dstRect.rowPitch_ >= size[0] &&
+        fitsPitch(srcRect.rowPitch_, tileBytes) && fitsPitch(dstRect.rowPitch_, tileBytes) &&
+        !dev().settings().disableSdma_ &&
+        gpuMem(srcMemory).isHostMemDirectAccess() != gpuMem(dstMemory).isHostMemDirectAccess() &&
+        gpuMem(srcMemory).iMem() != gpuMem(dstMemory).iMem()) {
+      for (size_t row = 0; row < size[1];) {
+        const size_t rows = std::min(maxRows, size[1] - row);
+        const amd::Coord3D src(srcRect.offset(0, row, 0), srcRect.rowPitch_, srcRect.rowPitch_ * rows);
+        const amd::Coord3D dst(dstRect.offset(0, row, 0), dstRect.rowPitch_, dstRect.rowPitch_ * rows);
+        if (!gpuMem(srcMemory).partialMemCopyTo(gpu(), src, dst, amd::Coord3D(size[0], rows, 1),
+                                                gpuMem(dstMemory), true, false, tileBytes)) {
+          // Earlier tiles may already have been submitted.
+          LogPrintfError("Tiled copyBufferRect failed: row=%zu rows=%zu width=%zu "
+                         "srcPitch=%zu dstPitch=%zu tileBytes=%u",
+                         row, rows, size[0], srcRect.rowPitch_, dstRect.rowPitch_, tileBytes);
+          return false;
+        }
+        row += rows;
+      }
+      return true;
     }
 
     if (subWindowRectCopy) {
