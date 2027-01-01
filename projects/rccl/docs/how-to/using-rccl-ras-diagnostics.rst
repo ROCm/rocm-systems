@@ -28,6 +28,11 @@ The report can be produced in two ways:
 * On demand, at any time while the job runs, with the ``rcclras`` client. See
   `Running on demand`_.
 
+To inspect process and communicator status, run ``rcclras -v``. For a
+machine-readable status snapshot, use ``rcclras -f json``. The status report
+identifies ranks missing from a communicator. See :ref:`ft-shrink` for a
+four-rank example and how the application chooses which ranks to exclude.
+
 Checks on AMD GPUs
 ==================
 
@@ -46,6 +51,12 @@ The report has one result per check and communicator:
 * **XGMI:** compares the number of AMD Infinity Fabric (XGMI) links of the GPU
   used by each rank and reports the ranks whose GPU has a link that is down.
   Disabled links are not counted. A system without XGMI links prints no line.
+* **Network devices:** for supported InfiniBand/RoCE plugins, compares the
+  network ports reported across nodes, including link layer, reported speed
+  and port state. For example, if the same port reports 400 Gbit/s on one node
+  and 200 Gbit/s on another, the report lists the mismatch. Healthy ports are
+  summarized in one ``[OK]`` line when all checks for that communicator's NICs
+  pass. The speeds describe the port configuration. Measuring throughput requires a bandwidth test.
 * **NCCL environment:** compares the names and values of all ``NCCL_*``
   environment variables across the ranks and lists the ranks of every value
   that differs.
