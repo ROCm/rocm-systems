@@ -31,7 +31,6 @@
 
 #include "lib/common/defines.hpp"
 #include "lib/common/demangle.hpp"
-#include "lib/common/filesystem.hpp"
 #include "lib/common/hasher.hpp"
 #include "lib/common/logging.hpp"
 #include "lib/common/md5sum.hpp"
@@ -55,6 +54,7 @@
 #include <rocprofiler-sdk-rocpd/sql.h>
 #include <rocprofiler-sdk-rocpd/types.h>
 
+#include <fcntl.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <sqlite3.h>
@@ -64,6 +64,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -72,6 +73,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <system_error>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -107,8 +109,29 @@ namespace tool
 {
 namespace
 {
-namespace fs          = ::rocprofiler::common::filesystem;
 using function_args_t = std::vector<argument_info>;
+
+// Claim the expanded filename before SQLite opens it. An existence check followed
+// by an open cannot distinguish two writers finalizing at the same time.
+std::string
+reserve_result_database(const output_config& cfg)
+{
+    auto path = get_output_filename(cfg, "results", "db");
+    for(size_t attempt = 0;; ++attempt)
+    {
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if(fd >= 0)
+        {
+            if(::close(fd) != 0) throw std::system_error(errno, std::generic_category(), path);
+            return path;
+        }
+        if(errno == EINTR) continue;
+        if(errno != EEXIST) throw std::system_error(errno, std::generic_category(), path);
+
+        auto next = fmt::format("{}_{}_results", getpid(), attempt);
+        path      = get_output_filename(cfg, next, "db");
+    }
+}
 
 // Wrapper to distinguish raw BLOB bytes from TEXT strings in sql_insert_value.
 struct blob_data
@@ -1759,11 +1782,9 @@ write_rocpd(
 
         // reading schemata
         auto table_schema = read_schema_file(db, ROCPD_SQL_SCHEMA_ROCPD_TABLES);
-        auto output_file  = get_output_filename(cfg, "results", "db");
-        if(fs::exists(output_file)) fs::remove(output_file);
+        auto output_file  = reserve_result_database(cfg);
 
-        SQLITE3_CHECK(sqlite3_open_v2(
-            output_file.c_str(), &conn, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr));
+        SQLITE3_CHECK(sqlite3_open_v2(output_file.c_str(), &conn, SQLITE_OPEN_READWRITE, nullptr));
         SQLITE3_CHECK(sqlite3_busy_handler(conn, &sql::busy_handler, nullptr));
 
         ROCP_ERROR << fmt::format("Opened result file: {} (UUID={})", output_file, uuid_v7);

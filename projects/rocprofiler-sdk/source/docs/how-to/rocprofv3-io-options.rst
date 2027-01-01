@@ -123,6 +123,14 @@ To specify the output file name, use ``--output-file`` or ``-o`` option. If not 
 
 The preceding command generates an ``output_hip_api_trace.csv`` file.
 
+When the application starts a profiled child executable with a literal output prefix,
+the child appends its process ID to the prefix. For example, with ``-o run``, the
+parent writes ``run_results.db`` and a child with PID 42 writes ``run_42_results.db``.
+
+For ROCpd databases, the first writer to claim a filename uses it. If the expanded
+filename already exists, the writer adds its PID and a counter before ``_results.db``.
+This also preserves databases from earlier runs in the same output directory.
+
 The output file name can also include placeholders such as ``%hostname%`` and ``%pid%``. For example:
 
 .. code-block:: shell
