@@ -11,6 +11,11 @@
 
 #include <array>
 #include <iostream>
+#ifdef __linux__
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#endif
 
 #include <hip_test_common.hh>
 
@@ -288,6 +293,77 @@ HIP_TEST_CASE(Unit_hipGetDeviceAttribute_hipDeviceAttributeHostAllocDmaBufSuppor
   INFO("hipDeviceAttributeHostAllocDmaBufSupported: " << hostAllocDmaBufSupported);
   REQUIRE((hostAllocDmaBufSupported == 0 || hostAllocDmaBufSupported == 1));
 }
+
+#if HT_AMD
+#ifdef __linux__
+// Reads the numeric value of "key" from a KFD topology properties file, or UINT64_MAX if absent.
+static uint64_t ReadKfdProperty(const std::filesystem::path& file, const std::string& key) {
+  std::ifstream in(file);
+  std::string line;
+  while (std::getline(in, line)) {
+    std::istringstream fields(line);
+    std::string name;
+    uint64_t value = 0;
+    if ((fields >> name >> value) && name == key) return value;
+  }
+  return UINT64_MAX;
+}
+
+// Sum of the level 3 cache entries of the KFD topology node at the device's PCI location, in
+// bytes, as ROCr reports HSA_AGENT_INFO_CACHE_SIZE. Returns -1 if no node matches.
+static int64_t GetKfdL3CacheSize(int deviceId) {
+  hipDeviceProp_t props;
+  HIP_CHECK(hipGetDeviceProperties(&props, deviceId));
+  const uint64_t location = (props.pciBusID << 8) | (props.pciDeviceID << 3);
+  const std::filesystem::path nodes("/sys/class/kfd/kfd/topology/nodes");
+  std::error_code ec;
+  for (const auto& node : std::filesystem::directory_iterator(nodes, ec)) {
+    const auto node_props = node.path() / "properties";
+    if (ReadKfdProperty(node_props, "location_id") != location ||
+        ReadKfdProperty(node_props, "domain") != static_cast<uint64_t>(props.pciDomainID)) {
+      continue;
+    }
+    int64_t size = 0;
+    for (const auto& cache : std::filesystem::directory_iterator(node.path() / "caches", ec)) {
+      const auto cache_props = cache.path() / "properties";
+      if (ReadKfdProperty(cache_props, "level") == 3) {
+        size += ReadKfdProperty(cache_props, "size") * 1024;
+      }
+    }
+    return size;
+  }
+  return -1;
+}
+#endif
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Verify hipDeviceAttributeL3CacheSize: the query succeeds, a nonzero L3 is larger than L2,
+ *    and on Linux the value matches the level 3 caches in the KFD topology.
+ * Test source
+ * ------------------------
+ *  - unit/device/hipGetDeviceAttribute.cc
+ */
+HIP_TEST_CASE(Unit_hipGetDeviceAttribute_hipDeviceAttributeL3CacheSize) {
+  const int deviceId = GENERATE(range(0, HipTest::getDeviceCount()));
+  int l3CacheSize = -1, l2CacheSize = -1;
+  HIP_CHECK(hipDeviceGetAttribute(&l3CacheSize, hipDeviceAttributeL3CacheSize, deviceId));
+  HIP_CHECK(hipDeviceGetAttribute(&l2CacheSize, hipDeviceAttributeL2CacheSize, deviceId));
+  INFO("device " << deviceId << " L3 " << l3CacheSize << " L2 " << l2CacheSize);
+  REQUIRE(l3CacheSize >= 0);
+  if (l3CacheSize > 0) {
+    REQUIRE(l3CacheSize > l2CacheSize);
+  }
+#ifdef __linux__
+  const int64_t kfdL3CacheSize = GetKfdL3CacheSize(deviceId);
+  if (kfdL3CacheSize < 0) {
+    HIP_SKIP_TEST("No KFD topology node matches the device's PCI location");
+  }
+  REQUIRE(l3CacheSize == kfdL3CacheSize);
+#endif
+}
+#endif
 /**
  * End doxygen group DeviceTest.
  * @}
