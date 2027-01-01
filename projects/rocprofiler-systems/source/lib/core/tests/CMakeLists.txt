@@ -35,6 +35,21 @@ target_include_directories(
     PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
 )
 
+add_library(generate-tests OBJECT test_generate.cpp)
+
+target_link_libraries(
+    generate-tests
+    PRIVATE
+        rocprofiler-systems-googletest-library
+        rocprofiler-systems-headers
+        rocprofiler-systems-timemory
+)
+
+target_include_directories(
+    generate-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
+)
+
 add_library(parse-numeric-range-tests OBJECT test_parse_numeric_range.cpp)
 
 target_link_libraries(
