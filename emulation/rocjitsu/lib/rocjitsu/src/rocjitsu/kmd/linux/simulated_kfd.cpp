@@ -8565,6 +8565,17 @@ int SimulatedKfd::create_queue_ioctl(KfdProcess &proc, void *arg) {
   if (explicit_engine && engine_limit && args->sdma_engine_id >= engine_limit) {
     return -EINVAL;
   }
+  // KFD rewrites a BY_ENG_ID queue's type to the pool that owns the engine
+  // (the first num_sdma_engines ids are the PCIe-optimised SDMA engines), and
+  // snapshots report that type instead of the creation type. Without an XGMI
+  // pool every engine is a plain SDMA engine.
+  uint32_t reported_queue_type = args->queue_type;
+  if (explicit_engine) {
+    const bool has_xgmi_pool = ord < gpu_infos_.size() && gpu_infos_[ord].num_sdma_xgmi_engines;
+    reported_queue_type = has_xgmi_pool && args->sdma_engine_id >= gpu_infos_[ord].num_sdma_engines
+                              ? KFD_IOC_QUEUE_TYPE_SDMA_XGMI
+                              : KFD_IOC_QUEUE_TYPE_SDMA;
+  }
   const uint32_t queue_id = proc.next_queue_id_;
   amdgpu::QueueRegistrationRequest queue_request{};
   {
@@ -8760,7 +8771,7 @@ int SimulatedKfd::create_queue_ioctl(KfdProcess &proc, void *arg) {
         .ctx_save_restore_area_size = args->ctx_save_restore_size,
         .control_stack_capacity = args->ctl_stack_size,
         .ring_size = args->ring_size,
-        .queue_type = args->queue_type,
+        .queue_type = reported_queue_type,
         .scheduling_percentage = scheduling_percentage,
         .gpu_id = args->gpu_id,
         .xcc_id = kmd::cwsr_area_for_xcc(gpu->soc->arch(), plan.xcc_id),

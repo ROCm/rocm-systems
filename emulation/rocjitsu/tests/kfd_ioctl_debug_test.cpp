@@ -3106,6 +3106,111 @@ TEST_F(KfdIoctlTest, DbgTrapQueueSnapshotEnumeratesQueues) {
   EXPECT_EQ(count2.queue_snapshot.num_queues, 0u);
 }
 
+// KFD rewrites an SDMA_BY_ENG_ID queue's type to the engine pool that owns the
+// engine id, and snapshots report the rewritten type. This config exposes two
+// SDMA engines (ids 0-1) followed by fourteen XGMI engines (ids 2-15).
+TEST_F(KfdIoctlTest, DbgTrapQueueSnapshotReportsSdmaByEngineIdAsOwningPool) {
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  struct QueueCase {
+    uint32_t created_type;
+    uint32_t engine_id;
+    uint32_t reported_type;
+  };
+  const std::array<QueueCase, 8> cases = {{
+      {KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID, 0, KFD_IOC_QUEUE_TYPE_SDMA},
+      {KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID, 1, KFD_IOC_QUEUE_TYPE_SDMA},
+      {KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID, 2, KFD_IOC_QUEUE_TYPE_SDMA_XGMI},
+      {KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID, 15, KFD_IOC_QUEUE_TYPE_SDMA_XGMI},
+      {KFD_IOC_QUEUE_TYPE_SDMA, 0, KFD_IOC_QUEUE_TYPE_SDMA},
+      {KFD_IOC_QUEUE_TYPE_SDMA_XGMI, 0, KFD_IOC_QUEUE_TYPE_SDMA_XGMI},
+      {KFD_IOC_QUEUE_TYPE_COMPUTE, 0, KFD_IOC_QUEUE_TYPE_COMPUTE},
+      {KFD_IOC_QUEUE_TYPE_COMPUTE_AQL, 0, KFD_IOC_QUEUE_TYPE_COMPUTE_AQL},
+  }};
+  alignas(4096) std::array<std::array<uint32_t, 1024>, cases.size()> rings{};
+  alignas(64) std::array<std::array<uint64_t, 8>, cases.size()> pointers{};
+  for (size_t i = 0; i < cases.size(); ++i) {
+    kfd_ioctl_create_queue_args create{};
+    create.gpu_id = kGpuId;
+    create.queue_type = cases[i].created_type;
+    create.sdma_engine_id = cases[i].engine_id;
+    create.ring_base_address = reinterpret_cast<uint64_t>(rings[i].data());
+    create.ring_size = sizeof(rings[i]);
+    create.read_pointer_address = reinterpret_cast<uint64_t>(&pointers[i][0]);
+    create.write_pointer_address = reinterpret_cast<uint64_t>(&pointers[i][1]);
+    create.queue_percentage = 100;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0) << "case " << i;
+  }
+
+  // The engine range check covers both pools, and the snapshot below shows a
+  // rejected create publishes nothing.
+  kfd_ioctl_create_queue_args out_of_range{};
+  out_of_range.gpu_id = kGpuId;
+  out_of_range.queue_type = KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID;
+  out_of_range.sdma_engine_id = 16;
+  out_of_range.ring_base_address = reinterpret_cast<uint64_t>(rings[0].data());
+  out_of_range.ring_size = sizeof(rings[0]);
+  out_of_range.read_pointer_address = reinterpret_cast<uint64_t>(&pointers[0][0]);
+  out_of_range.write_pointer_address = reinterpret_cast<uint64_t>(&pointers[0][1]);
+  out_of_range.queue_percentage = 100;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &out_of_range), -EINVAL);
+
+  std::array<kfd_queue_snapshot_entry, cases.size()> entries{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(entries.data());
+  snapshot.queue_snapshot.num_queues = entries.size();
+  snapshot.queue_snapshot.entry_size = sizeof(entries[0]);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  ASSERT_EQ(snapshot.queue_snapshot.num_queues, cases.size());
+  for (size_t i = 0; i < cases.size(); ++i) {
+    EXPECT_EQ(entries[i].queue_type, cases[i].reported_type) << "case " << i;
+  }
+}
+
+// Without an XGMI pool KFD has no engine to rewrite the type to, and rocjitsu
+// shares the functional SDMA engines, so the queue stays plain SDMA.
+TEST_F(KfdIoctlTest, DbgTrapQueueSnapshotReportsSdmaByEngineIdAsSdmaWithoutXgmiPool) {
+  auto device = loaded_.device;
+  device.num_sdma_engines = 0;
+  device.num_sdma_xgmi_engines = 0;
+  driver_->setup_topology(device, soc_->num_xcds());
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(4096) std::array<uint32_t, 1024> ring{};
+  alignas(64) std::array<uint64_t, 8> pointers{};
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_SDMA_BY_ENG_ID;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = sizeof(ring);
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&pointers[0]);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&pointers[1]);
+  create.queue_percentage = 100;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  kfd_queue_snapshot_entry entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  ASSERT_EQ(snapshot.queue_snapshot.num_queues, 1u);
+  EXPECT_EQ(entry.queue_type, static_cast<uint32_t>(KFD_IOC_QUEUE_TYPE_SDMA));
+}
+
 TEST_F(KfdIoctlCdna5Test, DbgTrapHandlerExceptionReportsExactMaskBeforeExplicitCwsrSuspend) {
   constexpr uint64_t kKernelAddress = 0x600000000ULL;
   constexpr uint64_t kPeerAddress = 0x600001000ULL;
