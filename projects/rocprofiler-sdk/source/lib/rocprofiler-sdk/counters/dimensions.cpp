@@ -139,11 +139,16 @@ get_dimension_cache(rocprofiler_agent_id_t agent_id, bool reload)
 
     if(needs_generation)
     {
-        return dim_data->wlock([agent_id](auto& data) -> std::shared_ptr<const metric_dims> {
-            auto new_dims  = std::make_shared<const metric_dims>(generate_dimensions(agent_id));
-            data[agent_id] = new_dims;
-            return new_dims;
-        });
+        return dim_data->wlock(
+            [agent_id, reload](auto& data) -> std::shared_ptr<const metric_dims> {
+                // A reload follows a change to the metric definitions (rocprofiler_create_counter),
+                // which applies to every agent of the architecture. Drop every cached entry so the
+                // other agents are regenerated on their next lookup instead of keeping stale ids.
+                if(reload) data.clear();
+                auto new_dims  = std::make_shared<const metric_dims>(generate_dimensions(agent_id));
+                data[agent_id] = new_dims;
+                return new_dims;
+            });
     }
 
     return dim_data->rlock([agent_id](const auto& data) -> std::shared_ptr<const metric_dims> {
