@@ -6,6 +6,7 @@
 
 #include "hiprtcInternal.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <streambuf>
 #include <vector>
@@ -36,6 +37,24 @@ bool isProfileRuntimeOption(const std::string& option) {
          isExactOrJoined("-fprofile-instr-generate") ||
          isExactOrJoined("-fprofile-generate-cold-function-coverage") ||
          option == "-fcreate-profile" || option == "-noprofilelib";
+}
+
+// The program name is only a label, but COMGR uses the name of the source data as a file name
+// under its temporary directory, and the compiler derives the names of its temporary and output
+// files from it. Keep path separators out of the name, so that a name such as "../../file" or
+// "/abs/file" cannot make COMGR write the source outside of that directory. "." and ".." are
+// directories, and a name close to the limit of a file name (255 bytes) makes the compilation
+// fail or drop its output. Keep the end of a long name, where the file extension is.
+std::string toSourceFileName(std::string name) {
+  constexpr size_t kMaxLength = 128;
+  std::replace_if(
+      name.begin(), name.end(), [](char c) { return c == '/' || c == '\\'; }, '_');
+  if (name == "." || name == "..") {
+    name.assign(name.size(), '_');
+  } else if (name.size() > kMaxLength) {
+    name.erase(0, name.size() - kMaxLength);
+  }
+  return name;
 }
 }  // namespace
 
@@ -89,7 +108,7 @@ bool RTCCompileProgram::addSource(const std::string& source, const std::string& 
     return false;
   }
   source_code_ += source;
-  source_name_ = name;
+  source_name_ = toSourceFileName(name);
   return true;
 }
 

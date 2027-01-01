@@ -9,6 +9,7 @@ set(TEST_SRC
     hipRtcFunctional.cc
     hipStreamCaptureRtc.cc
     includepath.cc
+    hiprtcProgramNamePath.cc
     hipRTCDeviceMalloc.cc
     hiprtcGetLoweredName.cc
 )
