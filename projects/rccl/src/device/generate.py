@@ -783,7 +783,7 @@ for fn in primary_funcs:
     out(
       "DEFINE_ncclDevFunc({sym}, ncclFunc{coll}, {redop_cxx}, {ty_cxx}, "
       "NCCL_ALGO_{algo}, NCCL_PROTO_{proto}, {acc}, {pipeline}, {unroll}, {reg})\n\n"
-      "__launch_bounds__(NCCL_MAX_NTHREADS, 1)\n"
+      "__launch_bounds__(NCCL_MAX_NTHREADS, NCCL_MIN_WAVES_PER_EU)\n"
       "__global__ void ncclDevKernel_{sym}_Specialized(\n"
       "    ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {{\n"
       "  ncclShmemPerWarp[0].x = 0;\n"

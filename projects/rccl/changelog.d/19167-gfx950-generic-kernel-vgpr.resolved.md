@@ -1,0 +1,1 @@
+* Fixed gfx950 `ncclDevKernel_Generic_*` kernels that each used 512 VGPRs (256 of them AGPRs). With 256-thread blocks, a 512-VGPR kernel holds a whole CU for one block, so compute kernels that run at the same time, such as in two-batch overlap, lose CUs. The kernels now ask for at least 2 waves per SIMD on gfx950 and use 256 VGPRs or fewer. Other architectures are unaffected.
