@@ -25,7 +25,6 @@
 
 import argparse
 import json
-import math
 import os
 import re
 
@@ -58,42 +57,6 @@ def _usable_rank_env_name(name, env_data) -> bool:
         and _RANK_ENV_NAME_PATTERN.fullmatch(name) is not None
         and name in env_data
     )
-
-
-def check_function_availability(connection, function_name):
-    """
-    Check if a given SQL function is available in the SQLite database connection.
-
-    This function first attempts to use the modern SQLite pragma_function_list (available in SQLite 3.30.0+)
-    to check for the existence of the specified function. If this approach fails (e.g., on older SQLite versions),
-    it falls back to attempting to execute the function directly in a simple query. If both checks fail,
-    the function is considered unavailable.
-
-    Args:
-        connection: The SQLite database connection object.
-        function_name (str): The name of the SQL function to check.
-
-    Returns:
-        bool: True if the function is available, False otherwise.
-    """
-    cursor = connection.cursor()
-
-    try:
-        # Try the modern approach first (SQLite 3.30.0+)
-        cursor.execute(
-            "SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name=?)",
-            (function_name,),
-        )
-        result = cursor.fetchone()[0]
-        return bool(result)
-    except Exception:
-        # Fallback for older SQLite versions (Workaround for RHEL 8)
-        # Try to execute a simple query using the function to see if it exists
-        try:
-            cursor.execute(f"SELECT {function_name}(1)")
-            return True
-        except Exception:
-            return False
 
 
 def get_temp_view_names(connection: RocpdImportData) -> List[str]:
@@ -847,17 +810,6 @@ def generate_all_summaries(connection: RocpdImportData, **kwargs: Any) -> None:
         kernel_name_type = "truncated"
     else:
         kernel_name_type = None
-
-    if not check_function_availability(connection, "sqrt"):
-        connection.create_function(
-            "sqrt",
-            1,
-            lambda x: (
-                math.sqrt(x)
-                if x is not None and isinstance(x, (int, float)) and x >= 0
-                else None
-            ),
-        )
 
     summary_queries = create_process_files_query(connection, by_rank)
 
