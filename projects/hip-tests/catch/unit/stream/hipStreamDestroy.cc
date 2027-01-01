@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <atomic>
 #include <chrono>
 #include <hip_test_common.hh>
+#include <thread>
 #include <utils.hh>
+#include <vector>
 
 namespace hipStreamDestroyTests {
 
@@ -89,4 +92,81 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_WithPendingWork) {
   HIP_CHECK(hipFree(deviceData));
 }
 #endif
+
+__global__ void shortWork(float* x, int iterations) {
+  float value = threadIdx.x;
+  for (int i = 0; i < iterations; ++i) {
+    value = sinf(value) + 1.0f;
+  }
+  x[threadIdx.x] = value;
+}
+
+// Every use of the null stream waits for the blocking streams of the device. Other threads can
+// destroy their streams at the same time. The runtime could destroy such a stream twice.
+// The test shows that only without direct dispatch, as with PAL on Windows. ROCr always turns
+// direct dispatch on, also with AMD_DIRECT_DISPATCH=0, so there it passes with and without the fix.
+HIP_TEST_CASE(Unit_hipStreamDestroy_WhileNullStreamIsUsed) {
+  constexpr int kNullStreamThreads = 8;
+  constexpr int kStreamThreads = 4;
+  constexpr int kNumThreadsPerBlock = 64;
+
+  // Create the null stream before the threads start. The first stream of a process compiles the
+  // runtime's own kernels, and on another thread that can abort AddressSanitizer builds
+  constexpr size_t kSize = sizeof(float) * kNumThreadsPerBlock * kStreamThreads;
+  float* data{};
+  HIP_CHECK(hipMalloc(&data, kSize));
+  HIP_CHECK(hipMemset(data, 0, kSize));
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+
+  // HIP_CHECK_THREAD keeps every result, which is too much for these loops. Keep the first error,
+  // later ones can be a result of it
+  std::atomic<hipError_t> error{hipSuccess};
+  const auto running = [&]() {
+    return error == hipSuccess && std::chrono::steady_clock::now() < end;
+  };
+  const auto check = [&](hipError_t result) {
+    if (result == hipSuccess) {
+      return true;
+    }
+    hipError_t expected = hipSuccess;
+    error.compare_exchange_strong(expected, result);
+    return false;
+  };
+
+  std::vector<std::thread> threads;
+  for (int id = 0; id < kNullStreamThreads; ++id) {
+    threads.emplace_back([&]() {
+      hipEvent_t event{};
+      check(hipEventCreate(&event));
+      while (running()) {
+        // The event was never recorded, so these calls only wait for the other streams
+        for (int i = 0; i < 16; ++i) {
+          check(hipStreamWaitEvent(nullptr, event, 0));
+        }
+        check(hipStreamSynchronize(nullptr));
+      }
+      check(hipEventDestroy(event));
+    });
+  }
+  for (int id = 0; id < kStreamThreads; ++id) {
+    threads.emplace_back([&, id]() {
+      float* threadData = data + id * kNumThreadsPerBlock;
+      for (int i = 0; running(); ++i) {
+        hipStream_t stream{};
+        if (!check(hipStreamCreate(&stream))) {
+          break;
+        }
+        shortWork<<<1, kNumThreadsPerBlock, 0, stream>>>(threadData,
+                                                         100 + (i * 7 + id * 13) % 50 * 20);
+        check(hipGetLastError());
+        check(hipStreamDestroy(stream));
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  HIP_CHECK(error.load());
+  HIP_CHECK(hipFree(data));
+}
 }  // namespace hipStreamDestroyTests

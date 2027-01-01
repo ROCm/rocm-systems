@@ -35,6 +35,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
 * Fixed `hipFree`, `hipHostFree`, `hipDeviceSynchronize`, `hipStreamSynchronize(0)` (blocking streams) and the other calls that synchronize the streams of a device waiting for the streams one after another, which also made them wait for work that other threads submitted to the later streams during the call. They now take the pending work of all streams first and then wait for it, so while other threads keep their streams busy such a call waits about as long as the busiest stream instead of the sum of the streams' busy times.
 * Fixed `hipIpcCloseMemHandle` accepting pointers inside an IPC mapping and releasing a reference owned by another user of the same handle. It now returns `hipErrorInvalidValue` unless given the exact pointer returned by `hipIpcOpenMemHandle`.
+* Fixed a crash or heap corruption when one thread destroys a stream while several other threads use the null stream. The runtime could destroy the stream twice. This happened without direct dispatch, which is the default on Windows.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
