@@ -70,7 +70,8 @@ inline bool isGfx1250Device()
 inline bool isDdaIpcArchDevice()
 {
     const std::string arch = currentDeviceArch();
-    return arch.find("gfx942") != std::string::npos || arch.find("gfx950") != std::string::npos;
+    return arch.find("gfx942") != std::string::npos || arch.find("gfx950") != std::string::npos
+           || arch.find("gfx120") != std::string::npos;
 }
 
 inline bool ddaLLTwoShotShapeOk(size_t count, int nRanks)

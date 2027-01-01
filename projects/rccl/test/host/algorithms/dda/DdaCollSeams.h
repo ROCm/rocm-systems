@@ -117,6 +117,7 @@ extern std::function<int(const ncclComm*)> g_rcclDdaFabricRsLL128Threads;
 extern std::function<size_t(const ncclComm*)> g_rcclDdaFabricRsLL128PeerMaxBytes;
 extern std::function<const struct rcclArchThresholds*(const ncclComm*)> g_rcclDdaFabricRsLL128ShapeTable;
 extern std::function<size_t(const ncclComm*)> g_rcclDdaIpcArTreeKernelCopyMaxBytes;
+extern std::function<size_t(const ncclComm*)> g_rcclDdaIpcArPushMinBytes;
 // The DDA IPC Simple launch rules; the default, null, keeps every IPC kernel on its default grid.
 extern std::function<const struct rcclArchThresholds*(const ncclComm*)> g_rcclDdaIpcGeomTable;
 extern std::function<bool(const ncclComm*, ncclDataType_t)> g_rcclDdaDatatypeSupported;

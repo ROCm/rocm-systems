@@ -54,6 +54,9 @@ static const rcclArchThresholds* DefaultDdaFabricRsLL128ShapeTable(const ncclCom
 static size_t DefaultDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
   return comm != nullptr && comm->archThresholds != nullptr ? comm->archThresholds->ddaArTreeKernelCopyMaxBytes : 0;
 }
+static size_t DefaultDdaIpcArPushMinBytes(const ncclComm* comm) {
+  return comm != nullptr && comm->archThresholds != nullptr ? comm->archThresholds->ddaArIpcPushMinBytes : 0;
+}
 // No table: every IPC Simple kernel keeps its default grid.
 static const rcclArchThresholds* DefaultDdaIpcGeomTable(const ncclComm*) { return nullptr; }
 static bool DefaultDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
@@ -88,6 +91,7 @@ std::function<size_t(const ncclComm*)> g_rcclDdaFabricRsLL128PeerMaxBytes = Defa
 std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaFabricRsLL128ShapeTable =
   DefaultDdaFabricRsLL128ShapeTable;
 std::function<size_t(const ncclComm*)> g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
+std::function<size_t(const ncclComm*)> g_rcclDdaIpcArPushMinBytes = DefaultDdaIpcArPushMinBytes;
 std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaIpcGeomTable = DefaultDdaIpcGeomTable;
 std::function<bool(const ncclComm*, ncclDataType_t)> g_rcclDdaDatatypeSupported = DefaultDdaDatatypeSupported;
 
@@ -118,6 +122,7 @@ const rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
   return g_rcclDdaFabricRsLL128ShapeTable(comm);
 }
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) { return g_rcclDdaIpcArTreeKernelCopyMaxBytes(comm); }
+size_t rcclDdaIpcArPushMinBytes(const ncclComm* comm) { return g_rcclDdaIpcArPushMinBytes(comm); }
 const rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm) { return g_rcclDdaIpcGeomTable(comm); }
 ASSERT_HOOK_MATCHES_PROD(g_rcclDdaIpcGeomTable, rcclDdaIpcGeomTable);
 bool rcclDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
@@ -143,6 +148,7 @@ void ResetDdaCollSeams() {
   g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
   g_rcclDdaFabricRsLL128ShapeTable = DefaultDdaFabricRsLL128ShapeTable;
   g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
+  g_rcclDdaIpcArPushMinBytes = DefaultDdaIpcArPushMinBytes;
   g_rcclDdaIpcGeomTable = DefaultDdaIpcGeomTable;
   g_rcclDdaDatatypeSupported = DefaultDdaDatatypeSupported;
 }

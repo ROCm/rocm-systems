@@ -46,6 +46,8 @@ constexpr auto kRendezvousTimeout = std::chrono::seconds(3);
 int64_t g_ddaEnable = 1;
 thread_local int t_rank = -1;
 int64_t g_addonDoneEventOrdering = 1;
+size_t g_pushMinBytes = 0;
+constexpr size_t kPushBytes = nccl_dda_detail::kDdaIpcPushBufferBytes;
 
 class SimBootstrap {
 public:
@@ -151,6 +153,7 @@ protected:
   void SetUp() override {
     g_ddaEnable = 1;
     g_addonDoneEventOrdering = 1;
+    g_pushMinBytes = 0;
     std::memset(allocTracker, 0, sizeof(allocTracker));
     for (int rank = 0; rank < kRanks; ++rank) {
       peerInfo_[rank].rank = rank;
@@ -181,7 +184,8 @@ protected:
   }
 
   void* allocate(size_t requested) {
-    const size_t bytes = requested == DDA_IPC_BUFFER_SIZE ? 64 : std::max<size_t>(requested, 64);
+    const bool standIn = requested == DDA_IPC_BUFFER_SIZE || requested == kPushBytes;
+    const size_t bytes = standIn ? 64 : std::max<size_t>(requested, 64);
     void* ptr = std::malloc(bytes);
     std::lock_guard<std::mutex> lock(memoryMu_);
     liveAllocations_.insert(ptr);
@@ -239,7 +243,8 @@ protected:
     kMailboxZero,
     kBarrierControlAlloc,
     kBarrierControlZero,
-    kZeroFillSync
+    kZeroFillSync,
+    kPushAlloc
   };
   static constexpr int kFailRank = 3;
   bool failsHere(Fail failure) const { return fail_ == failure && t_rank == kFailRank; }
@@ -356,7 +361,9 @@ protected:
   ScopedHook<hipError_t(void**, size_t, unsigned)> extMallocHook_{
     g_hipExtMallocWithFlags, [this](void** ptr, size_t size, unsigned) {
     const bool isScratch = size == DDA_IPC_BUFFER_SIZE;
-    if ((isScratch && failsHere(Fail::kScratchAlloc)) || (!isScratch && failsHere(Fail::kMailboxAlloc)) ||
+    const bool isPush = size == kPushBytes;
+    if ((isScratch && failsHere(Fail::kScratchAlloc)) || (isPush && failsHere(Fail::kPushAlloc)) ||
+        (!isScratch && !isPush && failsHere(Fail::kMailboxAlloc)) ||
         (size == dda::common::kIpcBarrierCtlBytes && failsHere(Fail::kBarrierControlAlloc))) {
       *ptr = nullptr;
       return hipErrorOutOfMemory;
@@ -562,6 +569,59 @@ TEST_F(DdaIpcLifecycleMicrotest, InitFailureAfterScratchAllocReleasesTheCount) {
     EXPECT_EQ(0u, allocTracker[rank].totalAlloc) << "rank " << rank;
     EXPECT_EQ(0u, allocTracker[rank].totalAllocSize) << "rank " << rank;
   }
+  EXPECT_TRUE(liveAllocations_.empty());
+}
+
+// The AllReduce push buffer is a third export: every peer maps it, destroy unmaps it, and fini frees it after.
+TEST_F(DdaIpcLifecycleMicrotest, PushBufferIsMappedEverywhereAndUnmappedBeforeItIsFreed) {
+  g_pushMinBytes = 16 * 1024;
+  initializeDdaIpcForAllRanks();
+  for (int rank = 0; rank < kRanks; ++rank) {
+    ASSERT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
+    ASSERT_NE(nullptr, comms_[rank]->ddaIpcBarrierState) << "rank " << rank;
+    EXPECT_NE(nullptr, comms_[rank]->ddaIpcBarrierState->pushBuf) << "rank " << rank;
+    EXPECT_NE(nullptr, comms_[rank]->ddaIpcBarrierState->pushPeerPtrsDev) << "rank " << rank;
+    EXPECT_EQ(2u, allocTracker[rank].totalAlloc) << "rank " << rank;
+    EXPECT_EQ(static_cast<uint64_t>(DDA_IPC_BUFFER_SIZE + kPushBytes), allocTracker[rank].totalAllocSize)
+      << "rank " << rank;
+  }
+  EXPECT_EQ(3 * kRanks * (kRanks - 1), openMappingCount());
+
+  closeDdaIpcPeerMappingsForAllRanks();
+  EXPECT_EQ(0, openMappingCount());
+  finalizeDdaIpcSerially();
+  EXPECT_EQ(0, bootstrap_.timeouts);
+  EXPECT_EQ(0, bootstrap_.desyncs);
+  EXPECT_EQ(0, earlyFrees_);
+  EXPECT_TRUE(liveAllocations_.empty());
+  for (int rank = 0; rank < kRanks; ++rank) {
+    EXPECT_EQ(ncclSuccess, finiResults_[rank]) << "rank " << rank;
+    EXPECT_EQ(0u, allocTracker[rank].totalAlloc) << "rank " << rank;
+  }
+}
+
+// One rank failing its push buffer turns the push tier off on every rank; the rest of DDA IPC stays up.
+TEST_F(DdaIpcLifecycleMicrotest, PushBufferAllocFailureOnOneRankDisablesThePushTierEverywhere) {
+  g_pushMinBytes = 16 * 1024;
+  fail_ = Fail::kPushAlloc;
+  initializeDdaIpcForAllRanks();
+  EXPECT_EQ(0, bootstrap_.timeouts);
+  EXPECT_EQ(0, bootstrap_.desyncs);
+  EXPECT_EQ(0, earlyFrees_);
+  EXPECT_EQ(0, importsOfFreedAllocations_);
+  for (int rank = 0; rank < kRanks; ++rank) {
+    EXPECT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
+    EXPECT_NE(nullptr, comms_[rank]->ddaScratch) << "rank " << rank;
+    ASSERT_NE(nullptr, comms_[rank]->ddaIpcBarrierState) << "rank " << rank;
+    EXPECT_EQ(nullptr, comms_[rank]->ddaIpcBarrierState->pushBuf) << "rank " << rank;
+    EXPECT_EQ(nullptr, comms_[rank]->ddaIpcBarrierState->pushPeerPtrsDev) << "rank " << rank;
+    EXPECT_EQ(1u, allocTracker[rank].totalAlloc) << "rank " << rank;
+  }
+  // Only the scratch and mailbox mappings remain.
+  EXPECT_EQ(2 * kRanks * (kRanks - 1), openMappingCount());
+  closeDdaIpcPeerMappingsForAllRanks();
+  finalizeDdaIpcSerially();
+  EXPECT_EQ(0, earlyFrees_);
   EXPECT_TRUE(liveAllocations_.empty());
 }
 
@@ -878,4 +938,8 @@ int64_t rcclParamDdaEnable() {
 
 int64_t rcclParamAddonDoneEventOrdering() {
   return g_addonDoneEventOrdering;
+}
+
+size_t rcclDdaIpcArPushMinBytes(const ncclComm*) {
+  return g_pushMinBytes;
 }

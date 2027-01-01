@@ -347,10 +347,11 @@ void runMixedProduction(bool capturing) {
   hipDeviceProp_t properties{};
   BANKED_HIP_REQUIRE(hipGetDeviceProperties(&properties, device));
   const bool supportedArch =
-    std::strncmp(properties.gcnArchName, "gfx942", 6) == 0 || std::strncmp(properties.gcnArchName, "gfx950", 6) == 0;
+    std::strncmp(properties.gcnArchName, "gfx942", 6) == 0 || std::strncmp(properties.gcnArchName, "gfx950", 6) == 0 ||
+    std::strncmp(properties.gcnArchName, "gfx120", 6) == 0;
   int allSupported = supportedArch ? 1 : 0;
   BANKED_MPI_REQUIRE(MPI_Allreduce(MPI_IN_PLACE, &allSupported, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD));
-  if (!allSupported) GTEST_SKIP() << "requires gfx942 or gfx950";
+  if (!allSupported) GTEST_SKIP() << "requires gfx942, gfx950, or gfx120x";
   std::printf("DEVICE rank=%d arch=%s pci=%s banked=%d\n", worldRank, properties.gcnArchName, busId, banked);
   ncclUniqueId identifier{};
   if (worldRank == 0) BANKED_NCCL_REQUIRE(ncclGetUniqueId(&identifier));

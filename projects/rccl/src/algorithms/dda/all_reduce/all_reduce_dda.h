@@ -99,4 +99,77 @@ __launch_bounds__(512)
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>(barrierAborted);
 }
 
+// Two-shot that only stores to peers. Over PCIe, concurrent peer loads are several times slower than peer stores
+// below a few MiB, so each rank stores slice s of its input into slot selfRank of rank s's push buffer, reduces its
+// own slice from its local buffer, and stores the result into slot selfRank of every peer's gather region. ipcbuffs
+// are the fine-grained push buffers (nccl_dda_detail::kDdaIpcPushBufferBytes): [0, count) scatter slots,
+// [count, 2 * count) gather slots.
+// Barrier 0 orders this call's stores after every peer left the previous kernel on the comm. A rank's buffer is
+// next stored to by a peer only after that peer passed the following call's barrier 0, which this rank reaches after
+// its final local copy, so no trailing barrier is needed. bf16 sums in fp32 and rounds once, as the flat kernel does.
+// kInPlace and kAligned as in ddaAllReduceFlatIpc.
+template <typename T, int NRANKS, bool kInPlace = false, bool kAligned = true>
+#if defined(USE_ROCM)
+__launch_bounds__(512)
+#endif
+  __global__ void ddaAllReduceTwoShotPushIpc(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
+                                             const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier) {
+  bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
+  const size_t countPerRank = count / NRANKS;
+  constexpr auto countPerThread = sizeof(uint4) / sizeof(T);
+  const auto gtIdx = blockDim.x * blockIdx.x + threadIdx.x;
+  const size_t idxStart = gtIdx * countPerThread;
+  const size_t idxStride = gridDim.x * blockDim.x * countPerThread;
+  const T* const src = kInPlace ? recvbuff : sendbuff;
+  T* const self = ipcbuffs[selfRank];
+
+  barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+
+  for (size_t idx = idxStart; idx < countPerRank; idx += idxStride) {
+#pragma unroll NRANKS
+    for (int i = 0; i < NRANKS; ++i) {
+      const int dst = (selfRank + i) % NRANKS;
+      *reinterpret_cast<uint4*>(&ipcbuffs[dst][selfRank * countPerRank + idx]) =
+        ddaUserLoadLine<kAligned>(&src[dst * countPerRank + idx]);
+    }
+  }
+
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+
+  for (size_t idx = idxStart; idx < countPerRank; idx += idxStride) {
+    uint4 vals[NRANKS];
+#pragma unroll
+    for (int r = 0; r < NRANKS; ++r) {
+      vals[r] = reinterpret_cast<const uint4*>(&self[r * countPerRank + idx])[0];
+    }
+    uint4 sum;
+    if constexpr (std::is_same<T, bf16>::value) {
+      sum = ddaSumBf16LinesFp32<NRANKS>(vals);
+    } else {
+      sum = vals[0];
+#pragma unroll
+      for (int r = 1; r < NRANKS; ++r) {
+        sum = vecElementAdd<T>(sum, vals[r]);
+      }
+    }
+    ddaUserStoreLine<kAligned>(&recvbuff[selfRank * countPerRank + idx], sum);
+#pragma unroll NRANKS
+    for (int i = 1; i < NRANKS; ++i) {
+      const int dst = (selfRank + i) % NRANKS;
+      *reinterpret_cast<uint4*>(&ipcbuffs[dst][count + selfRank * countPerRank + idx]) = sum;
+    }
+  }
+
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+
+  for (size_t idx = idxStart; idx < countPerRank; idx += idxStride) {
+#pragma unroll NRANKS
+    for (int i = 1; i < NRANKS; ++i) {
+      const int r = (selfRank + i) % NRANKS;
+      ddaUserStoreLine<kAligned>(&recvbuff[r * countPerRank + idx],
+                                 reinterpret_cast<const uint4*>(&self[count + r * countPerRank + idx])[0]);
+    }
+  }
+}
+
 } // namespace dda::common

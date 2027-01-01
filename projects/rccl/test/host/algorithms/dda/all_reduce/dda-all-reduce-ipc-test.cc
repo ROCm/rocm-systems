@@ -709,6 +709,107 @@ TEST_F(DdaAllReduceIpcDispatchTest, BankedScratchBanksTheFlatKernelOfTheDispatch
   EXPECT_EQ(kStagingBankPeerPtrsDev, launches_[0].ipcbuffs);
 }
 
+// Push tier: 16 KiB minimum, one block per 64 KiB, at most 8 blocks (the gfx120x table).
+class DdaAllReduceIpcPushTest : public DdaAllReduceIpcDispatchTest {
+ protected:
+  void SetUp() override {
+    DdaAllReduceIpcDispatchTest::SetUp();
+    table_.ddaArIpcPushMinBytes = 16 * 1024;
+    table_.ddaArIpcPushBlockBytes = 64 * 1024;
+    table_.ddaArIpcPushMaxBlocks = 8;
+    mock_.comm.archThresholds = &table_;
+    mock_.comm.ddaIpcBarrierState = PushBarrierState();
+    mock_.comm.ddaScratchBytes = 64u << 20;
+  }
+
+  static DdaIpcBarrierState* PushBarrierState() {
+    static DdaIpcBarrierState* const state = [] {
+      auto* s = new DdaIpcBarrierState();
+      std::memset(static_cast<void*>(&s->barrierHost), 0x3c, sizeof(s->barrierHost));
+      s->pushPeerPtrsDev = kPushPeerPtrsDev;
+      return s;
+    }();
+    return state;
+  }
+
+  template <typename T, bool kInPlace = false, bool kAligned = true>
+  static const void* Push() {
+    return reinterpret_cast<const void*>(&dda::common::ddaAllReduceTwoShotPushIpc<T, kDdaNranks, kInPlace, kAligned>);
+  }
+
+  static inline void* const kPushPeerPtrsDev = reinterpret_cast<void*>(0xB00);
+};
+
+TEST_F(DdaAllReduceIpcPushTest, RunsFromItsMinimumOnThePushBufferWithOneBlockPer64KiB) {
+  ASSERT_EQ(ncclSuccess, Run((16u << 10) / sizeof(float), ncclFloat32));
+  ASSERT_EQ(ncclSuccess, Run((256u << 10) / sizeof(float), ncclFloat32));
+  ASSERT_EQ(ncclSuccess, Run((1u << 20) / sizeof(uint16_t), ncclBfloat16));
+  ASSERT_EQ(ncclSuccess, RunInPlace((16u << 20) / sizeof(uint16_t), ncclFloat16));
+  ASSERT_EQ(4u, launches_.size());
+  EXPECT_EQ((Push<float>()), launches_[0].kernel);
+  EXPECT_EQ((Push<float>()), launches_[1].kernel);
+  EXPECT_EQ((Push<bf16>()), launches_[2].kernel);
+  EXPECT_EQ((Push<half, true>()), launches_[3].kernel);
+  EXPECT_EQ(1u, launches_[0].gridX);
+  EXPECT_EQ(4u, launches_[1].gridX);
+  EXPECT_EQ(8u, launches_[2].gridX);
+  EXPECT_EQ(8u, launches_[3].gridX);
+  for (const Launch& launch : launches_) {
+    EXPECT_EQ(512u, launch.blockX);
+    EXPECT_EQ(kPushPeerPtrsDev, launch.ipcbuffs);
+    EXPECT_TRUE(SameBarrier(PushBarrierState()->barrierHost, launch.barrier));
+  }
+  EXPECT_EQ(0, g_hipMemcpyAsyncCalls);
+  EXPECT_EQ(4u, ncclAllReduceDdaIpcBlocks(mock_.get(), (256u << 10) / sizeof(float), ncclFloat32));
+}
+
+// As for the other kernels, each rank picks the instance for the user buffers it touches; in place reads recvbuff only.
+TEST_F(DdaAllReduceIpcPushTest, AlignedInstanceFollowsTheBuffersThisRankTouches) {
+  void* const oddSend = reinterpret_cast<void*>(0x14);
+  void* const oddRecv = reinterpret_cast<void*>(0x28);
+  const size_t count = (64u << 10) / sizeof(float);
+  ASSERT_NE((Push<float, false, true>()), (Push<float, false, false>()));
+  EXPECT_EQ((Push<float, false, true>()), KernelFor(kSendbuff, kRecvbuff, count));
+  EXPECT_EQ((Push<float, false, false>()), KernelFor(oddSend, kRecvbuff, count));
+  EXPECT_EQ((Push<float, false, false>()), KernelFor(kSendbuff, oddRecv, count));
+  EXPECT_EQ((Push<float, true, true>()), KernelFor(kRecvbuff, kRecvbuff, count));
+  EXPECT_EQ((Push<float, true, false>()), KernelFor(oddRecv, oddRecv, count));
+  EXPECT_EQ(kPushPeerPtrsDev, launches_[0].ipcbuffs);
+}
+
+TEST_F(DdaAllReduceIpcPushTest, BelowTheMinimumTheFlatKernelRuns) {
+  ASSERT_EQ(ncclSuccess, Run((16u << 10) / sizeof(float) - 4, ncclFloat32));
+  ASSERT_EQ(1u, launches_.size());
+  EXPECT_EQ(Flat<float>(), launches_[0].kernel);
+  EXPECT_EQ(mock_.comm.ddaPeerPtrsDev, launches_[0].ipcbuffs);
+}
+
+// The kernel moves whole 16-byte vectors per rank slice and stages scatter and gather slots for the whole message.
+TEST_F(DdaAllReduceIpcPushTest, SlicesThatAreNotWholeVectorsOrMessagesPastHalfTheBufferFallBack) {
+  ASSERT_EQ(ncclSuccess, Run((32u << 10) / sizeof(float) + 4, ncclFloat32));   // count not a multiple of 8
+  ASSERT_EQ(ncclSuccess, Run(kFp32CountAtThreshold + kDdaNranks, ncclFloat32));  // 4-byte slices past the tree
+  const size_t pastHalf = nccl_dda_detail::kDdaIpcPushBufferBytes / 2 + 16 * kDdaNranks;
+  ASSERT_EQ(ncclSuccess, Run(pastHalf / sizeof(float), ncclFloat32));
+  ASSERT_EQ(3u, launches_.size());
+  EXPECT_EQ(Flat<float>(), launches_[0].kernel);
+  EXPECT_EQ(Tree<float>(), launches_[1].kernel);
+  EXPECT_EQ(Tree<float>(), launches_[2].kernel);
+}
+
+TEST_F(DdaAllReduceIpcPushTest, WithoutAPushBufferTheTreeRuns) {
+  mock_.comm.ddaIpcBarrierState = BarrierState();
+  ASSERT_EQ(ncclSuccess, Run((1u << 20) / sizeof(float), ncclFloat32));
+  ASSERT_EQ(1u, launches_.size());
+  EXPECT_EQ(Tree<float>(), launches_[0].kernel);
+}
+
+TEST_F(DdaAllReduceIpcPushTest, ATableMinimumOfZeroTurnsThePushTierOff) {
+  table_.ddaArIpcPushMinBytes = 0;
+  ASSERT_EQ(ncclSuccess, Run((1u << 20) / sizeof(float), ncclFloat32));
+  ASSERT_EQ(1u, launches_.size());
+  EXPECT_EQ(Tree<float>(), launches_[0].kernel);
+}
+
 // The rules key on the message bytes, not the element count; blocks 0 and sizes past the last rule keep the default.
 TEST_F(DdaAllReduceIpcDispatchTest, GeomRuleKeysOnMessageBytes) {
   SetGeomRules({{4u << 10, 0, 0}, {8u << 10, 4, 128}});
