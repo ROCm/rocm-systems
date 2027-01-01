@@ -1523,10 +1523,12 @@ testResult_t startColl(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
       void* sendwin = args->sendRegHandles[i];
       void* recvwin = args->recvRegHandles[i];
+      // Windows start at the unshifted base; -u moved sendbuffs/recvbuffs past it.
+      const size_t winShift = shift + (size_t)unalign * wordSize(type);
       CUDACHECK(cudaSetDevice(args->gpus[i]));
       TESTCHECK(args->collTest->runColl(
-            (void*)(in_place ? recvwin : sendwin), shift + (in_place ? args->sendInplaceOffset*rank : 0),
-            (void*)recvwin, shift + (in_place ? args->recvInplaceOffset*rank : 0),
+            (void*)(in_place ? recvwin : sendwin), winShift + (in_place ? args->sendInplaceOffset*rank : 0),
+            (void*)recvwin, winShift + (in_place ? args->recvInplaceOffset*rank : 0),
             count, type, op, root, (ncclComm_t)testDevComms(args, i), args->streams[i], deviceImpl, bias));
 #endif
     }
@@ -2634,8 +2636,9 @@ testResult_t threadInit(struct threadArgs* args) {
   for (int i=0; i<args->nGpus; i++) {
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,27,0)
     if (test_ncclVersion >= NCCL_VERSION(2,27,0) && (local_register == SYMMETRIC_REGISTER)) {
-      NCCLCHECK(ncclCommWindowRegister(args->comms[i], args->sendbuffs[i], args->maxbytes, (ncclWindow_t*)&args->sendRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
-      NCCLCHECK(ncclCommWindowRegister(args->comms[i], args->recvbuffs[i], args->maxbytes, (ncclWindow_t*)&args->recvRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
+      const size_t winBytes = args->maxbytes + 8 * (size_t)unalign;
+      NCCLCHECK(ncclCommWindowRegister(args->comms[i], args->sendbuffs[i], winBytes, (ncclWindow_t*)&args->sendRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
+      NCCLCHECK(ncclCommWindowRegister(args->comms[i], args->recvbuffs[i], winBytes, (ncclWindow_t*)&args->recvRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
     } else
 #endif
     {
@@ -3621,8 +3624,9 @@ testResult_t run() {
        if (bufferLayout == kLayoutDefault) {
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,27,0)
        if (test_ncclVersion >= NCCL_VERSION(2,27,0) && (local_register == SYMMETRIC_REGISTER)) {
-         NCCLCHECK(ncclCommWindowRegister(comms[i], sendbuffs[i], maxBytes, (ncclWindow_t*)&sendRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
-         NCCLCHECK(ncclCommWindowRegister(comms[i], recvbuffs[i], maxBytes, (ncclWindow_t*)&recvRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
+         const size_t winBytes = maxBytes + 8 * (size_t)unalign;
+         NCCLCHECK(ncclCommWindowRegister(comms[i], sendbuffs[i], winBytes, (ncclWindow_t*)&sendRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
+         NCCLCHECK(ncclCommWindowRegister(comms[i], recvbuffs[i], winBytes, (ncclWindow_t*)&recvRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
        } else
 #endif
        {
