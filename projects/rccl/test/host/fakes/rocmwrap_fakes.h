@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include <hip/hip_runtime_api.h>
@@ -42,7 +43,13 @@ struct CuMemExportRecorder : std::vector<CuMemExport> {
 
 extern int g_rocmLibraryInitCalls;
 
-// Resets the dmaBufSupported gate (pfn_hsa_amd_portable_export_dmabuf) to NULL, i.e. unsupported.
+// ncclIsCuMemPtr. Defaults to true.
+extern std::function<bool(void*)> g_ncclIsCuMemPtr;
+// ncclCuMemRangeMapping. Defaults to a mapping that starts at ptr and is size bytes long.
+extern std::function<bool(void*, size_t, void**, size_t*, uint64_t*)> g_ncclCuMemRangeMapping;
+bool DefaultCuMemRangeMapping(void* ptr, size_t size, void** base, size_t* baseSize, uint64_t* fdOffset);
+
+// Resets the dmaBufSupported gate to NULL (unsupported) and the two cuMem classifier hooks to their defaults.
 void ResetRocmWrapFakes();
 
 #endif  // RCCL_TEST_HOST_ROCMWRAP_FAKES_H_

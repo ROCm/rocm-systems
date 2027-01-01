@@ -442,6 +442,28 @@ TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_ThreeSegmentRangeSizesTheHandleFr
   ExpectEveryFdClosed();
 }
 
+// A range starting inside a mapping registers its first page at that page's offset in the handle's fd.
+TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_InteriorStartRegistersAtTheOffsetInTheHandle) {
+  constexpr uintptr_t kHead = 0x1100;
+  const uint64_t headPage = kHead & ~(static_cast<uintptr_t>(ncclOsGetPageSize()) - 1);
+  std::vector<uint64_t> offsets;
+  std::array<ibv_mr, 2> mrs{};
+  ScopedHook reg(g_ibvRegDmabufMr, [&](ibv_mr** out, ibv_pd*, uint64_t offset, size_t, uint64_t, int, int) {
+    *out = &mrs[offsets.size()];
+    offsets.push_back(offset);
+    return ncclSuccess;
+  });
+  ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
+  void* handle = nullptr;
+
+  ASSERT_EQ(IbMsegRegMrDmaBuf(&comm_, reinterpret_cast<void*>(kRangeBase + kHead), 2 * kRangeSegment - kHead,
+                              NCCL_PTR_CUDA, /*flags=*/0, /*fd=*/-1, &handle),
+            ncclSuccess);
+  EXPECT_EQ(offsets, (std::vector<uint64_t>{headPage, 0}));
+  EXPECT_EQ(IbMsegDeregMr(&comm_, handle), ncclSuccess);
+  ExpectEveryFdClosed();
+}
+
 // A host VMM range reports base 0, so each segment runs segSize bytes from where the walk stands.
 TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_BaseZeroRangeStepsBySegmentSize) {
   ScopedHook<hipError_t(hipDeviceptr_t*, size_t*, hipDeviceptr_t)> hostRange(
@@ -451,9 +473,10 @@ TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_BaseZeroRangeStepsBySegmentSize) 
         return hipSuccess;
       });
   std::array<ibv_mr, 2> mrs{};
-  int nReg = 0;
-  ScopedHook reg(g_ibvRegDmabufMr, [&](ibv_mr** out, ibv_pd*, uint64_t, size_t, uint64_t, int, int) {
-    *out = &mrs[nReg++];
+  std::vector<uint64_t> offsets;
+  ScopedHook reg(g_ibvRegDmabufMr, [&](ibv_mr** out, ibv_pd*, uint64_t offset, size_t, uint64_t, int, int) {
+    *out = &mrs[offsets.size()];
+    offsets.push_back(offset);
     return ncclSuccess;
   });
   ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
@@ -466,6 +489,7 @@ TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_BaseZeroRangeStepsBySegmentSize) 
   ASSERT_EQ(h->seg.nSegments, 2);
   EXPECT_EQ(h->seg.segOff[1] - h->seg.segOff[0], kRangeSegment);
   EXPECT_EQ(h->seg.segOff[2] - h->seg.segOff[1], kRangeSegment);
+  EXPECT_EQ(offsets, (std::vector<uint64_t>{0, 0}));
   EXPECT_EQ(fds_.size(), 2u);
   EXPECT_EQ(IbMsegDeregMr(&comm_, handle), ncclSuccess);
   ExpectEveryFdClosed();

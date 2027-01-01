@@ -68,6 +68,8 @@ static inline ncclResult_t rcclIbSegExportNext(const struct rcclIbSegWalkState* 
   if (fd < 0) {
     CUCHECK(cuMemGetHandleForAddressRange((void*)&fd, (CUdeviceptr)exportBase, exportLen,
                                           CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0));
+    // The fd covers the whole handle mapped at segBase, and the MR starts at exportBase.
+    if (segBase) e->fdOffset = exportBase - (uintptr_t)segBase;
     e->exported = true;
   }
   e->fd = fd;

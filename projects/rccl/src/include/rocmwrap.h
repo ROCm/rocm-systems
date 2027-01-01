@@ -250,6 +250,13 @@ extern int64_t ncclParamDmaBufEnable();
 // Handle type used for cuMemCreate()
 extern CUmemAllocationHandleType ncclCuMemHandleType;
 
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+// Whether ptr lies in a cuMem (VMM) allocation rather than in hipMalloc memory.
+bool ncclIsCuMemPtr(CUdeviceptr ptr);
+// Whether one cuMem mapping holds [ptr, ptr + size), which it returns with the fd offset of ptr's page.
+bool ncclCuMemRangeMapping(CUdeviceptr ptr, size_t size, CUdeviceptr* base, size_t* baseSize, uint64_t* fdOffset);
+#endif
+
 ncclResult_t rocmLibraryInit(void);
 
 extern int ncclCudaDriverVersionCache;

@@ -734,10 +734,17 @@ static void rcclRmaExportSingleSegDmaBuf(void* data, size_t size, int type, int*
   *fd = -1;
   *offset = 0;
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
-  if (!ncclCuMemEnable() || cuMemGetHandleForAddressRange((void*)fd, (CUdeviceptr)aligned, alignedSize,
-                                                          CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0) != CUDA_SUCCESS) {
+  CUdeviceptr segBase = 0;
+  size_t segSize = 0;
+  // Without the mapping the fd offset is unknown, so nothing is exported.
+  if (!ncclCuMemEnable() || CUPROBE(cuMemGetAddressRange(&segBase, &segSize, (CUdeviceptr)aligned)) != CUDA_SUCCESS ||
+      cuMemGetHandleForAddressRange((void*)fd, (CUdeviceptr)aligned, alignedSize, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
+                                    0) != CUDA_SUCCESS) {
     *fd = -1;
+    return;
   }
+  // The fd covers the whole handle mapped at segBase, and the MR starts at aligned.
+  if (segBase) *offset = aligned - (uintptr_t)segBase;
 #endif
 }
 
