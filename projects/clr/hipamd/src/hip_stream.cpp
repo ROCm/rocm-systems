@@ -24,16 +24,43 @@ void EraseIfPresent(Container& container, const Value& value) {
   }
 }
 
+// Removes an origin from the per-mode capture lists. It leaves g_allCapturingStreams in
+// Stream::EndCapture, together with the decision about what becomes of its graph.
 void EraseCaptureTracking(Stream* stream) {
   if (stream->GetCaptureMode() == hipStreamCaptureModeGlobal) {
     amd::ScopedLock lock(g_captureStreamsLock);
     EraseIfPresent(g_captureStreams, stream);
   }
-  {
-    amd::ScopedLock lock(g_streamSetLock);
-    EraseIfPresent(g_allCapturingStreams, stream);
-  }
   EraseIfPresent(tls.capture_streams_, stream);
+}
+
+// Destroying `graph` also destroys every graph nested in it through child graph nodes. Another
+// active capture may still be recording into one of them, e.g. its graph was moved into a node
+// of `graph`, or it captures into a graph embedded in `graph`. Each such graph is released from
+// its child graph node first, so it outlives `graph` as a standalone graph owned only by its
+// capture, which can then go on recording and end normally. The caller holds g_streamSetLock.
+void ReleaseNestedCaptureGraphsLocked(Graph* graph) {
+  std::unordered_set<Graph*> captureGraphs;
+  for (auto* stream : g_allCapturingStreams) {
+    Graph* captureGraph = stream->GetCaptureGraph();
+    if (captureGraph != nullptr && captureGraph != graph) {
+      captureGraphs.insert(captureGraph);
+    }
+  }
+  for (Graph* captureGraph : captureGraphs) {
+    // Walk up to `graph`. A capture graph nested in another capture graph on the way stays in
+    // place: it survives with that one, so it needs no release of its own.
+    for (Graph* g = captureGraph; g->GetOwningNode() != nullptr;) {
+      g = g->GetOwningNode()->GetParentGraph();
+      if (g == graph) {
+        (void)captureGraph->GetOwningNode()->ReleaseChildGraph();
+        break;
+      }
+      if (g == nullptr || captureGraphs.count(g) != 0) {
+        break;
+      }
+    }
+  }
 }
 }  // namespace
 
@@ -141,15 +168,34 @@ hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
   }
 
   // Only the origin holds the graph, so only the origin disposes of it. An invalidated capture
-  // can no longer produce a graph, so it is destroyed instead of handed back.
+  // can no longer produce a graph, so it is destroyed instead of handed back, unless a child
+  // graph node owns it: one it was moved into, before or during the capture, or one whose
+  // embedded graph was captured into. That node destroys it, keeping the captured nodes. A
+  // graph that another active capture records into is first released out of a destroyed one.
   hip::Graph* graph = nullptr;
+  std::unique_ptr<hip::Graph> discarded;
   if (originStream_) {
+    // Leaving g_allCapturingStreams and letting go of the graph happen under one hold of
+    // g_streamSetLock. The teardown of a capture graph that contains this one runs under the
+    // same lock, so it either still finds this capture registered and releases its graph from
+    // the child graph node first, or finds it gone after this capture has stopped using the
+    // graph. Either way the graph is never freed while this capture still holds it.
+    amd::ScopedLock lock(g_streamSetLock);
+    EraseIfPresent(g_allCapturingStreams, this);
     if (GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
-      captureGraph_.reset();
+      if (captureGraph_ != nullptr && captureGraph_->IsOwnedByNode()) {
+        (void)captureGraph_.release();
+      } else if (captureGraph_ != nullptr) {
+        ReleaseNestedCaptureGraphsLocked(captureGraph_.get());
+        discarded = std::move(captureGraph_);
+      }
     } else {
       graph = captureGraph_.release();
     }
   }
+  // No other active capture records into a graph nested in the discarded one any more, so it
+  // is destroyed outside the lock.
+  discarded.reset();
 
   {
     // This lock keeps captureStreams_ stable, because both JoinCapture and a participant's own
@@ -171,10 +217,29 @@ bool Stream::Create() { return create(); }
 
 // ================================================================================================
 void Stream::Destroy(hip::Stream* stream, bool forceDestroy) {
+  // Some paths destroy a stream that may still be capturing without going through
+  // hipStreamDestroy: a per-thread stream at thread exit, or hipDeviceReset. End the capture
+  // the same way, so a capture graph that a child graph node owns stays with that node rather
+  // than being deleted with the stream, and the stream leaves the capture-tracking lists.
+  stream->AbandonCapture();
   stream->device().removeFromActiveQueues(stream);
   stream->GetDevice()->RemoveStream(stream);
   stream->SetForceDestroy(forceDestroy);
   stream->release();
+}
+
+// ================================================================================================
+void Stream::AbandonCapture() {
+  if (GetCaptureStatus() == hipStreamCaptureStatusNone) {
+    return;
+  }
+  if (originStream_) {
+    SetCaptureStatus(hipStreamCaptureStatusInvalidated);
+    EraseCaptureTracking(this);
+  }
+  // EndCapture unregisters an origin from g_allCapturingStreams and removes a participant
+  // from its owner's set.
+  (void)EndCapture();
 }
 
 // ================================================================================================
@@ -543,13 +608,7 @@ hipError_t hipStreamDestroy(hipStream_t stream) {
     HIP_RETURN(hipErrorInvalidHandle);
   }
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
-  if (s->GetCaptureStatus() != hipStreamCaptureStatusNone) {
-    if (s->IsOriginStream()) {
-      s->SetCaptureStatus(hipStreamCaptureStatusInvalidated);
-    }
-    // EndCapture removes a participant from its owner's set itself.
-    (void)s->EndCapture();
-  }
+  s->AbandonCapture();
   s->GetDevice()->RemoveStreamFromPools(s);
 
   // Remove the stream from all capture-tracking lists.

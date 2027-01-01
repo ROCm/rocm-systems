@@ -66,7 +66,22 @@ static bool ihipGraphIsSelfOrDescendant(hip::Graph* dst, hip::Graph* src) {
 }
 
 //! True when an active stream capture, including an invalidated one not yet ended, records
-//! into `graph`. The capturing stream owns that graph until the capture ends.
+//! into `graph` or into a graph nested in it through child graph nodes. Destroying `graph`
+//! would free the capture's graph under it, so hipGraphDestroy and hipGraphDestroyNode
+//! reject it until the capture ends.
+static bool ihipGraphHasActiveCapture(hip::Graph* graph) {
+  amd::ScopedLock lock(g_streamSetLock);
+  for (auto stream : g_allCapturingStreams) {
+    hip::Graph* captureGraph = stream->GetCaptureGraph();
+    if (captureGraph != nullptr && ihipGraphIsSelfOrDescendant(captureGraph, graph)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+//! True when an active stream capture, including an invalidated one not yet ended, records
+//! into `graph` itself. The capturing stream owns that graph until the capture ends.
 static bool ihipGraphIsActiveCaptureGraph(hip::Graph* graph) {
   amd::ScopedLock lock(g_streamSetLock);
   for (auto stream : g_allCapturingStreams) {
@@ -1480,10 +1495,14 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
     HIP_RETURN(hipErrorInvalidValue);
   }
   hip::Graph* g = reinterpret_cast<hip::Graph*>(graph);
-  // A capturing stream owns the graph it records into until the capture ends, and a moved
-  // graph is already owned by its parent, so capturing into one is not supported.
-  if (!hip::Graph::isGraphValid(g) || g->IsMovedIntoNode()) {
+  // A moved graph can be captured into: its parent keeps owning it (see Stream::EndCapture).
+  if (!hip::Graph::isGraphValid(g)) {
     HIP_RETURN(hipErrorInvalidValue);
+  }
+  // Each capture owns the graph it records into, so a second capture into the same graph
+  // would destroy it twice. CUDA rejects it with the same error.
+  if (ihipGraphIsActiveCaptureGraph(g)) {
+    HIP_RETURN(hipErrorIllegalState);
   }
   const std::vector<Node> nodes = g->GetNodes();
   for (auto& node : nodes) {
@@ -1539,11 +1558,8 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
     amd::ScopedLock lock(g_captureStreamsLock);
     g_captureStreams.erase(std::find(g_captureStreams.begin(), g_captureStreams.end(), s));
   }
-  {
-    amd::ScopedLock lock(g_streamSetLock);
-    g_allCapturingStreams.erase(
-        std::find(g_allCapturingStreams.begin(), g_allCapturingStreams.end(), s));
-  }
+  // The stream stays in g_allCapturingStreams until EndCapture, so the teardown of a capture
+  // graph that contains this one keeps treating this graph as in use while it is ended here.
   // If capture was invalidated, due to a violation of the rules of stream capture
   if (s->GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
     // Reset capture state to None so the stream is usable after a failed capture. An
@@ -1596,9 +1612,9 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
   }
 
   // end capture on all streams/events part of graph capture, which yields the graph the caller
-  // now owns
+  // now owns. A capture invalidated while it was being ended yields no graph.
   *pGraph = s->EndCapture();
-  return hipSuccess;
+  return (*pGraph != nullptr) ? hipSuccess : hipErrorStreamCaptureInvalidated;
 }
 
 hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t* pGraph) {
@@ -1642,6 +1658,9 @@ hipError_t hipGraphDestroy(hipGraph_t graph) {
   }
   if (g->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (ihipGraphHasActiveCapture(g)) {
+    HIP_RETURN(hipErrorIllegalState);
   }
   delete g;
   HIP_RETURN(hipSuccess);
@@ -2737,6 +2756,10 @@ hipError_t hipGraphDestroyNode(hipGraphNode_t node) {
   if (n->GetType() == hipGraphNodeTypeMemAlloc || n->GetType() == hipGraphNodeTypeMemFree) {
     HIP_RETURN(hipErrorNotSupported);
   }
+  // A child graph node destroys its graph, which an active capture may be recording into.
+  if (n->GetType() == hipGraphNodeTypeGraph && ihipGraphHasActiveCapture(n->GetChildGraph())) {
+    HIP_RETURN(hipErrorIllegalState);
+  }
   // Remove the node from graph should takecare of updating edges of parent and deps of child nodes
   // as part of graph node destructor
   n->GetParentGraph()->RemoveNode(n);
@@ -3739,11 +3762,11 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       // MOVE takes the caller's graph object itself, so it is only legal for a standalone
       // graph that is not already owned by a node, and only when it is not the destination
       // and does not already contain it. CLONE copies the graph before the node is inserted,
-      // so it is unrestricted: cloning a graph into itself embeds a snapshot of it.
-      // A graph that an active capture records into is owned by the capturing stream until
-      // the capture ends, so it cannot be moved either.
+      // so it is unrestricted: cloning a graph into itself embeds a snapshot of it. A graph
+      // that an active capture records into can be moved: the capture keeps recording into
+      // it, and the node owns it from then on (see Stream::EndCapture).
       if (ownership == hipGraphChildGraphOwnershipMove &&
-          (childGraph->IsOwnedByNode() || ihipGraphIsActiveCaptureGraph(childGraph) ||
+          (childGraph->IsOwnedByNode() ||
            ihipGraphIsSelfOrDescendant(reinterpret_cast<hip::Graph*>(graph), childGraph))) {
         HIP_RETURN(hipErrorInvalidValue);
       }

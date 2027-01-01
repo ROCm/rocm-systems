@@ -3013,6 +3013,103 @@ HIP_TEST_CASE(Unit_hipStreamBeginCapture_MultiThread_SharedGraph) {
   }
 }
 
+#if HT_AMD || (HT_NVIDIA && CUDA_VERSION >= 12030)
+/**
+ * Test Description
+ * ------------------------
+ *    - A second stream cannot begin capturing into a graph that another stream is already
+ * capturing into: hipStreamBeginCaptureToGraph returns hipErrorIllegalState and leaves the
+ * second stream not capturing, while the first capture goes on and ends normally. Once it
+ * has ended, the second stream can capture into the graph.
+ * Test source
+ * ------------------------
+ *    - catch\unit\graph\hipStreamBeginCapture.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Negative_SameGraphFromTwoStreams) {
+  StreamsGuard streams(2);
+  hipGraph_t graph;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+
+  HIP_CHECK(hipStreamBeginCaptureToGraph(streams[0], graph, nullptr, nullptr, 0,
+                                         hipStreamCaptureModeRelaxed));
+  HIP_CHECK_ERROR(hipStreamBeginCaptureToGraph(streams[1], graph, nullptr, nullptr, 0,
+                                               hipStreamCaptureModeRelaxed),
+                  hipErrorIllegalState);
+  static_cast<void>(hipGetLastError());
+  hipStreamCaptureStatus captureStatus = hipStreamCaptureStatusActive;
+  HIP_CHECK(hipStreamIsCapturing(streams[1], &captureStatus));
+  REQUIRE(captureStatus == hipStreamCaptureStatusNone);
+
+  // The first capture is unaffected.
+  HIP_CHECK(hipStreamIsCapturing(streams[0], &captureStatus));
+  REQUIRE(captureStatus == hipStreamCaptureStatusActive);
+  dummyKernel<<<1, 1, 0, streams[0]>>>();
+  HIP_CHECK(hipGetLastError());
+  hipGraph_t captured = nullptr;
+  HIP_CHECK(hipStreamEndCapture(streams[0], &captured));
+  REQUIRE(captured == graph);
+
+  // With the first capture over, the graph can be captured into again.
+  HIP_CHECK(hipStreamBeginCaptureToGraph(streams[1], graph, nullptr, nullptr, 0,
+                                         hipStreamCaptureModeRelaxed));
+  dummyKernel<<<1, 1, 0, streams[1]>>>();
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipStreamEndCapture(streams[1], &captured));
+  REQUIRE(captured == graph);
+  size_t numNodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &numNodes));
+  REQUIRE(numNodes == 2);
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+#endif
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Streams that are capturing are destroyed mid-capture from several threads at once.
+ * Destroying a capturing stream invalidates and ends its capture and destroys its graph,
+ * while the other threads' teardowns scan the captures still in progress. No teardown may
+ * reach a graph that another thread is destroying, and every stream ends up destroyed.
+ * Test source
+ * ------------------------
+ *    - catch\unit\graph\hipStreamBeginCapture.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_DestroyCapturingStreamsConcurrently) {
+  constexpr int kThreads = 4;
+  constexpr int kIterations = 100;
+  for (int iteration = 0; iteration < kIterations; ++iteration) {
+    std::vector<hipStream_t> streams(kThreads);
+    for (auto& stream : streams) {
+      HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+      HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeRelaxed));
+      dummyKernel<<<1, 1, 0, stream>>>();
+      HIP_CHECK(hipGetLastError());
+    }
+    std::atomic<int> ready{0};
+    std::vector<std::thread> threads;
+    for (auto stream : streams) {
+      threads.emplace_back([stream, &ready] {
+        // Start all destroys together so their teardowns overlap.
+        ready.fetch_add(1);
+        while (ready.load() < kThreads) {
+          std::this_thread::yield();
+        }
+        HIP_CHECK_THREAD(hipStreamDestroy(stream));
+      });
+    }
+    for (auto& thread : threads) {
+      thread.join();
+    }
+    HIP_CHECK_THREAD_FINALIZE();
+  }
+}
+
 /**
  * End doxygen group GraphTest.
  * @}
