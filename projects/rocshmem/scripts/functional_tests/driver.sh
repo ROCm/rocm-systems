@@ -411,11 +411,15 @@ ExecTest_SLR() {
     cmd=()
   fi
 
+  # Select executable: device_bitcode tests use the dedicated bitcode tester
+  local _exec_app="$APP"
+  [[ "$TEST_NAME" == "device_bitcode" ]] && _exec_app="$BITCODE_APP"
+
   # Add environment variables and application
   if (( NUM_WF > 0 )); then
-    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" --num-wf "$NUM_WF" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap})
+    cmd+=("env" "${env_vars[@]}" "$_exec_app" -a "$TEST_NUM" -w "$NUM_WG" --num-wf "$NUM_WF" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap})
   else
-    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" -z "$NUM_THREADS" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap})
+    cmd+=("env" "${env_vars[@]}" "$_exec_app" -a "$TEST_NUM" -w "$NUM_WG" -z "$NUM_THREADS" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap})
   fi
 
   if [[ "" != "$MAX_MSG_SIZE" ]]
@@ -568,13 +572,17 @@ ExecTest_MPI() {
         ${HOSTFILE:+--hostfile "$HOSTFILE"}
         --map-by numa
       )
+  # Select executable: device_bitcode tests use the dedicated bitcode tester
+  local _exec_app="$APP"
+  [[ "$TEST_NAME" == "device_bitcode" ]] && _exec_app="$BITCODE_APP"
+
   # Construct Test Command
   if (( NUM_WF > 0 )); then
     TEST_LOG_NAME="$TEST_NAME"_n"$NUM_RANKS"_w"$NUM_WG"_wf"$NUM_WF"
-    cmd+=( "$APP" -a "$TEST_NUM" -w "$NUM_WG" --num-wf "$NUM_WF" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap} ${ROCSHMEM_TEST_ARGS:-} )
+    cmd+=( "$_exec_app" -a "$TEST_NUM" -w "$NUM_WG" --num-wf "$NUM_WF" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap} ${ROCSHMEM_TEST_ARGS:-} )
   else
     TEST_LOG_NAME="$TEST_NAME"_n"$NUM_RANKS"_w"$NUM_WG"_z"$NUM_THREADS"
-    cmd+=( "$APP" -a "$TEST_NUM" -w "$NUM_WG" -z "$NUM_THREADS" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap} ${ROCSHMEM_TEST_ARGS:-} )
+    cmd+=( "$_exec_app" -a "$TEST_NUM" -w "$NUM_WG" -z "$NUM_THREADS" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap} ${ROCSHMEM_TEST_ARGS:-} )
   fi
   if [[ "" != "$MAX_MSG_SIZE" ]]
   then
@@ -1277,7 +1285,9 @@ ValidateInput() {
     echo "This script must be run with at least 3 arguments."
     echo "Usage: ${0} <executable> <test_suite | test_name | test_config> <log_dir> [hostfile]"
     echo
-    echo "    <executable>  : path to the tester executable"
+    echo "    <executable>  : path to the tester executable (rocshmem_functional_tests)"
+    echo "                    Set ROCSHMEM_BITCODE_APP to override the bitcode tester path"
+    echo "                    (defaults to rocshmem_bitcode_tests next to <executable>)"
     echo "    <test_suite>  : test suite to run, e.g. 'all', 'rma', or 'put'"
     echo "    <test_name>   : name of test to run, e.g. 'putnbi' or 'amo_fadd'"
     echo "    <test_config> : quoted test configuration to run, in the format"
@@ -1385,6 +1395,9 @@ APP=${_POSITIONAL[0]:-}
 TEST=${_POSITIONAL[1]:-}
 LOG_DIR=${_POSITIONAL[2]:-}
 HOSTFILE=${_POSITIONAL[3]:-}
+
+# rocshmem_bitcode_tests lives next to APP; override with ROCSHMEM_BITCODE_APP if needed.
+BITCODE_APP=${ROCSHMEM_BITCODE_APP:-$(dirname "$APP")/rocshmem_bitcode_tests}
 
 DRIVER_RETURN_STATUS=0
 FAILED_TESTS=()  # Array to store failed test parameters

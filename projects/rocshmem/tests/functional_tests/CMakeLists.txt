@@ -28,7 +28,15 @@ cmake_minimum_required(VERSION 3.16.3 FATAL_ERROR)
 # PROJECT
 ###############################################################################
 include(${CMAKE_SOURCE_DIR}/cmake/setup_project.cmake)
-project(rocshmem_functional_tests VERSION 1.0.0 LANGUAGES CXX)
+project(rocshmem_functional_tests VERSION 1.0.0 LANGUAGES CXX HIP)
+
+# Propagate GPU_TARGETS to CMAKE_HIP_ARCHITECTURES so that bitcode_hip_init.hip
+# (the dummy kernel that establishes a HIP device context in rocshmem_bitcode_tests)
+# is compiled for the same arch as the rest of the build.
+if(GPU_TARGETS AND NOT CMAKE_HIP_ARCHITECTURES)
+  string(REPLACE ";" ";" _hip_archs "${GPU_TARGETS}")
+  set(CMAKE_HIP_ARCHITECTURES ${_hip_archs})
+endif()
 
 # ASAN option (if not already defined by parent project)
 option(ASAN "Enable AddressSanitizer" ${ASAN})
@@ -70,7 +78,6 @@ target_sources(
     wavefront_primitives.cpp
     flood_tester.cpp
     flood_amo_tester.cpp
-    device_bitcode_tester.cpp
     library_info_tester.cpp
     buffer_register_symmetric_tester.cpp
     fence_ordering_tester.cpp
@@ -80,6 +87,7 @@ target_sources(
     host_rma_tester.cpp
     tile_broadcast_tester.cpp
     tile_allgather_tester.cpp
+    device_bitcode_tester.cpp
     $<$<BOOL:${USE_GDA}>:qp_ping_pong_tester.cpp>
     $<$<BOOL:${USE_GDA}>:qp_put_nbi_tester.cpp>
     $<$<BOOL:${USE_SDMA}>:sdma_ping_pong_tester.cpp>
@@ -146,7 +154,59 @@ target_link_options(
 
 ###############################################################################
 # DEVICE BITCODE TESTER (put/get via HSACO + rocshmem_hipmodule_init)
+# Separate executable that serves as an isolated correctness gate for the JIT
+# bitcode workflow. Links roc::rocshmem (host+device): librocshmem_host.so
+# references device kernels as function pointers (collective ops), so the
+# device lib must be present at load time even though rocshmem_hipmodule_init
+# itself lives in the host lib via the registry pattern and does not call
+# hipGetSymbolAddress on the main executable's device image.
+# Separation from rocshmem_functional_tests means a device-kernel regression
+# in that test suite cannot mask a bitcode-path failure.
 ###############################################################################
+add_executable(rocshmem_bitcode_tests "")
+
+target_include_directories(
+  rocshmem_bitcode_tests
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_sources(
+  rocshmem_bitcode_tests
+  PRIVATE
+    bitcode_main.cpp
+    bitcode_tester_base.cpp
+    device_bitcode_tester.cpp
+    tester_arguments.cpp
+    bitcode_hip_init.hip
+)
+
+if (BUILD_TESTS_ONLY)
+  target_include_directories(
+    rocshmem_bitcode_tests
+    PRIVATE
+      $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}>
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../src>
+  )
+endif()
+
+target_compile_definitions(
+  rocshmem_bitcode_tests
+  PRIVATE
+    $<$<TARGET_EXISTS:PMIx::pmix>:HAVE_PMIX=1>
+)
+
+target_link_libraries(
+  rocshmem_bitcode_tests
+  PRIVATE
+    roc::rocshmem_host
+    hip::device
+    $<TARGET_NAME_IF_EXISTS:MPI::MPI_CXX>
+    $<TARGET_NAME_IF_EXISTS:PMIx::pmix>
+)
+
+install(TARGETS rocshmem_bitcode_tests COMPONENT tests RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
 include(${CMAKE_CURRENT_SOURCE_DIR}/CMakeDeviceBitcodeTester.cmake)
 
 ###############################################################################

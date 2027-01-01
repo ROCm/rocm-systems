@@ -35,17 +35,6 @@
 
 namespace rocshmem {
 
-__host__ IPCContext::IPCContext(Backend* b, unsigned int ctx_id) : Context(b) {
-  IPCBackend* backend{static_cast<IPCBackend*>(b)};
-  ipcImpl_.initFrom(b->ipcImpl);
-  ipcImpl_.assignSdmaChannel(ctx_id);
-
-  barrier_sync         = backend->barrier_sync;
-  fence_pool           = backend->fence_pool;
-  wrk_sync_pool_bases_ = backend->get_wrk_sync_bases();
-  ctx_id_              = ctx_id;
-}
-
 __device__ void IPCContext::putmem(void* dest, const void* source, size_t nelems, int pe) {
   char* remote = ipcImpl_.ipcPeerPtr(dest, pe);
   ipcImpl_.ipcCopy<MemcpyKind::PutBlocking>(remote, const_cast<void*>(source), nelems, pe);
@@ -297,6 +286,25 @@ __device__ int IPCContext::tile_collective_wait([[maybe_unused]] rocshmem_team_t
                                                 [[maybe_unused]] uint64_t flags) {
   LOGD_WARN("Tile API not implemented for IPC backend");
   return ROCSHMEM_ERROR;
+}
+
+__device__ bool IPCBackend::create_ctx([[maybe_unused]] int64_t options, rocshmem_ctx_t* ctx) {
+  IPCContext* ctx_{nullptr};
+
+  auto pop_result = ctx_free_list.get()->pop_front();
+  if (!pop_result.success) {
+    return false;
+  }
+  ctx_ = pop_result.value;
+
+  ctx->ctx_opaque = ctx_;
+
+  ctx_->tinfo = reinterpret_cast<TeamInfo*>(ctx->team_opaque);
+  return true;
+}
+
+__device__ void IPCBackend::destroy_ctx(rocshmem_ctx_t* ctx) {
+  ctx_free_list.get()->push_back(static_cast<IPCContext*>(ctx->ctx_opaque));
 }
 
 }  // namespace rocshmem

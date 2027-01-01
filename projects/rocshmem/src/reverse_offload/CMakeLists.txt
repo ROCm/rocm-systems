@@ -25,13 +25,20 @@
 ###############################################################################
 # ADD ROCSHMEM TARGET FOR FILES IN CURRENT DIRECTORY
 ###############################################################################
+# Host-only RO sources
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_host
   PRIVATE
     backend_ro.cpp
-    context_ro_device.cpp
     context_ro_host.cpp
     mpi_transport.cpp
-    queue.cpp
     ro_net_team.cpp
+)
+
+# Device-capable RO sources (create_ctx/destroy_ctx and all __device__ context methods)
+target_sources(
+  rocshmem_device
+  PRIVATE
+    context_ro_device.cpp
+    queue.cpp
 )

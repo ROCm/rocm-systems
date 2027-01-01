@@ -48,6 +48,7 @@
 #include "backend_bc.hpp"
 #include "constmem.hpp"
 #include "context_incl.hpp"
+#include "kernel_launchers.hpp"
 #include "team.hpp"
 #include "templates.hpp"
 #include "log.hpp"
@@ -106,6 +107,276 @@ extern "C" __constant__ rocshmem_team_t
     __attribute__((visibility("default"), used)) ROCSHMEM_TEAM_SHARED = nullptr;
 }  // namespace device
 
+__host__ void rocshmem_device_sym_ptrs_init() {
+  static bool done = false;
+  if (done)
+    return;
+  done = true;
+  // The HIP C API (hipMemcpyToSymbol, hipMemcpyFromSymbol, hipGetSymbolAddress)
+  // expects the host-side shadow variable address, i.e. (const void*)&X.
+  // HIP_SYMBOL(X) on AMD expands to (X), not (const void*)&X — only the C++
+  // template wrappers apply the implicit & internally.  We take the address
+  // explicitly here so the host lib can call the C API with stored pointers.
+  rocshmem_register_device_sym_ptrs(static_cast<const void*>(&ROCSHMEM_CTX_DEFAULT),
+                                    static_cast<const void*>(&device::ROCSHMEM_TEAM_WORLD),
+                                    static_cast<const void*>(&device::ROCSHMEM_TEAM_SHARED),
+                                    static_cast<const void*>(&constmem));
+}
+
+// ---------------------------------------------------------------------------
+// Host-callable wrappers for non-template on-stream kernels.
+// These are static so they don't add external symbols to the device lib.
+// rocshmem_kernel_ptrs_init() registers them in the host lib's KernelLaunchers
+// table, letting host.cpp call them through function pointers instead of
+// directly — removing the kernel stub undefined symbols from librocshmem_host.so.
+// ---------------------------------------------------------------------------
+
+static __host__ void _launch_barrier_all(hipStream_t s) {
+  rocshmem_barrier_all_kernel<<<1, 1, 0, s>>>();
+}
+
+static __host__ void _launch_barrier(rocshmem_team_t team, hipStream_t s) {
+  rocshmem_barrier_kernel<<<1, 1, 0, s>>>(team);
+}
+
+static __host__ void _launch_quiet(hipStream_t s) {
+  rocshmem_quiet_kernel<<<1, 1, 0, s>>>();
+}
+
+static __host__ void _launch_sync_all(hipStream_t s) {
+  rocshmem_sync_all_kernel<<<1, 1, 0, s>>>();
+}
+
+static __host__ void _launch_team_sync(rocshmem_team_t team, hipStream_t s) {
+  rocshmem_team_sync_kernel<<<1, 1, 0, s>>>(team);
+}
+
+static __host__ void _launch_signal_add(uint64_t* sig_addr, uint64_t signal, int pe,
+                                        hipStream_t s) {
+  rocshmem_signal_add_kernel<<<1, 1, 0, s>>>(sig_addr, signal, pe);
+}
+
+static __host__ void _launch_signal_set(uint64_t* sig_addr, uint64_t signal, int pe,
+                                        hipStream_t s) {
+  rocshmem_signal_set_kernel<<<1, 1, 0, s>>>(sig_addr, signal, pe);
+}
+
+static __host__ void _launch_signal_wait_until(uint64_t* sig_addr, int cmp, uint64_t cmp_value,
+                                               hipStream_t s) {
+  rocshmem_signal_wait_until_kernel<<<dim3(1), dim3(1), 0, s>>>(sig_addr, cmp, cmp_value);
+}
+
+static __host__ void _launch_alltoallmem(rocshmem_team_t team, void* dest, const void* source,
+                                         size_t nelems, size_t lds_bytes, hipStream_t s) {
+  int opt = 0, grid = 0;
+  CHECK_HIP(
+      hipOccupancyMaxPotentialBlockSize(&grid, &opt, rocshmem_alltoallmem_kernel, lds_bytes, 0));
+  int nthreads = (opt > static_cast<int>(nelems)) ? static_cast<int>(nelems) : opt;
+  rocshmem_alltoallmem_kernel<<<dim3(1), dim3(nthreads), lds_bytes, s>>>(team, dest, source,
+                                                                         nelems);
+}
+
+static __host__ void _launch_broadcastmem(rocshmem_team_t team, void* dest, const void* source,
+                                          size_t nelems, int pe_root, size_t lds_bytes,
+                                          hipStream_t s) {
+  int opt = 0, grid = 0;
+  CHECK_HIP(
+      hipOccupancyMaxPotentialBlockSize(&grid, &opt, rocshmem_broadcastmem_kernel, lds_bytes, 0));
+  int nthreads = (opt > static_cast<int>(nelems)) ? static_cast<int>(nelems) : opt;
+  rocshmem_broadcastmem_kernel<<<dim3(1), dim3(nthreads), lds_bytes, s>>>(team, dest, source,
+                                                                          nelems, pe_root);
+}
+
+static __host__ void _launch_getmem(void* dest, const void* source, size_t nelems, int pe,
+                                    size_t lds_bytes, hipStream_t s) {
+  int opt = 0, grid = 0;
+  CHECK_HIP(hipOccupancyMaxPotentialBlockSize(&grid, &opt, rocshmem_getmem_kernel, lds_bytes, 0));
+  int nthreads = (opt > static_cast<int>(nelems)) ? static_cast<int>(nelems) : opt;
+  rocshmem_getmem_kernel<<<dim3(1), dim3(nthreads), lds_bytes, s>>>(dest, source, nelems, pe);
+}
+
+static __host__ void _launch_putmem(void* dest, const void* source, size_t nelems, int pe,
+                                    size_t lds_bytes, hipStream_t s) {
+  int opt = 0, grid = 0;
+  CHECK_HIP(hipOccupancyMaxPotentialBlockSize(&grid, &opt, rocshmem_putmem_kernel, lds_bytes, 0));
+  int nthreads = (opt > static_cast<int>(nelems)) ? static_cast<int>(nelems) : opt;
+  rocshmem_putmem_kernel<<<dim3(1), dim3(nthreads), lds_bytes, s>>>(dest, source, nelems, pe);
+}
+
+static __host__ void _launch_putmem_signal(void* dest, const void* source, size_t nelems,
+                                           uint64_t* sig_addr, uint64_t signal, int sig_op, int pe,
+                                           size_t lds_bytes, hipStream_t s) {
+  int opt = 0, grid = 0;
+  CHECK_HIP(
+      hipOccupancyMaxPotentialBlockSize(&grid, &opt, rocshmem_putmem_signal_kernel, lds_bytes, 0));
+  int nthreads = (opt > static_cast<int>(nelems)) ? static_cast<int>(nelems) : opt;
+  rocshmem_putmem_signal_kernel<<<dim3(1), dim3(nthreads), lds_bytes, s>>>(
+      dest, source, nelems, sig_addr, signal, sig_op, pe);
+}
+
+static __host__ hipError_t _launch_reduce_on_stream(rocshmem_team_t team, void* dest,
+                                                    const void* src, int nreduce, int type_id,
+                                                    ROCSHMEM_OP op, hipStream_t stream) {
+#define LAUNCH_REDUCE(T, Op)                                                                     \
+  do {                                                                                           \
+    int opt = 0, grid = 0;                                                                       \
+    CHECK_HIP(hipOccupancyMaxPotentialBlockSize(&grid, &opt,                                     \
+                                                rocshmem_reduce_on_stream_kernel<T, Op>, 0, 0)); \
+    int nt = (opt > nreduce) ? nreduce : opt;                                                    \
+    rocshmem_reduce_on_stream_kernel<T, Op><<<dim3(1), dim3(nt), 0, stream>>>(                   \
+        team, static_cast<T*>(dest), static_cast<const T*>(src), nreduce);                       \
+    return hipGetLastError();                                                                    \
+  } while (0)
+
+  switch (type_id) {
+  case 0: /* int */
+    switch (op) {
+    case ROCSHMEM_SUM:
+      LAUNCH_REDUCE(int, ROCSHMEM_SUM);
+    case ROCSHMEM_MAX:
+      LAUNCH_REDUCE(int, ROCSHMEM_MAX);
+    case ROCSHMEM_MIN:
+      LAUNCH_REDUCE(int, ROCSHMEM_MIN);
+    case ROCSHMEM_PROD:
+      LAUNCH_REDUCE(int, ROCSHMEM_PROD);
+    case ROCSHMEM_AND:
+      LAUNCH_REDUCE(int, ROCSHMEM_AND);
+    case ROCSHMEM_OR:
+      LAUNCH_REDUCE(int, ROCSHMEM_OR);
+    case ROCSHMEM_XOR:
+      LAUNCH_REDUCE(int, ROCSHMEM_XOR);
+    default:
+      break;
+    }
+    break;
+  case 1: /* long */
+    switch (op) {
+    case ROCSHMEM_SUM:
+      LAUNCH_REDUCE(long, ROCSHMEM_SUM);
+    case ROCSHMEM_MAX:
+      LAUNCH_REDUCE(long, ROCSHMEM_MAX);
+    case ROCSHMEM_MIN:
+      LAUNCH_REDUCE(long, ROCSHMEM_MIN);
+    case ROCSHMEM_PROD:
+      LAUNCH_REDUCE(long, ROCSHMEM_PROD);
+    case ROCSHMEM_AND:
+      LAUNCH_REDUCE(long, ROCSHMEM_AND);
+    case ROCSHMEM_OR:
+      LAUNCH_REDUCE(long, ROCSHMEM_OR);
+    case ROCSHMEM_XOR:
+      LAUNCH_REDUCE(long, ROCSHMEM_XOR);
+    default:
+      break;
+    }
+    break;
+  case 2: /* long long */
+    switch (op) {
+    case ROCSHMEM_SUM:
+      LAUNCH_REDUCE(long long, ROCSHMEM_SUM);
+    case ROCSHMEM_MAX:
+      LAUNCH_REDUCE(long long, ROCSHMEM_MAX);
+    case ROCSHMEM_MIN:
+      LAUNCH_REDUCE(long long, ROCSHMEM_MIN);
+    case ROCSHMEM_PROD:
+      LAUNCH_REDUCE(long long, ROCSHMEM_PROD);
+    case ROCSHMEM_AND:
+      LAUNCH_REDUCE(long long, ROCSHMEM_AND);
+    case ROCSHMEM_OR:
+      LAUNCH_REDUCE(long long, ROCSHMEM_OR);
+    case ROCSHMEM_XOR:
+      LAUNCH_REDUCE(long long, ROCSHMEM_XOR);
+    default:
+      break;
+    }
+    break;
+  case 3: /* short */
+    switch (op) {
+    case ROCSHMEM_SUM:
+      LAUNCH_REDUCE(short, ROCSHMEM_SUM);
+    case ROCSHMEM_MAX:
+      LAUNCH_REDUCE(short, ROCSHMEM_MAX);
+    case ROCSHMEM_MIN:
+      LAUNCH_REDUCE(short, ROCSHMEM_MIN);
+    case ROCSHMEM_PROD:
+      LAUNCH_REDUCE(short, ROCSHMEM_PROD);
+    case ROCSHMEM_AND:
+      LAUNCH_REDUCE(short, ROCSHMEM_AND);
+    case ROCSHMEM_OR:
+      LAUNCH_REDUCE(short, ROCSHMEM_OR);
+    case ROCSHMEM_XOR:
+      LAUNCH_REDUCE(short, ROCSHMEM_XOR);
+    default:
+      break;
+    }
+    break;
+  case 4: /* float */
+    switch (op) {
+    case ROCSHMEM_SUM:
+      LAUNCH_REDUCE(float, ROCSHMEM_SUM);
+    case ROCSHMEM_MAX:
+      LAUNCH_REDUCE(float, ROCSHMEM_MAX);
+    case ROCSHMEM_MIN:
+      LAUNCH_REDUCE(float, ROCSHMEM_MIN);
+    case ROCSHMEM_PROD:
+      LAUNCH_REDUCE(float, ROCSHMEM_PROD);
+    default:
+      break;
+    }
+    break;
+  case 5: /* double */
+    switch (op) {
+    case ROCSHMEM_SUM:
+      LAUNCH_REDUCE(double, ROCSHMEM_SUM);
+    case ROCSHMEM_MAX:
+      LAUNCH_REDUCE(double, ROCSHMEM_MAX);
+    case ROCSHMEM_MIN:
+      LAUNCH_REDUCE(double, ROCSHMEM_MIN);
+    case ROCSHMEM_PROD:
+      LAUNCH_REDUCE(double, ROCSHMEM_PROD);
+    default:
+      break;
+    }
+    break;
+  default:
+    break;
+  }
+#undef LAUNCH_REDUCE
+  return hipErrorInvalidValue;
+}
+
+__host__ void rocshmem_kernel_ptrs_init() {
+  static bool done = false;
+  if (done)
+    return;
+  done = true;
+  KernelLaunchers k;
+  k.barrier_all       = _launch_barrier_all;
+  k.barrier           = _launch_barrier;
+  k.quiet             = _launch_quiet;
+  k.sync_all          = _launch_sync_all;
+  k.team_sync         = _launch_team_sync;
+  k.signal_add        = _launch_signal_add;
+  k.signal_set        = _launch_signal_set;
+  k.signal_wait_until = _launch_signal_wait_until;
+  k.alltoallmem       = _launch_alltoallmem;
+  k.broadcastmem      = _launch_broadcastmem;
+  k.getmem            = _launch_getmem;
+  k.putmem            = _launch_putmem;
+  k.putmem_signal     = _launch_putmem_signal;
+  k.reduce_on_stream  = _launch_reduce_on_stream;
+  rocshmem_register_kernel_ptrs(k);
+}
+
+namespace {
+// Register device-lib init callbacks with the host lib before main() runs.
+// The constructor only stores function pointers — no HIP calls — so it is safe
+// to run before the HIP runtime initializes.  rocshmem_call_device_init_fns()
+// (called from the backend at init time, after HIP is ready) invokes them.
+__attribute__((constructor)) static void rocshmem_device_self_register() {
+  rocshmem_register_device_init_fns(rocshmem_device_sym_ptrs_init, rocshmem_kernel_ptrs_init);
+}
+}  // namespace
+
 #if defined(ENABLE_IPC_BITCODE)
 typedef IPCContext ContextTy;
 #elif defined(ENABLE_IBGDA_BITCODE)
@@ -162,93 +433,6 @@ __device__ void rocshmem_set_tdm_lds(void* lds, size_t lds_bytes) {
 }
 
 __device__ void rocshmem_wg_finalize() {}
-
-/******************************************************************************
- * These host API use Device side symbol - ROCSHMEM_CTX_DEFAULT so it needs
- * to stay here to avoid getting pulled into other places in compilation
- ******************************************************************************/
-
-__host__ void* rocshmem_get_device_ctx() {
-  rocshmem_ctx_t ctx = {nullptr, nullptr};
-  CHECK_HIP(hipMemcpyFromSymbol(&ctx, HIP_SYMBOL(ROCSHMEM_CTX_DEFAULT), sizeof(rocshmem_ctx_t)));
-  return ctx.ctx_opaque;
-}
-
-/**
- * Copies a device symbol from rocSHMEM to the user's HIP module
- * via device-to-device memcpy (graph-capture compatible).
- * Returns 0 on success, ROCSHMEM_ERROR on failure.
- */
-template <typename Symbol>
-static int copy_device_symbol_to_module(Symbol& builtin_symbol, const char* module_symbol_name,
-                                        size_t expected_size, hipModule_t module,
-                                        hipStream_t stream, const char* label) {
-  void* source{nullptr};
-  hipError_t err = hipGetSymbolAddress(&source, HIP_SYMBOL(builtin_symbol));
-  if (err != hipSuccess) {
-    LOG_ERROR("Failed to get address of built-in %s: %s", label, hipGetErrorString(err));
-    return ROCSHMEM_ERROR;
-  }
-  if (source == nullptr) {
-    LOG_ERROR("Built-in %s has null address", label);
-    return ROCSHMEM_ERROR;
-  }
-
-  void* target{nullptr};
-  size_t symbol_size{0};
-  err = hipModuleGetGlobal(&target, &symbol_size, module, module_symbol_name);
-  if (err != hipSuccess) {
-    LOG_ERROR("Failed to get %s symbol from module: %s", label, hipGetErrorString(err));
-    return ROCSHMEM_ERROR;
-  }
-  if (symbol_size != expected_size) {
-    LOG_ERROR("Symbol size mismatch for %s. Expected %zu, got %zu", label, expected_size,
-              symbol_size);
-    return ROCSHMEM_ERROR;
-  }
-
-  err = hipMemcpyAsync(target, source, expected_size, hipMemcpyDeviceToDevice, stream);
-  if (err != hipSuccess) {
-    LOG_ERROR("Failed to copy %s to device: %s", label, hipGetErrorString(err));
-    return ROCSHMEM_ERROR;
-  }
-  return ROCSHMEM_SUCCESS;
-}
-
-__host__ int rocshmem_hipmodule_init(hipModule_t module, hipStream_t stream) {
-  if (stream == nullptr) {
-    stream = hipStreamPerThread;
-  }
-
-  if (copy_device_symbol_to_module(ROCSHMEM_CTX_DEFAULT, "ROCSHMEM_CTX_DEFAULT",
-                                   sizeof(rocshmem_ctx_t), module, stream,
-                                   "ROCSHMEM_CTX_DEFAULT") != ROCSHMEM_SUCCESS) {
-    return ROCSHMEM_ERROR;
-  }
-  if (copy_device_symbol_to_module(device::ROCSHMEM_TEAM_WORLD, "ROCSHMEM_TEAM_WORLD",
-                                   sizeof(rocshmem_team_t), module, stream,
-                                   "ROCSHMEM_TEAM_WORLD") != ROCSHMEM_SUCCESS) {
-    return ROCSHMEM_ERROR;
-  }
-  if (copy_device_symbol_to_module(device::ROCSHMEM_TEAM_SHARED, "ROCSHMEM_TEAM_SHARED",
-                                   sizeof(rocshmem_team_t), module, stream,
-                                   "ROCSHMEM_TEAM_SHARED") != ROCSHMEM_SUCCESS) {
-    return ROCSHMEM_ERROR;
-  }
-  {
-    void* probe{nullptr};
-    size_t probe_size{0};
-    if (hipModuleGetGlobal(&probe, &probe_size, module, "_ZN8rocshmem8constmemE") == hipSuccess) {
-      copy_device_symbol_to_module(constmem, "_ZN8rocshmem8constmemE", sizeof(constmem_t), module,
-                                   stream, "constmem");
-    } else {
-      LOG_WARN(
-          "constmem not in module — module does not use rocshmem "
-          "device APIs that read constmem directly");
-    }
-  }
-  return ROCSHMEM_SUCCESS;
-}
 
 /******************************************************************************
  ************************** Default Context Wrappers **************************
@@ -436,21 +620,6 @@ __device__ int translate_pe(rocshmem_ctx_t ctx, int pe) {
   } else {
     return pe;
   }
-}
-
-__host__ void set_internal_ctx(rocshmem_ctx_t* ctx) {
-  CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(ROCSHMEM_CTX_DEFAULT), ctx, sizeof(rocshmem_ctx_t), 0,
-                              hipMemcpyHostToDevice));
-}
-
-__host__ void set_team_world_device(rocshmem_team_t team_world) {
-  CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(device::ROCSHMEM_TEAM_WORLD), &team_world,
-                              sizeof(rocshmem_team_t), 0, hipMemcpyHostToDevice));
-}
-
-__host__ void set_team_shared_device(rocshmem_team_t team_shared) {
-  CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(device::ROCSHMEM_TEAM_SHARED), &team_shared,
-                              sizeof(rocshmem_team_t), 0, hipMemcpyHostToDevice));
 }
 
 __device__ ContextTy* get_internal_ctx(rocshmem_ctx_t ctx) {
