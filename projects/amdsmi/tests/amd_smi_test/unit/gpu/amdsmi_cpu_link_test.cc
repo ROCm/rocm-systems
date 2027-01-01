@@ -18,11 +18,14 @@
 // as a skip rather than asserting unconditional SUCCESS.
 
 #include <gtest/gtest.h>
+#include <sys/stat.h>
 
 #include <cstdint>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "rocm_smi/rocm_smi_io_link.h"
+#include "test_fixture_utils.h"
 
 namespace {
 
@@ -169,4 +172,40 @@ TEST(GpuUnit, GetGpuCpuLinksTwoCallIdiomFillsExactCount) {
     EXPECT_GE(link.link_type, AMDSMI_LINK_TYPE_INTERNAL);
     EXPECT_LE(link.link_type, AMDSMI_LINK_TYPE_XNUMA);
   }
+}
+
+// Exercises amdsmi_get_gpu_cpu_links() without a real GPU via FakeKfdTopology:
+// a peer GPU whose gpu_id is permission-denied (EACCES/EPERM) is skipped with
+// AMDSMI_STATUS_SUCCESS, while a malformed peer gpu_id (ENXIO) surfaces as
+// AMDSMI_STATUS_FILE_ERROR.
+TEST(GpuUnit, GetGpuCpuLinksHandlesDeniedAndMalformedPeerGpuId) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
+
+  constexpr mode_t kNoPermissions = 0000;
+  constexpr mode_t kReadablePermissions = 0644;
+
+  FakeSysfsTree tree;
+  WriteCpuNode(tree, /*node_idx=*/0);
+  WriteGpuNode(tree, /*node_idx=*/1, /*card_idx=*/0, /*gpu_id=*/12345);
+  tree.WriteFile("2/io_links/.keep", "");
+  tree.WriteFile("2/gpu_id", "23456\n");
+  tree.SetPermissions("2/gpu_id", kNoPermissions);
+  WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/0, /*node_to=*/0, amd::smi::IOLINK_TYPE_PCIEXPRESS,
+              /*weight=*/20);
+  WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/1, /*node_to=*/2, amd::smi::IOLINK_TYPE_XGMI,
+              /*weight=*/15);
+
+  FakeKfdTopology topology(tree);
+
+  auto query_links = [&]() -> amdsmi_status_t {
+    uint32_t num_cpu_links = 0;
+    return amdsmi_get_gpu_cpu_links(topology.handle(1), &num_cpu_links, nullptr);
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(query_links), AMDSMI_STATUS_SUCCESS);
+
+  tree.SetPermissions("2/gpu_id", kReadablePermissions);
+  tree.WriteFile("2/gpu_id", "garbage\n");
+  uint32_t num_cpu_links = 0;
+  EXPECT_EQ(amdsmi_get_gpu_cpu_links(topology.handle(1), &num_cpu_links, nullptr),
+            AMDSMI_STATUS_FILE_ERROR);
 }
