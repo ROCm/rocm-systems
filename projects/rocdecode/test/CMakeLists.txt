@@ -318,6 +318,27 @@ add_test(
 )
 set_test_env(rocDecode_Parser_Recovery_Test)
 
+# rocDecodeHostReconfigureTest: rocDecReconfigureDecoderHost called with a new size after the host
+# decoder displayed frames must return and display the pending frames, and the decoder must keep
+# decoding, for each codec. Decodes on the CPU with avcodec, so no GPU is needed. Exits with 77 when
+# the installed FFmpeg decodes none of the test streams. Needs rocdecode-host: the installed package
+# when configured from the installed test directory, the host decoder target when built from source.
+if(rocdecode-host_FOUND OR (BUILD_FROM_SOURCE AND ROCDECODE_ENABLE_HOST_DECODER AND FFMPEG_FOUND))
+  add_test(
+    NAME
+    rocDecode_Host_Reconfigure_Test
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+              --build-and-test "${ROCM_PATH}/share/rocdecode/test/rocDecodeHostReconfigureTest"
+                                "${CMAKE_CURRENT_BINARY_DIR}/rocdecodehostreconfiguretest"
+              --build-generator "${CMAKE_GENERATOR}"
+              --test-command "rocdecodehostreconfiguretest"
+              -d ${ROCM_PATH}/share/rocdecode/video
+  )
+  set_test_env(rocDecode_Host_Reconfigure_Test)
+  set_property(TEST rocDecode_Host_Reconfigure_Test PROPERTY SKIP_REGULAR_EXPRESSION "rocDecode host reconfigure test skipped")
+endif()
+
 # videoDecodeRaw invalid memory type: RocVideoDecoder must reject an output surface memory type
 # that isn't an OutputSurfaceMemoryType value (-m 9) instead of decoding with it.
 add_test(
