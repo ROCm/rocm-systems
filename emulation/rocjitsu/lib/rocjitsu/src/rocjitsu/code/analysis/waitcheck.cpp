@@ -28,6 +28,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/machine_insts_cdna.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma_descriptor.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/valu_operand_bytes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
@@ -1442,10 +1443,10 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
               inst.parent() == blocks[root_blocks.front()].get() && (id == 20 || id == 21);
         }
       }
-      track_sgpr_offsets_ |= is_tensor_lds_store(inst) || relative_wait_operand(inst, arch) ||
-                             inst.mnemonic().starts_with("s_movrel") ||
-                             inst.mnemonic().starts_with("v_movrel") ||
-                             inst.mnemonic().starts_with("v_swaprel");
+      track_sgpr_offsets_ |=
+          is_tensor_lds_load(inst) || is_tensor_lds_store(inst) ||
+          relative_wait_operand(inst, arch) || inst.mnemonic().starts_with("s_movrel") ||
+          inst.mnemonic().starts_with("v_movrel") || inst.mnemonic().starts_with("v_swaprel");
     }
   }
 
@@ -4415,6 +4416,81 @@ bool Analyzer::tensor_store_reads_lds_only(const PendingState &state, const Inst
                              [](uint32_t word) { return (word & (1u << 18u)) == 0; });
 }
 
+// CDNA5 ISA 10.11.4. When the descriptor fields that place data in LDS are
+// known, bound the bytes the transfer accesses, including its atomic barrier
+// cell. The LDS base may take several values, for example across double buffers.
+std::optional<ByteInterval> Analyzer::tensor_lds_bytes(const PendingState &state,
+                                                       const Instruction &inst, bool store_from_lds,
+                                                       rocjitsu::IsaFamily arch) {
+  namespace tdm = amdgpu::tensor_dma_detail;
+  std::array<uint32_t, 4> d0{}, d2{}, d3{};
+  std::array<uint32_t, 8> d1{};
+  const ScalarOffsetValues *lds_bases = nullptr;
+  // Read the words selected by lds_words. The others hold only global
+  // addresses or strides, which do not affect LDS placement.
+  const auto read = [&](int operand, std::span<uint32_t> words, uint32_t lds_words) {
+    const Operand &op = *inst.src_operand(operand);
+    // Groups 2 and 3 are optional and read as zero when null.
+    if (amdgpu::scalar_selector_is_null(arch, static_cast<uint32_t>(op.encoding_value()))) {
+      return operand >= 2;
+    }
+    const auto ref = op.to_register_ref();
+    if (!ref || ref->cls != RegClass::SGPR) {
+      return false;
+    }
+    for (size_t i = 0; i < words.size(); ++i) {
+      if ((lds_words & (1u << i)) == 0) {
+        continue;
+      }
+      const auto known = state.sgpr_offsets.find(static_cast<uint16_t>(ref->index + i));
+      if (known == state.sgpr_offsets.end()) {
+        return false;
+      }
+      // Group 0 word 1 is the LDS base. The other fields need one value.
+      if (operand == 0 && i == 1) {
+        lds_bases = &known->second;
+      } else if (known->second.count == 1) {
+        words[i] = known->second.literals.front();
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!read(0, d0, 0b0011) || !read(1, d1, 0b0001'1111) || !read(2, d2, 0b1111)) {
+    return std::nullopt;
+  }
+  // Outside gather mode, repeating group 2's register leaves group 3 unused.
+  const bool gather = (d0[0] & (1u << 31)) != 0;
+  if ((gather || inst.src_operand(3)->encoding_value() != inst.src_operand(2)->encoding_value()) &&
+      !read(3, d3, 0b1111)) {
+    return std::nullopt;
+  }
+  tdm::TensorDmaDescriptor desc;
+  tdm::parse_descriptor(desc, d0, d1, d2, d3);
+  const tdm::TensorDmaLayout layout(desc);
+  const auto elements = tdm::tensor_element_count(desc, layout);
+  if (!desc.active() || tdm::validate_supported_descriptor(desc, layout).failed() || !elements) {
+    return std::nullopt;
+  }
+  std::optional<ByteInterval> bytes;
+  if (*elements != 0) {
+    const auto last = tdm::tensor_dma_last_lds_byte(desc, *elements, store_from_lds);
+    const auto [low, high] = std::ranges::minmax(lds_bases->values());
+    const auto end =
+        last ? util::checked_add(*last, uint64_t{high} + desc.elem_size) : std::nullopt;
+    if (!end || *end > UINT32_MAX) {
+      return std::nullopt;
+    }
+    bytes = ByteInterval{low, static_cast<uint32_t>(*end)};
+  }
+  if (desc.atomic_barrier) {
+    const ByteInterval cell{desc.atomic_barrier_addr, desc.atomic_barrier_addr + 8};
+    bytes = bytes ? join_intervals(bytes, cell) : cell;
+  }
+  return bytes;
+}
+
 namespace {
 
 struct LdsAddress {
@@ -4515,16 +4591,20 @@ ProducerText Analyzer::producer_text(const Instruction &inst, bool lds_offsets) 
   return stream_words_.empty() ? ProducerText(inst, format) : ProducerText(format(inst));
 }
 
-IntervalRelation Analyzer::async_lds_access_relation(const PendingEvent &event,
-                                                     const Instruction &consumer,
-                                                     uint32_t lds_bytes) const {
-  if (event.counter != WaitCounterKind::Async || report_.arch != IsaFamily::Cdna5 ||
-      !current_kernel_ || !current_cfg_view_index_ || cfg_has_unknown_successor_ ||
-      source_allocation_may_change_ || event.section_offset >= consumer.src_loc()) {
+IntervalRelation Analyzer::lds_transfer_access_relation(const PendingEvent &event,
+                                                        const Instruction &consumer,
+                                                        uint32_t lds_bytes) const {
+  // A tensor transfer's descriptor fixed its LDS bytes at issue. An async
+  // transfer's address is proven below from the same block.
+  const bool tensor = event.counter == WaitCounterKind::Tensor;
+  if ((event.counter != WaitCounterKind::Async && !tensor) || report_.arch != IsaFamily::Cdna5 ||
+      !current_kernel_ || !current_cfg_view_index_ ||
+      *current_cfg_view_index_ >= cfg_views_.size() || cfg_has_unknown_successor_ ||
+      source_allocation_may_change_ || (!tensor && event.section_offset >= consumer.src_loc())) {
     return IntervalRelation::Unknown;
   }
   const auto &block = cfg_views_[*current_cfg_view_index_];
-  if (event.section_offset < block.block->start_offset() ||
+  if ((!tensor && event.section_offset < block.block->start_offset()) ||
       path_query_starts_.at(block.block->start_offset()).contexts != 1) {
     return IntervalRelation::Unknown;
   }
@@ -4573,7 +4653,8 @@ IntervalRelation Analyzer::async_lds_access_relation(const PendingEvent &event,
     }
     return std::nullopt;
   };
-  return compare_intervals(interval(event.section_offset), interval(consumer.src_loc()));
+  const auto producer = tensor ? event.tensor_lds_bytes : interval(event.section_offset);
+  return compare_intervals(producer, interval(consumer.src_loc()));
 }
 
 bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst,
@@ -4591,7 +4672,7 @@ bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruc
     }
     // Async transfers can access LDS out of order even within one wave
     // (CDNA5 ISA 10.8). Only report conflicts proved within the allocation.
-    const auto relation = async_lds_access_relation(event, inst, current_kernel_->min_lds_bytes);
+    const auto relation = lds_transfer_access_relation(event, inst, current_kernel_->min_lds_bytes);
     return relation == IntervalRelation::Overlap || relation == IntervalRelation::Identical;
   }
   if (event.kind == WaitEventKind::AsyncBarrier || !mnemonic.starts_with("ds_") ||
@@ -4608,7 +4689,7 @@ bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruc
   amdgpu::RegisterModifiers modifiers;
   inst.amdgpu_register_modifiers(modifiers);
   return modifiers.ds_permutation == amdgpu::DsPermutation::None &&
-         async_lds_access_relation(event, inst, UINT32_MAX) != IntervalRelation::Disjoint;
+         lds_transfer_access_relation(event, inst, UINT32_MAX) != IntervalRelation::Disjoint;
 }
 
 bool Analyzer::is_memory_ordering_consumer(std::string_view mnemonic) {
@@ -6370,6 +6451,11 @@ void Analyzer::check_dependencies(const PendingState &state, const Instruction &
                                   rocjitsu::IsaFamily arch) {
   if (lds_dma_lane_) {
     check_lds_dma(state, inst, du, section_offset, file_offset, arch);
+  }
+  // LDS address proofs for transfers read the current block's instruction views.
+  if (!state.pending[counter_index(WaitCounterKind::Async)].empty() ||
+      !state.pending[counter_index(WaitCounterKind::Tensor)].empty()) {
+    ensure_cfg_path_filter();
   }
   visit_dependencies(state, inst, du, current_events, arch,
                      [&](const PendingEvent &event, RegisterRef reg, WaitcheckAccessKind access,
@@ -8144,6 +8230,10 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
   event.async_exec_empty = state.exec_empty && is_async_transfer_kind(event.kind);
   event.tensor_store_reads_lds_only =
       event.kind == WaitEventKind::TensorLdsStore && tensor_store_reads_lds_only(state, inst);
+  if (event.kind == WaitEventKind::TensorLdsLoad || event.kind == WaitEventKind::TensorLdsStore) {
+    event.tensor_lds_bytes =
+        tensor_lds_bytes(state, inst, event.kind == WaitEventKind::TensorLdsStore, arch);
+  }
   event.check_program_end = classification.check_program_end;
   event.check_counter_parity_order = classification.check_counter_parity_order;
   const size_t idx = counter_index(classification.counter);
@@ -8203,6 +8293,7 @@ void Analyzer::materialize_event(std::vector<PendingEvent> &pending, PendingEven
   if (position != pending.end() && same_event_identity(*position, event)) {
     // A reissued store may use a different descriptor from its pending predecessor.
     event.tensor_store_reads_lds_only &= position->tensor_store_reads_lds_only;
+    event.tensor_lds_bytes = join_intervals(event.tensor_lds_bytes, position->tensor_lds_bytes);
     event.async_exec_empty &= position->async_exec_empty;
     if (event.kind == WaitEventKind::Gfx10ScalarSource) {
       // Reissuing at the same PC cannot give an older skipped-EXEC

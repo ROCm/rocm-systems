@@ -854,6 +854,8 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
         position->gfx10_flat_drained &= event.gfx10_flat_drained;
         position->crossed_exec_expansion |= event.crossed_exec_expansion;
         position->tensor_store_reads_lds_only &= event.tensor_store_reads_lds_only;
+        position->tensor_lds_bytes =
+            join_intervals(position->tensor_lds_bytes, event.tensor_lds_bytes);
         position->async_exec_empty &= event.async_exec_empty;
         position->younger_source_primaries &= event.younger_source_primaries;
         position->min_younger = std::min(position->min_younger, event.min_younger);

@@ -3495,6 +3495,91 @@ TEST(WaitcheckTest, Gfx1250AcceptsTensorcntBeforeLdsUse) {
   EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
 }
 
+// CDNA5 ISA 10.11.4. This descriptor loads 64 dwords to LDS bytes [4096, 4352).
+// An enabled atomic barrier also writes the eight-byte cell at 12288.
+TEST(WaitcheckTest, Gfx1250TensorLoadComparesDsAddressWithDescriptorBytes) {
+  struct Case {
+    const char *name;
+    uint32_t ds_address;
+    bool reported;
+    bool atomic_barrier = false;
+    bool ds_store = false;
+    bool address_known = true;
+    bool base_known = true;
+    bool second_base = false; // Another path loads the tile to byte 20480.
+    bool global_known = true;
+  };
+  const std::vector<Case> cases{
+      {.name = "first byte", .ds_address = 4096, .reported = true},
+      {.name = "last element", .ds_address = 4348, .reported = true},
+      {.name = "after the tile", .ds_address = 4352, .reported = false},
+      {.name = "before the tile", .ds_address = 4092, .reported = false},
+      {.name = "store into the tile", .ds_address = 4224, .reported = true, .ds_store = true},
+      {.name = "store elsewhere", .ds_address = 8192, .reported = false, .ds_store = true},
+      {.name = "barrier cell", .ds_address = 12288, .reported = true, .atomic_barrier = true},
+      {.name = "barrier disabled", .ds_address = 12288, .reported = false},
+      {.name = "unknown address", .ds_address = 8192, .reported = true, .address_known = false},
+      {.name = "unknown base", .ds_address = 8192, .reported = true, .base_known = false},
+      {.name = "unknown global address",
+       .ds_address = 8192,
+       .reported = false,
+       .global_known = false},
+      {.name = "between two bases", .ds_address = 8192, .reported = true, .second_base = true},
+      {.name = "after both bases", .ds_address = 24576, .reported = false, .second_base = true},
+  };
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.name);
+    std::vector<uint32_t> program;
+    const auto set = [&](uint32_t sgpr, uint32_t value) {
+      program.insert(program.end(), {0xbe8000ffu | (sgpr << 16), value}); // s_mov_b32 sgpr, value
+    };
+    // append_tensor_load_to_lds reads group 0 from s[0:3] and group 1 from s[12:19].
+    set(0, 1); // One active transfer.
+    if (test.base_known) {
+      set(1, 4096);
+    } else {
+      append_inst(program, s_mov_b32(1, 40));
+    }
+    if (test.second_base) {
+      program.insert(program.end(), {0xbf068028u, 0xbfa20002u}); // s_cmp_eq_u32 s40, 0; skip
+      set(1, 20480);
+    }
+    if (test.global_known) {
+      set(2, 0);
+      set(3, 0);
+    } else {
+      append_inst(program, s_mov_b32(2, 40));
+      append_inst(program, s_mov_b32(3, 41));
+    }
+    set(12, (2u << 16) | (unsigned(test.atomic_barrier) << 18)); // Four-byte elements.
+    set(13, (64u << 16) | (12288u >> 3));                        // tensor_dim0, barrier cell.
+    set(14, 1u << 16);                                           // tensor_dim1.
+    set(15, 64u << 16);                                          // tile_dim0.
+    set(16, 1);                                                  // tile_dim1.
+    set(17, 64);                                                 // Row stride.
+    set(18, 0);
+    set(19, 0);
+    append_tensor_load_to_lds(program);
+    if (test.address_known) {
+      program.insert(program.end(), {0x7e0a02ffu, test.ds_address}); // v_mov_b32 v5, address
+    }
+    const auto access = program.size() * sizeof(uint32_t);
+    if (test.ds_store) {
+      append_inst(program, ds_store_b32(5, 6));
+    } else {
+      append_inst(program, ds_load_b32(4, 5));
+    }
+    append_inst(program, s_endpgm());
+    const auto report = analyze_gfx12_with_vgpr_allocation(program, EF_AMDGPU_MACH_AMDGCN_GFX1250,
+                                                           rocjitsu::IsaFamily::Cdna5, true, 32);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const auto reported = std::ranges::count_if(report.diagnostics, [&](const auto &diag) {
+      return diag.counter == WaitCounterKind::Tensor && diag.section_offset == access;
+    });
+    EXPECT_EQ(reported, test.reported ? 1 : 0) << diagnostic_summary(report);
+  }
+}
+
 TEST(WaitcheckTest, Gfx1250LanePermutesDoNotAccessPendingLdsTransfers) {
   for (bool tensor : {true, false}) {
     SCOPED_TRACE(tensor);

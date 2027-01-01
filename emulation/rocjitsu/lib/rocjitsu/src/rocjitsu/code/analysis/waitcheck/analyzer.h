@@ -598,9 +598,13 @@ private:
 
   [[nodiscard]] static bool tensor_store_reads_lds_only(const PendingState &state,
                                                         const Instruction &inst);
-  [[nodiscard]] IntervalRelation async_lds_access_relation(const PendingEvent &event,
-                                                           const Instruction &inst,
-                                                           uint32_t lds_bytes) const;
+  [[nodiscard]] static std::optional<ByteInterval> tensor_lds_bytes(const PendingState &state,
+                                                                    const Instruction &inst,
+                                                                    bool store_from_lds,
+                                                                    rocjitsu::IsaFamily arch);
+  [[nodiscard]] IntervalRelation lds_transfer_access_relation(const PendingEvent &event,
+                                                              const Instruction &inst,
+                                                              uint32_t lds_bytes) const;
   [[nodiscard]] bool is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst,
                                               bool exec_empty) const;
   [[nodiscard]] static bool is_memory_ordering_consumer(std::string_view mnemonic);

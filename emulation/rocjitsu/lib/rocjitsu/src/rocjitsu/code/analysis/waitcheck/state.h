@@ -43,6 +43,7 @@
 /// queues and CFG joins. See PendingState and PendingEvent for the
 /// representation.
 
+#include "rocjitsu/code/analysis/waitcheck/byte_interval.h"
 #include "rocjitsu/code/analysis/waitcheck/target.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
@@ -239,6 +240,8 @@ template <typename Registers, typename Section, typename Text> struct BasicPendi
   bool crossed_exec_expansion = false;
   // Every outstanding tensor store represented here disabled the LDS atomic arrival.
   bool tensor_store_reads_lds_only = false;
+  // Bounds the LDS bytes of every outstanding tensor transfer represented here.
+  std::optional<ByteInterval> tensor_lds_bytes;
   // Every async transfer represented here issued without an active lane.
   bool async_exec_empty = false;
   // While this source is still live, a younger active same-FIFO source
