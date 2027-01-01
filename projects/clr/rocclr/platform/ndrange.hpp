@@ -141,9 +141,17 @@ struct LaunchParams {
         validConfig_ = false;
         return;
       }
-      grid_[0] = global_[0] / local_[0];
-      grid_[1] = global_[1] / local_[1];
-      grid_[2] = global_[2] / local_[2];
+      grid_[0] = static_cast<uint32_t>(
+          (static_cast<uint64_t>(global_[0]) + local_[0] - 1) / local_[0]);
+      grid_[1] = static_cast<uint32_t>(
+          (static_cast<uint64_t>(global_[1]) + local_[1] - 1) / local_[1]);
+      grid_[2] = static_cast<uint32_t>(
+          (static_cast<uint64_t>(global_[2]) + local_[2] - 1) / local_[2]);
+    }
+
+    // Validate grid dimensions against device limits.
+    if (!ValidateGridDims(device)) {
+      validConfig_ = false;
     }
 
     // If cluster parameters is set, then check if it is divisble by grid (total blocks).
@@ -178,6 +186,8 @@ struct LaunchParams {
     }
     return true;
   }
+
+  bool ValidateGridDims(const Device& device) const;
 
   bool IsValidConfig() const { return validConfig_; }
 };
