@@ -36,15 +36,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import socket
 import sys
 
 import torch
 
-import nccl.core as nccl
-from gin_harness import (GinRank, GinUnavailable, add_node_args, node_kwargs, on_host, pattern,
-                         run_ranks)
+from gin_harness import (GinRank, GinUnavailable, add_node_args, human, node_kwargs, on_host,
+                         pattern, run_meta, run_ranks)
 
 MIB = 1 << 20
 
@@ -95,13 +92,6 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, lat_budget, bw_budget)
     signals_ok = not g.gin or g.read_signals() == g.received
     g.close()
     return dict(rows=rows, tick_hz=hz, signals_ok=signals_ok, bad_sizes=bad, probe=g.probe)
-
-
-def human(n):
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if n < 1024 or unit == "GiB":
-            return f"{n:g} {unit}"
-        n /= 1024
 
 
 def main():
@@ -166,14 +156,8 @@ def main():
             cells += [f"{results[b]['rows'][i]['bw_gbs']:.2f}" for b in names]
             print("| " + " | ".join(cells) + " |")
     if args.out and args.node_rank == 0:
-        meta = dict(host=socket.gethostname(), gpu=torch.cuda.get_device_name(0),
-                    arch=torch.cuda.get_device_properties(0).gcnArchName,
-                    rccl=str(nccl.get_version().libnccl), hip=torch.version.hip,
-                    torch=torch.__version__,
-                    env={k: v for k, v in os.environ.items()
-                         if k.startswith(("NCCL_", "RCCL_", "HSA_"))})
         with open(args.out, "w") as f:
-            json.dump(dict(meta=meta, results=results), f, indent=1)
+            json.dump(dict(meta=run_meta(), results=results), f, indent=1)
     return rc
 
 
