@@ -23,7 +23,7 @@ int main() {
   hipFuncAttributes attr{};
   const hipError_t attr_status = hipFuncGetAttributes(&attr, reinterpret_cast<const void*>(Kernel));
   std::cout << "hipFuncGetAttributes: " << hipGetErrorName(attr_status) << std::endl;
-  if (attr_status != hipErrorInvalidImage && attr_status != hipErrorNoBinaryForGpu) {
+  if (attr_status != hipErrorNoBinaryForGpu) {
     return kFailed;
   }
 

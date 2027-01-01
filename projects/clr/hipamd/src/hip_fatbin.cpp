@@ -777,6 +777,11 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
             "(HIP_FORCE_SPIRV_CODEOBJECT=%d); rebuild with --offload-arch=%s to "
             "add support for this device",
             HIP_FORCE_SPIRV_CODEOBJECT, device->devices()[0]->isa().targetId());
+        // The bundle is valid, it only has no code for this device. Report that,
+        // unless another device already got its code object.
+        if (hip_status != hipSuccess) {
+          hip_status = hipErrorNoBinaryForGpu;
+        }
         continue;
       }
     }
