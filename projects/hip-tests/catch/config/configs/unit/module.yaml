@@ -222,6 +222,12 @@ module:
       targets: [windows, nvidia_windows]
       reason: "AIRUNTIME-2744 - needs to be re-triaged."
     tags: [load]
+  Unit_hipModuleLoad_Positive_StdinClosed:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, nvidia_windows]
+      reason: "Linux only: closes and restores descriptor 0 with POSIX calls"
+    tags: [load]
   Unit_hipFuncSetSharedMemConfig_functional:
     <<: *level_default
     tags: [function]

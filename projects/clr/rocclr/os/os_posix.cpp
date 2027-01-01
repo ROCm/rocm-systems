@@ -941,7 +941,8 @@ bool amd::Os::FindFileNameFromAddress(const void* image, std::string* fname_ptr,
 }
 
 bool Os::MemoryMapFileDesc(FileDesc fdesc, size_t fsize, size_t foffset, const void** mmap_ptr) {
-  if (fdesc <= 0) {
+  // 0 is a valid descriptor: open() returns it when the process has closed stdin
+  if (fdesc < 0) {
     return false;
   }
 

@@ -10,6 +10,7 @@
 #if defined(__linux__)
 #include <cstdlib>
 #include <dirent.h>
+#include <unistd.h>
 
 static int CountOpenFds() {
   DIR* d = opendir("/proc/self/fd");
@@ -59,6 +60,44 @@ HIP_TEST_CASE(Unit_hipModuleLoad_Positive_NoFdLeak) {
   INFO("Open FDs before: " << baseline << ", after " << kIterations
        << " load/unload cycles: " << after_cycles);
   REQUIRE(after_cycles == baseline);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Loads a module from a file while descriptor 0 is free, as in a process that has closed
+ *    stdin. The runtime then gets descriptor 0 for the file and must still load it.
+ * Test source
+ * ------------------------
+ *  - unit/module/hipModuleLoad.cc
+ */
+HIP_TEST_CASE(Unit_hipModuleLoad_Positive_StdinClosed) {
+  HIP_CHECK(hipFree(nullptr));
+
+  {
+    hipModule_t warmup = nullptr;
+    HIP_CHECK(hipModuleLoad(&warmup, "empty_module.code"));
+    HIP_CHECK(hipModuleUnload(warmup));
+  }
+
+  // Free descriptor 0, keeping a copy to restore it. A negative copy means it was free already.
+  const int saved_stdin = dup(STDIN_FILENO);
+  if (saved_stdin >= 0) {
+    REQUIRE(close(STDIN_FILENO) == 0);
+  }
+
+  hipModule_t module = nullptr;
+  const hipError_t status = hipModuleLoad(&module, "empty_module.code");
+
+  // Restore stdin before any check can leave the test
+  if (saved_stdin >= 0) {
+    REQUIRE(dup2(saved_stdin, STDIN_FILENO) == STDIN_FILENO);
+    close(saved_stdin);
+  }
+
+  HIP_CHECK(status);
+  REQUIRE(module != nullptr);
+  HIP_CHECK(hipModuleUnload(module));
 }
 #endif
 
