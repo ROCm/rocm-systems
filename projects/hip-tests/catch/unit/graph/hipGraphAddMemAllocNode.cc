@@ -1283,18 +1283,17 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_Instanciate_Graph_Again) {
 }
 
 /**
-* Test Description
-* ------------------------
-* - Negative Test for API hipGraphAddMemAllocNode & hipGraphAddMemFreeNode
-* Create a graph with alloc and free node, try to free the same
-  alloc pointer again using hipFree(), it should return error.
-* Test source
-* ------------------------
-* - /unit/graph/hipGraphAddMemAllocNode.cc
-* Test requirements
-* ------------------------
-* - HIP_VERSION >= 6.1
-*/
+ * Test Description
+ * ------------------------
+ * - Checks that `hipFree` returns `hipErrorInvalidValue` after a graph frees the allocation.
+ * - Checks that the graph can run again after the rejected free.
+ * Test source
+ * ------------------------
+ * - /unit/graph/hipGraphAddMemAllocNode.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 6.1
+ */
 HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_Free_Alloc_Memory_Again) {
   int mem_pool_support = 0;
   HIP_CHECK(hipDeviceGetAttribute(&mem_pool_support, hipDeviceAttributeMemoryPoolsSupported, 0));
@@ -1308,7 +1307,6 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_Free_Alloc_Memory_Again) {
   hipStream_t stream;
   hipGraphNode_t allocNodeA, freeNodeA;
   hipMemAllocNodeParams allocParam;
-  hipError_t ret;
 
   HIP_CHECK(hipDeviceGraphMemTrim(0));
   HIP_CHECK(hipGraphCreate(&graph, 0));
@@ -1331,9 +1329,12 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_Free_Alloc_Memory_Again) {
   HIP_CHECK(hipGraphLaunch(graphExec, stream));
   HIP_CHECK(hipStreamSynchronize(stream));
 
-  // Free alloc pointer manually again, it should give error
-  ret = hipFree(temp);
-  REQUIRE(ret == hipErrorInvalidValue);
+  HIP_CHECK_ERROR(hipFree(temp), hipErrorInvalidValue);
+  static_cast<void>(hipGetLastError());
+
+  // The rejected free must leave the graph's cached backing available for replay.
+  HIP_CHECK(hipGraphLaunch(graphExec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
 
   HIP_CHECK(hipGraphDestroy(graph));
   HIP_CHECK(hipGraphExecDestroy(graphExec));

@@ -1542,7 +1542,6 @@ bool SvmBuffer::Contains(uintptr_t ptr) {
   return ptr >= it->first && ptr < it->second;
 }
 
-// The allocation flags are ignored for now.
 void* SvmBuffer::malloc(Context& context, cl_svm_mem_flags flags, size_t size, size_t alignment,
                         const amd::Device* curDev, void* hostptr) {
   void* ret = context.svmAlloc(size, alignment, flags, curDev, hostptr);
@@ -1551,7 +1550,7 @@ void* SvmBuffer::malloc(Context& context, cl_svm_mem_flags flags, size_t size, s
     return nullptr;
   }
   uintptr_t ret_u = reinterpret_cast<uintptr_t>(ret);
-  Add(ret_u, ret_u + size);
+  Add(ret_u, ret_u + Memory::getPointerLookupSize(flags, size));
   return ret;
 }
 
