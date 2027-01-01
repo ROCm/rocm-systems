@@ -135,7 +135,7 @@ endfunction()
 
 # Rewrite GPU_TARGETS for full ASAN and TSAN modes (gfx942/gfx950 -> :xnack+).
 # No-op for host-only modes or when TheRock has already rewritten the targets upstream.
-function(enable_sanitizer_gpu_target_munging)
+function(add_xnack_to_gpu_targets)
     if(NOT (ENABLE_SANITIZER STREQUAL "ASAN" OR ENABLE_SANITIZER STREQUAL "TSAN"))
         return()
     endif()
@@ -166,15 +166,13 @@ function(sanitizer_runtime_env out_var)
     set(${out_var} "${_env}" PARENT_SCOPE)
 endfunction()
 
-# Wrap the ctest python command with THEROCK_SANITIZER_LAUNCHER plus env that
-# quiets known false positives.
-function(enable_sanitizer_python_launcher out_var)
-    set(_launcher ${THEROCK_SANITIZER_LAUNCHER} ${${out_var}})
+function(add_sanitizer_env_to_python_command out_var)
+    set(_command ${${out_var}})
     sanitizer_runtime_env(_sanitizer_env)
     if(_sanitizer_env)
-        list(PREPEND _launcher "${CMAKE_COMMAND}" -E env ${_sanitizer_env})
+        list(PREPEND _command "${CMAKE_COMMAND}" -E env ${_sanitizer_env})
     endif()
-    set(${out_var} "${_launcher}" PARENT_SCOPE)
+    set(${out_var} "${_command}" PARENT_SCOPE)
 endfunction()
 
 set(ENABLE_SANITIZER
@@ -190,8 +188,8 @@ set_property(
 # Drive all three side effects at include time: resolve the selection, rewrite GPU
 # targets, inject compile/link flags. CMAKE_CXX_FLAGS propagates into src/lib via
 # subdir inheritance, so subdirs need no sanitizer awareness. The runtime JIT build
-# of src/lib does not include this module, so it stays sanitizer-free. The python
-# launcher is wired separately once PYTHON_TEST_COMMAND is defined.
+# of src/lib does not include this module, so it stays sanitizer-free. The Python
+# test command is updated separately, once PYTHON_TEST_COMMAND is defined.
 resolve_sanitizer()
-enable_sanitizer_gpu_target_munging()
+add_xnack_to_gpu_targets()
 enable_sanitizer()
