@@ -17,9 +17,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -73,11 +75,15 @@ struct stub_provider
 
 using poller_t = nic_smi<stub_provider, device_t, stub_settings>;
 
-std::vector<nic_api::stat_entry>
+constexpr auto k_rdma_stats = std::to_array<nic_api::stat_view>({
+    { .name = "rx_rdma_ucast_bytes", .value = k_rx_bytes },
+    { .name = "tx_rdma_cnp_pkts", .value = k_tx_cnp },
+});
+
+std::span<const nic_api::stat_view>
 rdma_stats()
 {
-    return { { .name = "rx_rdma_ucast_bytes", .value = k_rx_bytes },
-             { .name = "tx_rdma_cnp_pkts", .value = k_tx_cnp } };
+    return k_rdma_stats;
 }
 
 /** A NIC with one RDMA port; `port_count` 0 makes it unsupported. */
@@ -100,7 +106,7 @@ std::shared_ptr<device_t>
 make_device(std::size_t smi_index)
 {
     const auto backend = make_backend();
-    EXPECT_CALL(*backend, get_nic_rdma_port_statistics(0))
+    EXPECT_CALL(*backend, read_nic_rdma_port_statistics(0))
         .Times(AnyNumber())
         .WillRepeatedly(Return(rdma_stats()));
     return std::make_shared<device_t>(backend, smi_index);
@@ -207,7 +213,7 @@ TEST_F(nic_smi_poller_test_interface, describe_is_false_when_no_metric_is_enable
 TEST_F(nic_smi_poller_test_interface, failed_nic_is_disabled_and_the_others_keep_writing)
 {
     const auto failing = make_backend();
-    EXPECT_CALL(*failing, get_nic_rdma_port_statistics(_))
+    EXPECT_CALL(*failing, read_nic_rdma_port_statistics(_))
         .WillOnce(Return(rdma_stats()))
         .WillOnce(Throw(std::logic_error("nic lost")));
     ASSERT_TRUE(describe({ std::make_shared<device_t>(failing, k_first_smi_index),
@@ -223,7 +229,8 @@ TEST_F(nic_smi_poller_test_interface, failed_nic_is_disabled_and_the_others_keep
 TEST_F(nic_smi_poller_test_interface, stop_drops_the_nics)
 {
     const auto backend = make_backend();
-    EXPECT_CALL(*backend, get_nic_rdma_port_statistics(_)).WillOnce(Return(rdma_stats()));
+    EXPECT_CALL(*backend, read_nic_rdma_port_statistics(_))
+        .WillOnce(Return(rdma_stats()));
     ASSERT_TRUE(describe({ std::make_shared<device_t>(backend, k_first_smi_index) }));
 
     m_poller->stop();
