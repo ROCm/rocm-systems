@@ -40,12 +40,15 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -2837,6 +2840,42 @@ TEST(DecodedInstructionCacheCuTest, AlternatingKernelsKeepTheirOwnHotDecodes) {
 
 TEST(DecodedInstructionCacheCuTest, AlternatingVmidsAtTheSameEntryKeepTheirOwnHotDecodes) {
   check_alternating_kernels(/*distinct_vmids=*/true);
+}
+
+TEST(DecodedInstructionCacheCuTest, RepeatedKernelChainKeepsCollidingDecodes) {
+  amdgpu::WorkerDecodeCacheScope scope;
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<DecodeObserver>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+
+  std::array<CuFixture, 4> kernels{CuFixture("first"), CuFixture("second"), CuFixture("third"),
+                                   CuFixture("fourth")};
+  std::array<const rocjitsu::Instruction *, 4> resident{};
+  for (size_t i = 0; i < kernels.size(); ++i) {
+    auto &kernel = kernels[i];
+    const uint64_t pc = kCodeBase + 8192 * i;
+    // The loop entries collide even in a fully grown window. Distinct
+    // fetched words also prevent cross-kernel instruction reuse.
+    kernel.write_program(std::array<uint32_t, 2>{0xbf82ffff, static_cast<uint32_t>(i)}, pc);
+    auto *cu = kernel.cu();
+    ASSERT_NE(cu, nullptr);
+    cu->set_plugin_group(plugins);
+    cu->set_functional_quantum(1);
+    ASSERT_NE(kernel.launch(1, 0, pc), nullptr);
+    // Keep a local decode alive. A failed worker hit would return this object.
+    cu->step();
+    ASSERT_FALSE(observed->seen.empty());
+    const auto *local = observed->seen.back();
+    ASSERT_TRUE(cu->run_quantum().ran);
+    ASSERT_TRUE(cu->run_quantum().ran);
+    resident[i] = observed->seen.back();
+    ASSERT_NE(resident[i], local);
+  }
+  for (size_t i = 0; i < kernels.size(); ++i) {
+    ASSERT_TRUE(kernels[i].cu()->run_quantum().ran);
+    EXPECT_EQ(observed->seen.back(), resident[i]);
+  }
 }
 
 TEST(DecodedInstructionCacheCuTest, DebuggerQuantaLeaveTheWorkerCacheResident) {

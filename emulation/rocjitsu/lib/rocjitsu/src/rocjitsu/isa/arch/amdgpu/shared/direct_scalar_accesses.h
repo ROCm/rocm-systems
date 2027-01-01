@@ -12,6 +12,8 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 
+#include <cstdint>
+
 namespace rocjitsu::amdgpu {
 
 // These encoded operations name all ordinary SGPRs in their operand lists.
