@@ -129,6 +129,11 @@ main(int /*argc*/, char** /*argv*/)
     *signal = 0;
     CHECK_HIP(hipDeviceSynchronize());
 
+    // hipDeviceSynchronize only waits for this rank's device. Before any peer can
+    // signal us, every rank must finish zeroing its signal or it can erase the
+    // first notification and wait forever.
+    rocshmem_barrier_all();
+
     hipStream_t stream{};
     CHECK_HIP(hipStreamCreate(&stream));
 
