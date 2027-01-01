@@ -45,6 +45,15 @@ constexpr unsigned int DEFAULT_QUEUE_PERCENTAGE = 100;
 constexpr int MAX_RETRIES                       = 1 << 30;
 constexpr bool BREAK_ON_RETRIES                 = false;
 
+// ROCM-37570: on gfx942/gfx950 an SDMA queue can stall unless long copies end 32-byte aligned.
+#if defined(__gfx942__) || defined(__gfx950__)
+constexpr bool SDMA_PAD_LONG_COPIES = true;
+#else
+constexpr bool SDMA_PAD_LONG_COPIES = false;
+#endif
+constexpr size_t SDMA_PAD_MIN_COPY_BYTES = 128 * 1024;
+constexpr uint64_t SDMA_PAD_ALIGN        = 32;
+
 #if defined(__HIPCC__) || defined(__CUDACC__)
 
 __device__ __forceinline__ SDMA_PKT_COPY_LINEAR CreateCopyPacket(void* srcBuf, void* dstBuf,
@@ -188,8 +197,21 @@ struct SdmaQueueDeviceHandle {
     return (uptoIndex - cachedHwReadIndex) < queue_size_in_bytes;
   }
 
+  // NOP bytes before `size_in_bytes` of packets at `index` so that they end SDMA_PAD_ALIGN-aligned
+  __device__ __forceinline__ static uint64_t EndAlignPad(uint64_t index, size_t size_in_bytes) {
+    return (SDMA_PAD_ALIGN - (index + size_in_bytes) % SDMA_PAD_ALIGN) % SDMA_PAD_ALIGN;
+  }
+
   __device__ __forceinline__ uint64_t ReserveQueueSpace(const size_t size_in_bytes,
                                                         uint64_t& offset) {
+    uint64_t pad;
+    return ReserveQueueSpace(size_in_bytes, offset, pad, false);
+  }
+
+  // Reserves `offset` (rest of the ring on a wrap) and `pad` bytes for NOPs, then size_in_bytes.
+  __device__ __forceinline__ uint64_t ReserveQueueSpace(const size_t size_in_bytes,
+                                                        uint64_t& offset, uint64_t& pad,
+                                                        bool align_end) {
     const uint64_t queue_size_in_bytes = SDMA_QUEUE_SIZE;
 
     uint64_t cur_index;
@@ -198,12 +220,14 @@ struct SdmaQueueDeviceHandle {
     while (true) {
       cur_index = __scoped_atomic_load_n(cachedWptr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
       offset    = 0;
+      pad       = align_end ? EndAlignPad(cur_index, size_in_bytes) : 0;
 
       // Wraparound and Pad NOPs on remaining bytes
-      if (WrapIntoRing(cur_index) + size_in_bytes > queue_size_in_bytes) {
+      if (WrapIntoRing(cur_index) + pad + size_in_bytes > queue_size_in_bytes) {
         offset = (queue_size_in_bytes - WrapIntoRing(cur_index));
+        pad    = align_end ? EndAlignPad(0, size_in_bytes) : 0;
       }
-      uint64_t new_index = cur_index + size_in_bytes + offset;
+      uint64_t new_index = cur_index + offset + pad + size_in_bytes;
 
       if (CanWriteUpto(new_index)) {
         if (__scoped_atomic_compare_exchange_n(cachedWptr, &cur_index, new_index, /* weak */ false,
@@ -222,6 +246,19 @@ struct SdmaQueueDeviceHandle {
     return cur_index;
   }
 
+  // One NOP of `size_in_bytes` (a multiple of 4, within the ring) at pendingWptr.
+  __device__ __forceinline__ void placeNop(uint32_t* const ring, uint64_t& pendingWptr,
+                                           uint64_t size_in_bytes) {
+    const uint32_t numDwords            = size_in_bytes / sizeof(uint32_t);
+    const uint64_t base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
+    for (uint32_t i = 0; i < numDwords; i++) {
+      uint32_t val = (i == 0) ? (((numDwords - 1) & 0xFFFF) << 16) : 0;
+      __scoped_atomic_store_n(ring + base_index_in_dwords + i, val, __ATOMIC_RELAXED,
+                              __MEMORY_SCOPE_DEVICE);
+    }
+    pendingWptr += size_in_bytes;
+  }
+
   template <typename PacketType>
   __device__ __forceinline__ void placePacket(PacketType& packet, uint64_t& pendingWptr,
                                               uint64_t offset) {
@@ -237,20 +274,11 @@ struct SdmaQueueDeviceHandle {
     // Ensure that one warp can write the whole packet
     static_assert(sizeof(PacketType) / sizeof(uint32_t) <= 64);
 
-    const uint32_t numOffsetDwords = offset / sizeof(uint32_t);
-    constexpr uint32_t numDwords   = sizeof(PacketType) / sizeof(uint32_t);
-    uint32_t* packetPtr            = reinterpret_cast<uint32_t*>(&packet);
+    constexpr uint32_t numDwords = sizeof(PacketType) / sizeof(uint32_t);
+    uint32_t* packetPtr          = reinterpret_cast<uint32_t*>(&packet);
 
-    uint64_t base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
-
-    // First DWORD encodes the NOP count per SDMA spec; remaining DWORDs are zero
-    for (uint32_t i = 0; i < numOffsetDwords; i++) {
-      uint32_t val = (i == 0) ? (((numOffsetDwords - 1) & 0xFFFF) << 16) : 0;
-      __scoped_atomic_store_n(ring + base_index_in_dwords + i, val, __ATOMIC_RELAXED,
-                              __MEMORY_SCOPE_DEVICE);
-    }
-    pendingWptr += offset;
-    base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
+    placeNop(ring, pendingWptr, offset);
+    const uint64_t base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
 
     // Unrolled even where the build disables unrolling (below -O2 clang marks loops
     // llvm.loop.unroll.disable). Rolled, the packet lives in scratch, and on gfx9 each reload's
@@ -406,12 +434,22 @@ struct SdmaQueueSingleProducerDeviceHandle : SdmaQueueDeviceHandle {
 
   // Single-producer ReserveQueueSpace: direct pointer write, no CAS
   __device__ __forceinline__ uint64_t ReserveQueueSpace(const size_t size_in_bytes) {
+    uint64_t offset;
+    return ReserveQueueSpace(size_in_bytes, offset);
+  }
+
+  // As in SdmaQueueDeviceHandle, but offset is always 0: ring wrap uses PadRingToEnd.
+  __device__ __forceinline__ uint64_t ReserveQueueSpace(const size_t size_in_bytes,
+                                                        uint64_t& offset, uint64_t& pad,
+                                                        bool align_end) {
     const uint32_t queue_size = SDMA_QUEUE_SIZE;
     uint64_t cur_index;
+    offset = 0;
     while (true) {
       cur_index          = *cachedWptr;
-      uint64_t new_index = cur_index + size_in_bytes;
-      if (WrapIntoRing(cur_index) + size_in_bytes > queue_size) {
+      pad                = align_end ? EndAlignPad(cur_index, size_in_bytes) : 0;
+      uint64_t new_index = cur_index + pad + size_in_bytes;
+      if (WrapIntoRing(cur_index) + pad + size_in_bytes > queue_size) {
         PadRingToEnd(cur_index);
         continue;
       }
@@ -426,8 +464,8 @@ struct SdmaQueueSingleProducerDeviceHandle : SdmaQueueDeviceHandle {
   // API-compatible overload for shared put_signal_counter_impl (ring wrap uses PadRingToEnd).
   __device__ __forceinline__ uint64_t ReserveQueueSpace(const size_t size_in_bytes,
                                                         uint64_t& offset) {
-    offset = 0;
-    return ReserveQueueSpace(size_in_bytes);
+    uint64_t pad;
+    return ReserveQueueSpace(size_in_bytes, offset, pad, false);
   }
 
   // Single-producer submitPacket: no committedWptr serialization
@@ -496,10 +534,16 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
   constexpr size_t space_required = ((PUT_EN) ? sizeof(SDMA_PKT_COPY_LINEAR) : 0) +
                                     ((SIGNAL_EN) ? sizeof(SDMA_PKT_ATOMIC) : 0) +
                                     ((COUNTER_EN) ? sizeof(SDMA_PKT_ATOMIC) : 0);
-  uint64_t offset                 = 0;
-  auto base                       = handle.ReserveQueueSpace(space_required, offset);
-  uint64_t pendingWptr            = base;
-  uint32_t* const ring            = handle.queueBuf;
+  const bool align_end = SDMA_PAD_LONG_COPIES && PUT_EN && size >= SDMA_PAD_MIN_COPY_BYTES;
+  uint64_t offset      = 0;
+  uint64_t pad         = 0;
+  auto base            = handle.ReserveQueueSpace(space_required, offset, pad, align_end);
+  uint64_t pendingWptr = base;
+  uint32_t* const ring = handle.queueBuf;
+
+  handle.placeNop(ring, pendingWptr, offset);
+  handle.placeNop(ring, pendingWptr, pad);
+  offset = 0;
 
   if constexpr (PUT_EN) {
     auto copy_packet = CreateCopyPacket(src, dst, size);

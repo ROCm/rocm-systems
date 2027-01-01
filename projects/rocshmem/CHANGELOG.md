@@ -7,6 +7,9 @@
   for addresses outside the symmetric heap and outside buffers registered with `rocshmem_buffer_register_symmetric()`,
   and return the correct peer address for registered buffers. Host `rocshmem_ptr()` now also checks that the library
   is initialized.
+* Worked around an SDMA queue stall on gfx942 and gfx950 GPUs (MI300 and MI350 series), where a queue could stop
+  for good while several GPUs exchanged long SDMA copies. Copies of 128 KiB or more now start with a NOP that ends
+  each submission on a 32-byte boundary, at a small cost in bandwidth. Shorter copies and other GPUs are unchanged.
 
 ### Changed
 * **Breaking (device bitcode only):** the `extern "C"` wrappers in `librocshmem_device_<arch>.bc` for alltoall,
