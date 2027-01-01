@@ -44,6 +44,7 @@ enable_tdm_prim_ll128=false
 generate_sym_kernels=true
 device_linker=true
 device_thinlto=false
+thinlto_per_function=false
 warp_speed_enabled=true # note that this flag will be overridden to false for non MI350/MI300 platforms
 kernarg_preload=true
 quiet_warnings=false
@@ -116,6 +117,7 @@ function display_help()
     echo "       --sqtt-enable           Enable SQTT instrumentation (requires ROCm >= 7.13)"
     echo "       --static                Build RCCL as a static library instead of shared library"
     echo "    -t|--tests_build           Build rccl unit tests, but do not run"
+    echo "       --thinlto-per-function  ThinLTO with one source file per device function (experimental; implies --device-thinlto)"
     echo "       --time-trace            Plot the build time of RCCL (requires \`ninja-build\` package installed on the system)"
     echo "       --ninja                 Use the Ninja generator instead of Make (requires \`ninja-build\`; recommended for multi-arch builds)"
     echo "       --verbose               Show compile commands"
@@ -151,7 +153,7 @@ function display_help()
 # check if we have a modern version of getopt that can handle whitespace and long parameters
 getopt -T
 if [[ "$?" -eq 4 ]]; then
-    GETOPT_PARSE=$(getopt --name "${0}" --options cdfhij:lprtq --longoptions address-sanitizer,all_unrolls,amdgpu_targets:,cmake-options:,debug,debug-fast,dependencies,device-linker,device-thinlto,disable-colltrace,disable-kernarg-preload,disable-roctx,disable-sym-kernels,disable-warp-speed,dump-asm,enable-code-coverage,enable-full-coverage,enable_backtrace,enable-mpi-tests,enable-rccl-ep-tests,enable-tdm-simple,enable-tdm-prim-ll128,fast,force-reduce-pipeline,generate-sym-kernels,help,install,jobs:,kernel-resource-use,local_gpu_only,log-trace,ninja,no_clean,no-device-linker,npkit-enable,openmp-test-enable,package_build,prefix:,quiet-warnings,rm-legacy-include-dir,rocshmem,rocshmem-gin,roctx-enable,sqtt-enable,run_tests_all,run_tests_quick,static,tests_build,time-trace,verbose -- "$@")
+    GETOPT_PARSE=$(getopt --name "${0}" --options cdfhij:lprtq --longoptions address-sanitizer,all_unrolls,amdgpu_targets:,cmake-options:,debug,debug-fast,dependencies,device-linker,device-thinlto,disable-colltrace,disable-kernarg-preload,disable-roctx,disable-sym-kernels,disable-warp-speed,dump-asm,enable-code-coverage,enable-full-coverage,enable_backtrace,enable-mpi-tests,enable-rccl-ep-tests,enable-tdm-simple,enable-tdm-prim-ll128,fast,force-reduce-pipeline,generate-sym-kernels,help,install,jobs:,kernel-resource-use,local_gpu_only,log-trace,ninja,no_clean,no-device-linker,npkit-enable,openmp-test-enable,package_build,prefix:,quiet-warnings,rm-legacy-include-dir,rocshmem,rocshmem-gin,roctx-enable,sqtt-enable,run_tests_all,run_tests_quick,static,tests_build,thinlto-per-function,time-trace,verbose -- "$@")
 else
     echo "Need a new version of getopt"
     exit 1
@@ -209,6 +211,7 @@ while true; do
          --sqtt-enable)              sqtt_enabled=true;                                                                                shift ;;
          --static)                   build_static=true;                                                                                shift ;;
     -t | --tests_build)              build_tests=true;                                                                                 shift ;;
+         --thinlto-per-function)     device_thinlto=true; thinlto_per_function=true;                                                   shift ;;
          --time-trace)               time_trace=true;                                                                                  shift ;;
          --verbose)                  build_verbose=true;                                                                               shift ;;
     --) shift ; break ;;
@@ -504,6 +507,11 @@ fi
 # ThinLTO device link (opt-in); CMake then turns off the device linker
 if [[ "${device_thinlto}" == true ]]; then
     cmake_common_options="${cmake_common_options} -DENABLE_DEVICE_THINLTO=ON"
+fi
+
+# ThinLTO with one source file per device function (opt-in, experimental)
+if [[ "${thinlto_per_function}" == true ]]; then
+    cmake_common_options="${cmake_common_options} -DENABLE_DEVICE_THINLTO_PER_FUNCTION=ON"
 fi
 
 # Enable WARP_SPEED only on MI350/MI300 platforms

@@ -1057,6 +1057,56 @@ endforeach()
 # duplicate symbols with the aggregate per-collective .cpp files.
 list(FILTER HIP_SOURCES EXCLUDE REGEX "gensrc/specialized/")
 
+# ThinLTO with one file per device function (ENABLE_DEVICE_THINLTO_PER_FUNCTION)
+#==================================================================================================
+# Use the file layout of the device linker instead of the per-collective .cpp files: each
+# gensrc/specialized/ file defines one device function, and without RCCL_DEVICE_LINKER it does not
+# compile the wrapper kernel of the device linker. A file whose arch guard excludes all GPU targets
+# would compile to nothing, so it is skipped. specialized_files.txt lists the slowest functions
+# first, and they go first in the source list, so that Ninja starts them first.
+if(ENABLE_DEVICE_THINLTO_PER_FUNCTION)
+  function(rccl_guard_matches_a_target GUARD RESULT_VAR)
+    set(${RESULT_VAR} FALSE PARENT_SCOPE)
+    if("${GUARD}" MATCHES "ENABLE_LL128" AND NOT LL128_ENABLED)
+      return()
+    endif()
+    string(REGEX MATCHALL "__gfx[0-9a-z_]+__" _guard_archs "${GUARD}")
+    if(NOT _guard_archs)
+      set(${RESULT_VAR} TRUE PARENT_SCOPE)
+      return()
+    endif()
+    foreach(_target IN LISTS GPU_TARGETS)
+      string(REGEX REPLACE ":.*$" "" _target "${_target}")
+      string(REPLACE "-" "_" _target "${_target}")
+      if("__${_target}__" IN_LIST _guard_archs)
+        set(${RESULT_VAR} TRUE PARENT_SCOPE)
+        return()
+      endif()
+    endforeach()
+  endfunction()
+
+  # The per-collective files are the .cpp files directly in gensrc/, next to host_table.cpp.
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "gensrc/[^/]+\\.cpp$")
+  list(APPEND HIP_SOURCES "${GEN_DIR}/host_table.cpp")
+
+  file(STRINGS "${GEN_DIR}/specialized_files.txt" _per_func_entries)
+  set(_per_func_sources)
+  foreach(_entry IN LISTS _per_func_entries)
+    if(NOT _entry MATCHES "^([^ ]+) +([^ ]+) *(.*)")
+      continue()
+    endif()
+    set(_per_func_file "${CMAKE_MATCH_1}")
+    rccl_guard_matches_a_target("${CMAKE_MATCH_3}" _per_func_needed)
+    if(_per_func_needed)
+      list(APPEND _per_func_sources "${GEN_DIR}/specialized/${_per_func_file}")
+    endif()
+  endforeach()
+  list(PREPEND HIP_SOURCES ${_per_func_sources})
+  list(LENGTH _per_func_entries _per_func_total)
+  list(LENGTH _per_func_sources _per_func_count)
+  message(STATUS "ThinLTO per-function device files: ${_per_func_count} of ${_per_func_total} (others excluded by arch guards)")
+endif()
+
 # Device Linker: filter out device sources that are built by the pipeline
 #==================================================================================================
 if(ENABLE_DEVICE_LINKER)

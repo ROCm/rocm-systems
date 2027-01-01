@@ -449,12 +449,42 @@ class DeviceTableGenerationTest(unittest.TestCase):
         for filename, guard in rows:
             with open(os.path.join(self._dir, "specialized", filename)) as f:
                 shard = f.read()
-            emitted = re.findall(r"^#if (.*)$", shard, re.M)
+            # The wrapper kernel has its own RCCL_DEVICE_LINKER block, which is not an
+            # arch guard; test_wrapper_kernel_is_for_the_device_linker_only checks it.
+            emitted = [
+                g
+                for g in re.findall(r"^#if (.*)$", shard, re.M)
+                if g != "defined(RCCL_DEVICE_LINKER)"
+            ]
             self.assertEqual(
                 [guard] if guard else [],
                 emitted,
                 "%s: manifest guard %r does not match the #if in the shard %r"
                 % (filename, guard, emitted),
+            )
+
+    def test_wrapper_kernel_is_for_the_device_linker_only(self):
+        # Only the device linker compiles the wrapper kernel of a shard. The ThinLTO build
+        # with one file per device function compiles the same shard without it, so a
+        # kernel outside the RCCL_DEVICE_LINKER block would add an unused kernel there.
+        spec_dir = os.path.join(self._dir, "specialized")
+        names = os.listdir(spec_dir)
+        self.assertTrue(names, "generator wrote no specialized shards")
+        block = re.compile(r"^#if defined\(RCCL_DEVICE_LINKER\)\n(.*?)^#endif\n", re.M | re.S)
+        for name in names:
+            with open(os.path.join(spec_dir, name)) as f:
+                shard = f.read()
+            blocks = block.findall(shard)
+            self.assertEqual(
+                len(blocks), 1, "%s: expected one RCCL_DEVICE_LINKER block" % name
+            )
+            self.assertIn(
+                "__global__", blocks[0], "%s: the wrapper kernel is not in the block" % name
+            )
+            self.assertNotIn(
+                "__global__",
+                block.sub("", shard),
+                "%s: a kernel is outside the RCCL_DEVICE_LINKER block" % name,
             )
 
     def test_no_obsolete_table_omit_macro(self):
