@@ -382,6 +382,15 @@ The columns of the stats_*.csv file are described here:
   * Requires compiling with debug symbols.
 
 
+.. _thread-trace-kernel-replay:
+
+Using thread trace with kernel replay
+=====================================
+
+``rocprofv3`` does not currently accept ``--att`` together with ``--replay-mode kernel``; combining
+them in a single run is left for future support. Collect thread trace and kernel-replay counter
+groups in separate runs (see :ref:`using-kernel-replay-rocprofv3`).
+
 Troubleshooting
 ================
 

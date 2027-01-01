@@ -30,7 +30,7 @@ Multiple tools can run simultaneously, each with its own context. ROCprofiler-SD
 Advanced profiling features
 ============================
 
-ATT, PC sampling, and SPM provide hardware-level observability beyond standard counter collection and API tracing.
+ATT, PC sampling, and SPM provide hardware-level observability beyond standard counter collection and API tracing. Kernel replay repeats a kernel launch inside one run of the application, so that more can be collected from that launch than fits in one execution of it.
 
 .. _glance-att:
 
@@ -221,6 +221,63 @@ SPM records are written to all output backends: JSON, CSV, rocpd (SQLite3), and 
 
 For full usage details, see :ref:`using-spm`.
 
+.. _glance-kernel-replay:
+
+Kernel replay (beta)
+---------------------
+
+Kernel replay runs a kernel launch several times inside one run of the application and restores the kernel's device memory between the runs. Each run of the kernel is a *pass*, and each pass can collect something different: another group of hardware counters, a thread trace, or SPM samples. It is an experimental API in ROCprofiler-SDK, exposed via ``rocprofiler-sdk/experimental/kernel_replay.h`` as a callback tracing domain. The tool decides, for every kernel launch, how many passes to run, when to stop, and what each pass collects.
+
+.. _glance-kernel-replay-comparison:
+
+How kernel replay differs from the other ways to collect several counter groups
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A GPU can collect only a limited number of hardware counters from one execution of a kernel. ROCprofiler-SDK and ``rocprofv3`` provide three ways to collect more:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Property
+     - Application replay
+     - Counter group rotation
+     - Kernel replay
+   * - Runs of the application
+     - One per counter group
+     - One
+     - One
+   * - What the groups measure
+     - The same launches, in different processes
+     - Different launches of the same kernel
+     - The same launch
+   * - Device memory
+     - Not copied
+     - Not copied
+     - Saved before the first pass and restored between passes
+   * - Change to the application
+     - None
+     - None
+     - None
+   * - Tool control
+     - Counter groups
+     - Counter groups and rotation interval
+     - Kernels, launches, pass count, early exit, the service on each pass, and where the snapshot is kept
+   * - Use case
+     - Any application whose runs repeat exactly
+     - Long runs that launch the same kernel many times
+     - Costly startup, runs that don't repeat exactly, or several measurements of one launch
+
+Kernel replay works together with the other services. A custom tool can collect dispatch counters on one pass and a thread trace or SPM samples on another pass of the same launch. ``rocprofv3`` uses kernel replay for counter groups, and collects ATT, PC sampling, and SPM in separate runs.
+
+.. _glance-kernel-replay-cli:
+
+CLI options
+^^^^^^^^^^^^
+
+Use ``--replay-mode kernel`` with ``--kernel-replay-beta-enabled`` and two or more ``--pmc`` groups to collect the groups in one run with ``rocprofv3``. Use ``--kernel-include-regex``, ``--kernel-exclude-regex``, and ``--kernel-iteration-range`` to choose the kernel launches that are replayed. Without ``--replay-mode kernel``, ``rocprofv3`` runs the application once per group (:ref:`using-application-replay`).
+
+For full usage details, see :ref:`using-kernel-replay-rocprofv3`. To use kernel replay from your own tool, see :ref:`using-kernel-replay`.
+
 .. _glance-hardware:
 
 Supported hardware
@@ -308,6 +365,11 @@ SPM (beta)
 ^^^^^^^^^^^
 
 For SPM CLI options, see :ref:`SPM CLI options <glance-spm-cli>`.
+
+Kernel replay (beta)
+^^^^^^^^^^^^^^^^^^^^^
+
+For kernel replay CLI options, see :ref:`Kernel replay CLI options <glance-kernel-replay-cli>`.
 
 .. _glance-process-attachment-cli:
 

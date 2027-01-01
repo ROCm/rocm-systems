@@ -106,7 +106,8 @@ These are known gaps, listed so they are not rediscovered:
   for `rocprofiler_agent_t`, `static_assert`s on the HSA packet types, the `ROCP_SDK_ENFORCE_ABI`
   macros for dispatch tables, and now the replay record — but nothing compares built artifacts
   across versions the way `abidiff` would.
-- **No multi-GPU coverage at any level.**
+- **Little multi-GPU coverage.** `test-kernel-replay-multi-agent` replays on two GPUs at once in
+  one process; nothing covers several processes or MPI.
 - **No test that a HIP graph launch declines replay visibly.** The behaviour is documented and
   warns once, but nothing asserts it, so a workload that captures graphs — which is the default for
   much of PyTorch and vLLM — would silently get no replay.
