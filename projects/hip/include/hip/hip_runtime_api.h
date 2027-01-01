@@ -4571,6 +4571,8 @@ hipError_t hipMemPrefetchBatchAsync(void** dev_ptrs, size_t* sizes, size_t count
  * @param [in] stream        stream to enqueue the discard operation
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ * @retval hipErrorNotSupported On AMD, XNACK is not enabled on all visible
+ *         devices, including when every range was allocated by hipMallocManaged.
  *
  * @warning Reading from a discarded range without first writing or prefetching
  *          to it will return an indeterminate value.
@@ -4597,6 +4599,8 @@ hipError_t hipMemDiscardBatchAsync(void** dev_ptrs, size_t* sizes, size_t count,
  * @param [in] stream   stream to enqueue the discard operation
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ * @retval hipErrorNotSupported On AMD, XNACK is not enabled on all visible
+ *         devices, including when every range was allocated by hipMallocManaged.
  *
  * @warning Reading from a discarded range without first writing or prefetching
  *          to it will return an indeterminate value.
@@ -4622,6 +4626,8 @@ hipError_t hipDrvMemDiscardBatchAsync(hipDeviceptr_t* dptrs, size_t* sizes, size
  * @param [in] stream             stream to enqueue the operation
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ * @retval hipErrorNotSupported On AMD, XNACK is not enabled on all visible
+ *         devices, including when every range was allocated by hipMallocManaged.
  *
  * Semantically equivalent to calling @p hipMemDiscardBatchAsync followed by
  * @p hipMemPrefetchBatchAsync, but combines both operations into a single
@@ -4656,6 +4662,8 @@ hipError_t hipMemDiscardAndPrefetchBatchAsync(void** dptrs, size_t* sizes, size_
  * @param [in] stream             stream to enqueue the operation
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ * @retval hipErrorNotSupported On AMD, XNACK is not enabled on all visible
+ *         devices, including when every range was allocated by hipMallocManaged.
  *
  * @note This is the driver API variant that uses hipDeviceptr_t instead of void*.
  *
