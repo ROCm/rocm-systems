@@ -24,6 +24,7 @@
 #include <rocprofiler-sdk/registration.h>
 #include <rocprofiler-sdk/rocprofiler.h>
 
+#include "lib/common/attach_protocol.hpp"
 #include "lib/common/scope_destructor.hpp"
 #include "lib/rocprofiler-sdk/registration/attach.hpp"
 
@@ -31,6 +32,28 @@
 #include <gtest/gtest.h>
 
 #include <dlfcn.h>
+
+TEST(rocprofiler_lib, decode_tool_attach_result)
+{
+    namespace attach_protocol = rocprofiler::attach_protocol;
+    using rocprofiler::registration::decode_tool_attach_result;
+
+    EXPECT_EQ(decode_tool_attach_result(0), attach_protocol::success);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::config_mismatch),
+              attach_protocol::config_mismatch);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::kernel_include_mismatch),
+              attach_protocol::kernel_include_mismatch);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::kernel_exclude_mismatch),
+              attach_protocol::kernel_exclude_mismatch);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::kernel_range_mismatch),
+              attach_protocol::kernel_range_mismatch);
+    // Both positive values were previously interpreted as an include-filter mismatch.
+    EXPECT_EQ(decode_tool_attach_result(ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_STARTED),
+              attach_protocol::error);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::register_kernel_include_mismatch),
+              attach_protocol::error);
+    EXPECT_EQ(decode_tool_attach_result(-2), attach_protocol::error);
+}
 
 TEST(rocprofiler_lib, configure_attach_uses_configure_symbol_owner)
 {

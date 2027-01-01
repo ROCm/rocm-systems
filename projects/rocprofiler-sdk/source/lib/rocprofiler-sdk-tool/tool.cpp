@@ -29,10 +29,12 @@
 #include "graph_stack.hpp"
 #include "helper.hpp"
 #include "kernel_dispatch_record.hpp"
+#include "kernel_filter_range.hpp"
 #include "kernel_iteration_filter.hpp"
 #include "stream_stack.hpp"
 
 #include "lib/att-tool/att_lib_wrapper.hpp"
+#include "lib/common/attach_protocol.hpp"
 #include "lib/common/environment.hpp"
 #include "lib/common/filesystem.hpp"
 #include "lib/common/logging.hpp"
@@ -2895,11 +2897,6 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
             uint64_t                  context_ids_length,
             void* /*tool_data*/)
 {
-    // Reset the detach output flag for this new session. If the process exits during this
-    // attach (without a corresponding tool_detach), tool_fini will see false and generate
-    // output for whatever was captured. tool_detach sets it true when it produces output.
-    detach_output_generated = false;
-
     // reset any existing output thread from prior tool usage
     // Only log if previous attachment used async mode (where background thread may still be
     // running)
@@ -2910,23 +2907,30 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
     }
     ::output_generation_thread.wlock([](auto& thread_ptr) { reset_output_thread(thread_ptr); });
 
-    // save the existing config for comparison
-    auto original_config = tool::get_config();
+    namespace attach_protocol   = rocprofiler::attach_protocol;
+    const auto& original_config = tool::get_config();
+    if(!tool::matches_kernel_filter_range(
+           common::get_env(tool::kernel_filter_range_env, std::string{}),
+           original_config.kernel_filter_range))
+        return attach_protocol::kernel_range_mismatch;
 
-    // reset config for attach (i.e. re-parse environment variables)
-    tool::get_config() = tool::config{};
+    // Reuse the accepted set so the constructor doesn't run the startup range parser.
+    auto requested_config = tool::config{original_config.kernel_filter_range};
 
     // re-parsing restores options that tool_init turned off, so turn them off again before the
     // comparison
-    apply_core_capability_gates(tool::get_config());
+    apply_core_capability_gates(requested_config);
 
-    // ensure the config has not changed which services were requested.
-    // NOTE: this is a temporary restriction
-    ROCP_FATAL_IF(!tool::is_attach_invariant(tool::get_config(), original_config))
-        << "configuration mismatch between initial tool load and attach. rocprofv3 does not "
-           "support changing the set of enabled tracing services between initial load and attach. "
-           "After the initial attachment, it is recommended to just use `rocprofv3 --pid=<pid> [-o "
-           "<output_file> -d <output_directory> ...]` to attach to a new process.";
+    if(requested_config.kernel_filter_include != original_config.kernel_filter_include)
+        return attach_protocol::kernel_include_mismatch;
+    if(requested_config.kernel_filter_exclude != original_config.kernel_filter_exclude)
+        return attach_protocol::kernel_exclude_mismatch;
+    if(!tool::is_attach_invariant(requested_config, original_config))
+        return attach_protocol::config_mismatch;
+
+    tool::get_config() = std::move(requested_config);
+    // If this accepted session exits without a detach, tool_fini produces its output.
+    detach_output_generated = false;
 
     assign_attach_output_session_suffix();
 
@@ -2961,7 +2965,7 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
         }
     }
 
-    return 0;
+    return attach_protocol::success;
 }
 
 namespace

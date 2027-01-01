@@ -59,6 +59,10 @@ typedef enum rocattach_status_t  // NOLINT(performance-enum-size)
     ROCATTACH_STATUS_ERROR_PTRACE_OPERATION_NOT_PERMITTED,  ///< ptrace returned EPERM, operation
                                                             ///< not permitted
     ROCATTACH_STATUS_ERROR_PTRACE_PROCESS_NOT_FOUND,  ///< ptrace returned ESRCH, no such process
+    ROCATTACH_STATUS_ERROR_CONFIG_MISMATCH,           ///< Reattach changed the collection config
+    ROCATTACH_STATUS_ERROR_KERNEL_INCLUDE_MISMATCH,   ///< Reattach changed --kernel-include-regex
+    ROCATTACH_STATUS_ERROR_KERNEL_EXCLUDE_MISMATCH,   ///< Reattach changed --kernel-exclude-regex
+    ROCATTACH_STATUS_ERROR_KERNEL_RANGE_MISMATCH,     ///< Reattach changed --kernel-iteration-range
     ROCATTACH_STATUS_LAST,
 } rocattach_status_t;
 

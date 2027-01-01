@@ -22,6 +22,7 @@
 
 #include "attach.h"
 #include "code_object_registration.hpp"
+#include "lib/common/attach_protocol.hpp"
 #include "lib/common/defines.hpp"
 #include "lib/common/static_object.hpp"
 #include "lib/common/utility.hpp"
@@ -53,6 +54,32 @@ using rocprofiler_register_library_api_table_func_t =
 
 namespace
 {
+// Check the SDK's copies here, where the register header is already needed.
+// Older register headers cannot be included alongside the SDK's registration
+// header. Only check values if the selected register header defines them.
+#if defined(ROCPROFILER_REGISTER_HAS_ATTACH_REJECTION_CODES)
+namespace attach_protocol = rocprofiler::attach_protocol;
+
+static_assert(attach_protocol::success == static_cast<int>(ROCP_ATTACH_RESULT_SUCCESS));
+static_assert(attach_protocol::error == static_cast<int>(ROCP_ATTACH_RESULT_ERROR));
+static_assert(attach_protocol::config_mismatch ==
+              static_cast<int>(ROCP_ATTACH_RESULT_CONFIG_MISMATCH));
+static_assert(attach_protocol::kernel_include_mismatch ==
+              static_cast<int>(ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH));
+static_assert(attach_protocol::kernel_exclude_mismatch ==
+              static_cast<int>(ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH));
+static_assert(attach_protocol::kernel_range_mismatch ==
+              static_cast<int>(ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH));
+static_assert(attach_protocol::register_config_mismatch ==
+              static_cast<int>(ROCP_REG_ATTACH_CONFIG_MISMATCH));
+static_assert(attach_protocol::register_kernel_include_mismatch ==
+              static_cast<int>(ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH));
+static_assert(attach_protocol::register_kernel_exclude_mismatch ==
+              static_cast<int>(ROCP_REG_ATTACH_KERNEL_EXCLUDE_MISMATCH));
+static_assert(attach_protocol::register_kernel_range_mismatch ==
+              static_cast<int>(ROCP_REG_ATTACH_KERNEL_RANGE_MISMATCH));
+#endif
+
 // Dedicated idle background thread used as a safe ptrace injection target during
 // attach/detach. Previously, ptrace-based code injection targeted the main
 // application thread, which could deadlock if that thread held internal mutexes.

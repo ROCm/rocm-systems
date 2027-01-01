@@ -39,8 +39,10 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -384,6 +386,14 @@ ROCP_REG_DEFINE_ERROR_MESSAGE(
 ROCP_REG_DEFINE_ERROR_MESSAGE(
     ROCP_REG_ATTACHMENT_NOT_AVAILABLE,
     "Attachment support is unavailable or has not been initialized.")
+ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACH_CONFIG_MISMATCH,
+                              "Reattach cannot change the collection configuration")
+ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH,
+                              "Reattach cannot change --kernel-include-regex")
+ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACH_KERNEL_EXCLUDE_MISMATCH,
+                              "Reattach cannot change --kernel-exclude-regex")
+ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACH_KERNEL_RANGE_MISMATCH,
+                              "Reattach cannot change --kernel-iteration-range")
 
 auto
 get_this_library_path()
@@ -903,8 +913,34 @@ rocp_invoke_registrations(bool invoke_all)
     return ROCP_REG_SUCCESS;
 }
 
+struct attach_environment
+{
+    void set(const char* name, const char* value)
+    {
+        changes.emplace_back(name, common::get_env_optional(name));
+        setenv(name, value, 1);
+    }
+
+    void commit() { changes.clear(); }
+
+    ~attach_environment()
+    {
+        // Restore in reverse order in case a variable was set more than once.
+        for(auto itr = changes.rbegin(); itr != changes.rend(); ++itr)
+        {
+            if(itr->second)
+                setenv(itr->first.c_str(), itr->second->c_str(), 1);
+            else
+                unsetenv(itr->first.c_str());
+        }
+    }
+
+private:
+    std::vector<std::pair<std::string, std::optional<std::string>>> changes;
+};
+
 void
-load_environment_buffer(const char* environment_buffer)
+load_environment_buffer(const char* environment_buffer, attach_environment& environment)
 {
     // environment_buffer is a null-character delimited list of name value pairs.
     // Each name and value is delimited separately.
@@ -927,7 +963,7 @@ load_environment_buffer(const char* environment_buffer)
         position += strlen(value) + 1;
 
         LOG(INFO) << "Attachment adding environment variable: " << name << "=" << value;
-        setenv(name, value, 1);
+        environment.set(name, value);
     }
 }
 
@@ -1350,9 +1386,8 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
     LOG(INFO) << "rocprofiler_register_attach started with tool_lib_path: "
               << tool_lib_path;
 
-    // TODO: should save old environment variables if they get overwritten and restore
-    // them on detach
-    load_environment_buffer(environment_buffer);
+    auto environment = attach_environment{};
+    load_environment_buffer(environment_buffer, environment);
 
     // No previous tool library was attached
     if(prev_tool_lib_path.empty())
@@ -1430,8 +1465,23 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
 
     LOG(INFO) << "rocprofiler-sdk attach completed.";
 
-    if(_ret == 0 && prev_tool_lib_path.empty()) prev_tool_lib_path = tool_lib_path;
-    return (_ret == 0) ? ROCP_REG_SUCCESS : ROCP_REG_ROCPROFILER_ERROR;
+    switch(_ret)
+    {
+        case ROCP_ATTACH_RESULT_SUCCESS:
+            if(prev_tool_lib_path.empty()) prev_tool_lib_path = tool_lib_path;
+            // Rollback is only for failed attaches. Detach does not restore the
+            // environment changes from a successful attach.
+            environment.commit();
+            return ROCP_REG_SUCCESS;
+        case ROCP_ATTACH_RESULT_CONFIG_MISMATCH: return ROCP_REG_ATTACH_CONFIG_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH:
+            return ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH:
+            return ROCP_REG_ATTACH_KERNEL_EXCLUDE_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH:
+            return ROCP_REG_ATTACH_KERNEL_RANGE_MISMATCH;
+        default: return ROCP_REG_ROCPROFILER_ERROR;
+    }
 }
 
 //

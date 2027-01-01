@@ -80,10 +80,17 @@ simple_kernel(float* data, int size)
     }
 }
 
+__global__ void
+extra_kernel(float* data)
+{
+    data[0] += 1.0f;
+}
+
 void
 execute_kernels(const size_t                    tid,
                 const size_t                    device_id,
-                const std::chrono::milliseconds iteration_delay)
+                const std::chrono::milliseconds iteration_delay,
+                const bool                      launch_extra_kernel)
 {
     // Set device
     HIP_ASSERT(hipSetDevice(device_id));
@@ -145,6 +152,8 @@ execute_kernels(const size_t                    tid,
 
         hipLaunchKernelGGL(
             simple_kernel, dim3(blocks_per_grid), dim3(threads_per_block), 0, stream, d_data, size);
+        if(launch_extra_kernel)
+            hipLaunchKernelGGL(extra_kernel, dim3(1), dim3(1), 0, stream, d_data);
 
         // Copy data back
         roctxMark("Start_D2H_Copy");
@@ -206,6 +215,7 @@ main(int argc, char** argv)
     size_t nthreads{8};
     int    ndevices{0};
     bool   fork_child{false};
+    bool   launch_extra_kernel{false};
     int    positional{0};
     for(int i = 1; i < argc; ++i)
     {
@@ -213,6 +223,10 @@ main(int argc, char** argv)
         if(arg == "--fork-child")
         {
             fork_child = true;
+        }
+        else if(arg == "--launch-extra-kernel")
+        {
+            launch_extra_kernel = true;
         }
         else if(arg == "--delay-msec")
         {
@@ -235,7 +249,8 @@ main(int argc, char** argv)
         }
         else if(arg == "?" || arg == "-h" || arg == "--help")
         {
-            std::cerr << "usage: attachment-test [--fork-child] [--delay-msec N] [NUM_THREADS ("
+            std::cerr << "usage: attachment-test [--fork-child] [--launch-extra-kernel] "
+                         "[--delay-msec N] [NUM_THREADS ("
                       << nthreads << ")] [NUM_DEVICES (" << ndevices << ")]\n"
                       << "  --delay-msec N  Delay between iterations in milliseconds (default: "
                       << default_iteration_delay.count() << ")\n";
@@ -290,7 +305,8 @@ main(int argc, char** argv)
     _threads.reserve(nthreads);
 
     for(size_t i = 0; i < nthreads; ++i)
-        _threads.emplace_back(execute_kernels, i, i % ndevices, iteration_delay);
+        _threads.emplace_back(
+            execute_kernels, i, i % ndevices, iteration_delay, launch_extra_kernel);
     for(auto& itr : _threads)
         itr.join();
 

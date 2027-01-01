@@ -60,3 +60,34 @@ rocprofiler_add_integration_validate_test(
     FIXTURES_REQUIRED rocprofv3-test-attachment-attach-twice
     ARGS --json-input ${CMAKE_CURRENT_BINARY_DIR}/attachment-output/out_results.json
          --skip-if ${CMAKE_CURRENT_BINARY_DIR}/attachment-output/skipped)
+
+set(filter-rejection-dir ${CMAKE_CURRENT_BINARY_DIR}/filter-rejection)
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-attachment-filter-rejection
+    COMMAND
+        ${CMAKE_CURRENT_SOURCE_DIR}/run_attachment_test_unified.sh
+        $<TARGET_FILE:attachment-test> $<TARGET_FILE:rocprofiler-sdk::rocprofv3>
+        ${filter-rejection-dir} ${LOG_LEVEL} out true
+    DEPENDS rocprofiler-sdk::rocprofv3
+    TIMEOUT 90
+    LABELS "attachment"
+    DISABLED ${IS_DISABLED}
+    PRELOAD "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}"
+    ENVIRONMENT "${attachment-env}"
+    FAIL_REGULAR_EXPRESSION
+        "ERROR|FATAL|Skipping output generation|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
+    SKIP_REGULAR_EXPRESSION "This test is skipped."
+    FIXTURES_SETUP rocprofv3-test-attachment-filter-rejection)
+
+rocprofiler_add_integration_validate_test(
+    rocprofv3-test-attachment-filter-rejection
+    TEST_PATHS validate_filter_rejection.py
+    COPY conftest.py
+    CONFIG pytest.ini
+    TIMEOUT 30
+    LABELS "attachment"
+    DISABLED ${IS_DISABLED}
+    SKIP_REGULAR_EXPRESSION "SKIPPED"
+    FIXTURES_REQUIRED rocprofv3-test-attachment-filter-rejection
+    ARGS --json-input ${filter-rejection-dir}/attachment-output/out_results.json
+         --skip-if ${filter-rejection-dir}/attachment-output/skipped)

@@ -80,8 +80,31 @@ typedef enum rocprofiler_register_error_code_t  // NOLINT(performance-enum-size)
     ROCP_REG_EXCESS_API_INSTANCES,
     ROCP_REG_INVALID_ARGUMENT,
     ROCP_REG_ATTACHMENT_NOT_AVAILABLE,
+    // Keep these attach statuses in sync with register_result_t in the SDK's
+    // attach_protocol.hpp. They cross the process boundary as integers.
+    ROCP_REG_ATTACH_CONFIG_MISMATCH         = 10,
+    ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH = 11,
+    ROCP_REG_ATTACH_KERNEL_EXCLUDE_MISMATCH = 12,
+    ROCP_REG_ATTACH_KERNEL_RANGE_MISMATCH   = 13,
     ROCP_REG_ERROR_CODE_END,
 } rocprofiler_register_error_code_t;
+
+/// @brief Header provides the SDK attach rejection results and register error codes.
+#define ROCPROFILER_REGISTER_HAS_ATTACH_REJECTION_CODES 1
+
+/// @brief Results carried by the integer tool callback and SDK attach entry point.
+/// The specific rejections use a reserved negative range so they cannot be confused
+/// with SDK status values or register API error codes.
+/// Keep these values in sync with result_t in the SDK's attach_protocol.hpp.
+typedef enum rocprofiler_attach_result_t  // NOLINT(performance-enum-size)
+{
+    ROCP_ATTACH_RESULT_SUCCESS                 = 0,
+    ROCP_ATTACH_RESULT_ERROR                   = -1,
+    ROCP_ATTACH_RESULT_CONFIG_MISMATCH         = -0x10001,
+    ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH = -0x10002,
+    ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH = -0x10003,
+    ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH   = -0x10004,
+} rocprofiler_attach_result_t;
 
 /// @fn rocprofiler_register_error_code_t rocprofiler_register_library_api_table(
 ///     const char*                                 lib_name,

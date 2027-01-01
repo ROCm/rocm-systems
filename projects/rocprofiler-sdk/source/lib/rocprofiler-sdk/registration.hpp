@@ -78,17 +78,5 @@ is_attached();
 
 bool
 supports_attachment();
-
-// Internal attachment-tool configuration invoked by rocprofiler-register.
-rocprofiler_status_t
-configure_attachment_tools(const char*);
-
-// call tool_attach function for all registered clients
-rocprofiler_status_t
-attach();
-
-// call tool_detach function for all registered clients
-rocprofiler_status_t
-detach();
 }  // namespace registration
 }  // namespace rocprofiler

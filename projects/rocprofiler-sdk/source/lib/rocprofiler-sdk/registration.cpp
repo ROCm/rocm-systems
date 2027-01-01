@@ -938,7 +938,7 @@ rollback_attachment_clients(const std::vector<attachment_client_ptr_t>& clients,
     }
 }
 
-rocprofiler_status_t
+attach_protocol::result_t
 invoke_client_attaches()
 {
     ROCP_INFO << "Calling tool_attach for all registered clients. # of clients: "
@@ -947,14 +947,14 @@ invoke_client_attaches()
     if(!get_clients())
     {
         ROCP_INFO << "No registered clients to attach";
-        return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        return attach_protocol::error;
     }
 
     auto attachment_clients = std::vector<attachment_client_ptr_t>{};
     for(auto& itr : *get_clients())
         if(itr && itr->configured_by_attach) attachment_clients.emplace_back(&itr);
 
-    auto ret                = ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
+    auto ret                = attach_protocol::error;
     auto invoked_attaches   = false;
     auto completed_attaches = std::vector<attachment_client_ptr_t>{};
     for(auto* client : attachment_clients)
@@ -966,12 +966,12 @@ invoke_client_attaches()
             ROCP_INFO << fmt::format(
                 "Client {} is attaching... Number of contexts: {}", itr->name, _contexts.size());
 
-            auto status =
+            auto result = decode_tool_attach_result(
                 itr->configure_attach_result->tool_attach(nullptr,
                                                           _contexts.data(),
                                                           _contexts.size(),
-                                                          itr->configure_attach_result->tool_data);
-            if(status != 0)
+                                                          itr->configure_attach_result->tool_data));
+            if(result != attach_protocol::success)
             {
                 auto* attach_status = get_attach_status();
                 auto  clear_selection =
@@ -981,10 +981,10 @@ invoke_client_attaches()
                     attachment_clients, completed_attaches, clear_selection);
                 if(attach_status != nullptr)
                     attach_status->is_attached.store(false, std::memory_order_release);
-                return ROCPROFILER_STATUS_ERROR;
+                return result;
             }
 
-            ret              = ROCPROFILER_STATUS_SUCCESS;
+            ret              = attach_protocol::success;
             invoked_attaches = true;
             completed_attaches.emplace_back(client);
         }
@@ -995,7 +995,7 @@ invoke_client_attaches()
                 "initial attachment session",
                 itr->get_name());
             itr->configured_by_attach = false;
-            ret                       = ROCPROFILER_STATUS_SUCCESS;
+            ret                       = attach_protocol::success;
         }
     }
 
@@ -1460,7 +1460,7 @@ finalize()
 #endif
 }
 
-rocprofiler_status_t
+attach_protocol::result_t
 attach()
 {
     return invoke_client_attaches();

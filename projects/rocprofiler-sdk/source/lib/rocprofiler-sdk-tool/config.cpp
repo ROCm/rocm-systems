@@ -44,10 +44,12 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rocprofiler
@@ -222,9 +224,15 @@ parse_counter_envs()
 }  // namespace
 
 config::config()
+: config(std::nullopt)
+{}
+
+config::config(std::optional<std::unordered_set<size_t>> validated_kernel_filter_range)
 : base_type{base_type::load_from_env()}
-, kernel_filter_range{get_kernel_filter_range(
-      get_env("ROCPROF_KERNEL_FILTER_RANGE", std::string{}))}
+, kernel_filter_range{validated_kernel_filter_range
+                          ? std::move(*validated_kernel_filter_range)
+                          : get_kernel_filter_range(
+                                get_env(kernel_filter_range_env, std::string{}))}
 , counters{parse_counter_envs()}
 , spm_counters({parse_counters(get_env("ROCPROF_SPM_COUNTERS", std::string()), "spm:")})
 , att_param_perfcounters{

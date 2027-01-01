@@ -43,14 +43,15 @@ SELF_TOOL = f"{SELF_LIBDIR}/rocprofiler-sdk/librocprofiler-sdk-tool.so"
 
 
 class _FakeFunction:
-    def __init__(self):
+    def __init__(self, result=0):
         self.calls = []
         self.restype = None
         self.argtypes = None
+        self.result = result
 
     def __call__(self, *args):
         self.calls.append(args)
-        return 0
+        return self.result
 
 
 class _FakeAttachLibrary:
@@ -627,6 +628,35 @@ def test_attach_tree_uses_root_selection(rocprof_attach, target, fake_rocattach,
     assert fake_rocattach.rocattach_attach_tree.calls == [(PID,)]
     assert fake_rocattach.rocattach_detach_tree.calls == [(PID,)]
     _output(capsys)
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [b"Reattach cannot change --kernel-include-regex", None],
+    ids=["with-diagnostic", "without-status-string-symbol"],
+)
+def test_attach_rejection_is_reported(
+    rocprof_attach, target, fake_rocattach, capsys, detail
+):
+    target.run_sdk(OTHER_LIBDIR)
+    target.add_thread(PID + 1, "rocp-bg-attach")
+    fake_rocattach.rocattach_attach.result = 8
+    if detail is not None:
+        fake_rocattach.rocattach_get_status_string = _FakeFunction(detail)
+
+    expected = (
+        f"Attach to PID {PID} failed: {detail.decode()}"
+        if detail is not None
+        else "returned non-zero status 8"
+    )
+    assert _main(rocprof_attach, "--attach-children=false") == 1
+    assert fake_rocattach.rocattach_attach.calls == [(PID,)]
+    assert not fake_rocattach.rocattach_detach.calls
+    out, err = _output(capsys)
+    assert " :: success" not in out
+    assert expected in err
+    if detail is not None:
+        assert fake_rocattach.rocattach_get_status_string.calls == [(8,)]
 
 
 if __name__ == "__main__":

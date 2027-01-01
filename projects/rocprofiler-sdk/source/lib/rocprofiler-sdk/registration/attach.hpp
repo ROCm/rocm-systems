@@ -22,7 +22,10 @@
 
 #pragma once
 
+#include "lib/common/attach_protocol.hpp"
+
 #include <rocprofiler-sdk/experimental/registration.h>
+#include <rocprofiler-sdk/fwd.h>
 #include <rocprofiler-sdk/registration.h>
 
 #include <dlfcn.h>
@@ -31,6 +34,33 @@ namespace rocprofiler
 {
 namespace registration
 {
+// Internal attachment-tool configuration invoked by rocprofiler-register.
+rocprofiler_status_t
+configure_attachment_tools(const char*);
+
+// Invoke tool_attach, when provided, only for clients configured by attachment.
+attach_protocol::result_t
+attach();
+
+// Invoke tool_detach, when provided, only for clients configured by attachment.
+rocprofiler_status_t
+detach();
+
+inline attach_protocol::result_t
+decode_tool_attach_result(int result)
+{
+    switch(result)
+    {
+        case attach_protocol::success:
+        case attach_protocol::config_mismatch:
+        case attach_protocol::kernel_include_mismatch:
+        case attach_protocol::kernel_exclude_mismatch:
+        case attach_protocol::kernel_range_mismatch:
+            return static_cast<attach_protocol::result_t>(result);
+        default: return attach_protocol::error;
+    }
+}
+
 // Global lookup can pair configure and attach symbols from different clients. Accept only the
 // configure owner's callback; RTLD_NOLOAD recovers it without loading a new shared object.
 inline rocprofiler_configure_attach_func_t

@@ -20,13 +20,16 @@ target_include_directories(
         $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/projects/rocprofiler-sdk/source/include>
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/projects/rocprofiler-sdk/source/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+
+# Search the selected register package before the SDK's ROCm include paths. An older
+# register header on those paths would silently skip the attach protocol checks.
 target_link_libraries(
     rocprofiler-sdk-attach-shared-library
-    PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+    PRIVATE rocprofiler-register::rocprofiler-register-headers
+            rocprofiler-sdk::rocprofiler-sdk-headers
             rocprofiler-sdk::rocprofiler-sdk-build-flags
             rocprofiler-sdk::rocprofiler-sdk-memcheck
-            rocprofiler-sdk::rocprofiler-sdk-common-library
-            rocprofiler-register::rocprofiler-register-headers)
+            rocprofiler-sdk::rocprofiler-sdk-common-library)
 
 set_target_properties(
     rocprofiler-sdk-attach-shared-library
