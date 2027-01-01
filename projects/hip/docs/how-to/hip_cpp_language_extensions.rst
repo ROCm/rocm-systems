@@ -341,7 +341,7 @@ may vary depending on the architecture. For more details, see the
 
 Since ``warpSize`` can differ between devices, it can not be assumed to be a
 compile-time constant on the host. It has to be queried using
-:cpp:func:`hipDeviceGetAttribute` or :cpp:func:`hipDeviceGetProperties`, e.g.:
+:cpp:func:`hipDeviceGetAttribute` or :cpp:func:`hipGetDeviceProperties`, e.g.:
 
 .. code-block:: cpp
 
@@ -818,7 +818,7 @@ participating lanes.
 
 To determine if the target platform supports the any/all instruction, you can
 query the ``hasWarpVote`` device property on the host or use the
-``HIP_ARCH_HAS_WARP_VOTE`` compiler definition in device code.
+``__HIP_ARCH_HAS_WARP_VOTE__`` compiler definition in device code.
 
 ``__ballot`` returns a bit mask containing the 1-bit predicate value from each
 lane. The nth bit of the result contains the bit contributed by the nth lane.
@@ -833,7 +833,7 @@ requires.
 
 Applications can test whether the target platform supports the ``__ballot`` or
 ``__activemask`` instructions using the ``hasWarpBallot`` device property in host
-code or the ``HIP_ARCH_HAS_WARP_BALLOT`` macro defined by the compiler for device
+code or the ``__HIP_ARCH_HAS_WARP_BALLOT__`` macro defined by the compiler for device
 code.
 
 Warp match functions

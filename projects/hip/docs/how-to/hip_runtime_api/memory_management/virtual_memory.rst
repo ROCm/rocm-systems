@@ -167,7 +167,7 @@ devices.
     hipMemAccessDesc accessDesc = {};
     accessDesc.location.type = hipMemLocationTypeDevice;
     accessDesc.location.id = currentDev;
-    accessDesc.flags = hipMemAccessFlagsProtReadwrite;
+    accessDesc.flags = hipMemAccessFlagsProtReadWrite;
     hipMemSetAccess(ptr, padded_size, &accessDesc, 1);
 
 At this point the memory is allocated, mapped, and ready for use. You can read
