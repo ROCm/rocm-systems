@@ -1,0 +1,111 @@
+name: hipFile CI image cleanup
+run-name: Delete stale hipFile CI images from GHCR
+
+on:
+  schedule:
+    # Two hours after hipfile-image-update-nightly.yml refreshes the nightly
+    # images.
+    - cron: "0 10 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list the images that would be deleted
+        required: false
+        default: true
+        type: boolean
+  # A pull request that changes the cleanup, or the CI image catalog it keeps,
+  # gets a dry run that lists what would be deleted.
+  pull_request:
+    paths:
+      - 'projects/hipfile/util/ci-image-cleanup.sh'
+      - 'projects/hipfile/util/ci-matrices.sh'
+      - '.github/workflows/hipfile-ci-toplevel.yml'
+      - '.github/workflows/hipfile-image-cleanup.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    # Forks don't have the images.
+    if: github.repository_owner == 'ROCm'
+    runs-on: [ubuntu-26.04]
+    outputs:
+      full_CI_images_matrix: ${{ steps.catalog.outputs.full_CI_images_matrix }}
+    steps:
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            projects/hipfile
+            .github/workflows
+          persist-credentials: false
+      - name: Sanity-check util script test suites
+        working-directory: projects/hipfile
+        run: |
+          util/ci-matrices.sh --test
+          util/ci-image-cleanup.sh --test
+      - name: Compute the CI image catalog
+        id: catalog
+        working-directory: projects/hipfile
+        # Computes the catalog the same way hipfile-ci-toplevel.yml's Precheck
+        # job does, from the matrix variables in that job's env.
+        run: |
+          for var in CXX_COMPILER CXX_STANDARD SUPPORTED_PLATFORMS ROCM_VERSIONS MATRIX_INCLUDE MATRIX_EXCLUDE; do
+            value=$(yq ".jobs.Precheck.env.${var}" ../../.github/workflows/hipfile-ci-toplevel.yml)
+            export "${var}=${value}"
+          done
+          source ./util/ci-matrices.sh
+          echo "hipFile Full CI Image Matrix: "
+          echo "${full_CI_images_matrix}" | jq .
+          echo "full_CI_images_matrix=${full_CI_images_matrix}" >> "${GITHUB_OUTPUT}"
+
+  # Dry runs, including pull requests, run code that hasn't been reviewed, so
+  # their token can't write packages.
+  dry-run:
+    needs: catalog
+    if: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
+    runs-on: [ubuntu-26.04]
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: projects/hipfile
+          persist-credentials: false
+      - name: List stale CI images
+        working-directory: projects/hipfile
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+          FULL_CI_IMAGES_MATRIX: ${{ needs.catalog.outputs.full_CI_images_matrix }}
+        run: util/ci-image-cleanup.sh
+
+  # Only scheduled runs, and manual runs that turn off dry_run, delete.
+  delete:
+    needs: catalog
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
+    runs-on: [ubuntu-26.04]
+    # packages: write to delete package versions.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: projects/hipfile
+          persist-credentials: false
+      - name: Delete stale CI images
+        working-directory: projects/hipfile
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+          FULL_CI_IMAGES_MATRIX: ${{ needs.catalog.outputs.full_CI_images_matrix }}
+        run: util/ci-image-cleanup.sh --delete
