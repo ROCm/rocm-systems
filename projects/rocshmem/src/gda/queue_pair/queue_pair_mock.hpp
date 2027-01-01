@@ -85,7 +85,6 @@ class QueuePairMock : public QueuePairSHMEM<QueuePairMock> {
 
   template <WFCollectivity C>
   __device__ __forceinline__ void quiet(PostGroup<C> post_group);
-  using QueuePairSHMEM<QueuePairMock>::quiet;  // transitional ActiveWFInfo overload
 
   __device__ __forceinline__ uint64_t cq_target();
 

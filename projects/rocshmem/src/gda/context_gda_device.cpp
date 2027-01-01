@@ -451,19 +451,6 @@ __device__ uint64_t GDAContext::signal_fetch_wave(const uint64_t* sig_addr) {
 }
 
 // internal functions used by collective operations
-__device__ void GDAContext::internal_putmem(void* dest, const void* source, size_t nelems, int pe,
-                                            int qp_index, ActiveWFInfo& wf_info) {
-  int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ipcImpl_.ipcCopy<MemcpyKind::PutBlocking>(ipcImpl_.ipc_bases[local_pe] + L_offset,
-                                              const_cast<void*>(source), nelems, local_pe);
-    return;
-  }
-  qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-  qps[qp_index].quiet(wf_info);
-}
-
 __device__ void GDAContext::internal_putmem_wg(void* dest, const void* source, size_t nelems,
                                                int pe, int qp_index) {
   int local_pe{-1};
@@ -528,31 +515,6 @@ __device__ void GDAContext::internal_getmem_wave(void* dest, const void* source,
     qps[qp_index].get_nbi(dest, source, nelems, post_group);
     qps[qp_index].quiet(post_group);
   }
-}
-
-__device__ void GDAContext::internal_putmem_nbi(void* dest, const void* source, size_t nelems,
-                                                int pe, int qp_index, ActiveWFInfo& wf_info) {
-  int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ipcImpl_.ipcCopy<MemcpyKind::Put>(ipcImpl_.ipc_bases[local_pe] + L_offset,
-                                      const_cast<void*>(source), nelems, local_pe);
-    return;
-  }
-  qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-}
-
-__device__ void GDAContext::internal_getmem_nbi(void* dest, const void* source, size_t nelems,
-                                                int pe, int qp_index, ActiveWFInfo& wf_info) {
-  const char* src_typed = reinterpret_cast<const char*>(source);
-  int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    uint64_t L_offset = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ipcImpl_.ipcCopy<MemcpyKind::Get>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset, nelems,
-                                      local_pe);
-    return;
-  }
-  qps[qp_index].get_nbi(dest, source, nelems, wf_info);
 }
 
 __device__ void GDAContext::internal_putmem_nbi_wg(void* dest, const void* source, size_t nelems,

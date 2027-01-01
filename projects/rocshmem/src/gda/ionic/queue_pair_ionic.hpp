@@ -84,7 +84,6 @@ class QueuePairIONIC : public QueuePairDevice<QueuePairIONIC> {
 
   template <WFCollectivity C>
   __device__ __noinline__ void quiet(PostGroup<C> post_group);
-  using QueuePairDevice<QueuePairIONIC>::quiet;  // transitional ActiveWFInfo overload
 
   __device__ __forceinline__ uint64_t cq_target();
 

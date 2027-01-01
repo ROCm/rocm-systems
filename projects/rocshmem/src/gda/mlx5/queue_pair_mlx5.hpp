@@ -90,7 +90,6 @@ class QueuePairMLX5 : public QueuePairDevice<QueuePairMLX5> {
 
   template <WFCollectivity C>
   __device__ __noinline__ void quiet(PostGroup<C> post_group);
-  using QueuePairDevice<QueuePairMLX5>::quiet;  // transitional ActiveWFInfo overload
 
   __device__ __forceinline__ uint64_t cq_target();
 

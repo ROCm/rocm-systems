@@ -148,7 +148,6 @@ class QueuePairMux : public QueuePairSHMEM<QueuePairMux> {
 
   template <WFCollectivity C>
   __device__ __forceinline__ void quiet(PostGroup<C> post_group);
-  using QueuePairSHMEM<QueuePairMux>::quiet;  // transitional ActiveWFInfo overload
 
   __device__ __forceinline__ uint64_t cq_target();
 
