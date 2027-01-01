@@ -344,8 +344,7 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_MultiThread) {
 /**
  * Test Description
  * ------------------------
- *  - Perform negative tests for the API hipPointerGetAttributes
- * by passing invalid memory pointer and invalid attributes
+ *  - Checks that `hipPointerGetAttributes` rejects a null output pointer.
  * Test source
  * ------------------------
  *  - unit/memory/hipPointerGetAttributes.cc
@@ -355,14 +354,12 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_MultiThread) {
  */
 
 HIP_TEST_CASE(Unit_hipPointerGetAttributes_Negative) {
-#if HT_AMD  // Nvidia crashed in hipPointerGetAttributes on nullptr
   SECTION("Invalid Attributes Pointer") {
     int* dPtr{nullptr};
     HIP_CHECK(hipMalloc(&dPtr, sizeof(int)));
     HIP_CHECK_ERROR(hipPointerGetAttributes(nullptr, dPtr), hipErrorInvalidValue);
     HIP_CHECK(hipFree(dPtr));
   }
-#endif
 }
 
 /**

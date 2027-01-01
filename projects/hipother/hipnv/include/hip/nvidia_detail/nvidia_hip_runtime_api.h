@@ -3503,6 +3503,10 @@ inline static hipError_t hipModuleOccupancyMaxPotentialBlockSizeWithFlags(
 
 inline static hipError_t hipPointerGetAttributes(hipPointerAttribute_t* attributes,
                                                  const void* ptr) {
+  if (attributes == nullptr) {
+    return hipErrorInvalidValue;
+  }
+
   struct cudaPointerAttributes cPA;
   hipError_t err = hipCUDAErrorTohipError(cudaPointerGetAttributes(&cPA, ptr));
   if (err == hipSuccess) {
@@ -3512,6 +3516,11 @@ inline static hipError_t hipPointerGetAttributes(hipPointerAttribute_t* attribut
     unsigned memType = cPA.memoryType;  // No auto because CUDA 10.2 doesn't force C++11
 #endif
     switch (memType) {
+#if (CUDART_VERSION >= 11000)
+      case cudaMemoryTypeUnregistered:
+        attributes->type = hipMemoryTypeUnregistered;
+        break;
+#endif
       case cudaMemoryTypeDevice:
         attributes->type = hipMemoryTypeDevice;
         break;

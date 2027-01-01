@@ -6,6 +6,7 @@
 
 #include <hip_test_common.hh>
 #include <hip_test_process.hh>
+#include <resource_guards.hh>
 
 #include "hipIpcHandleHex.hh"
 
@@ -21,10 +22,8 @@
 /**
  * Test Description
  * ------------------------
- *  - Handle the attempt to open memory handle in the same process
- *    that has created it.
- *      -# When the process is the same
- *        - Expected output: return `hipErrorInvalidContext`
+ *  - Checks that `hipIpcOpenMemHandle` returns `hipErrorInvalidContext`
+ *    when the exporting process tries to open its own IPC memory handle.
  * Test source
  * ------------------------
  *  - unit/device/hipIpcOpenMemHandle.cc
@@ -49,10 +48,17 @@ HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Creating_Process) {
 /**
  * Test Description
  * ------------------------
- *  - Checks that opening the same memory handle from a different context
- *    returns error
- *    -# When different context
- *      - Expected output: return `hipErrorInvalidResourceHandle`
+ *  - Checks that reopening the same IPC memory handle in a distinct context
+ *    on the same GPU returns `hipErrorInvalidResourceHandle`.
+ *  - On AMD, reopening in the retained primary context must return
+ *    `hipSuccess` and the same pointer, adding a reference to the mapping.
+ *    `hipPointerGetAttributes` must report `hipMemoryTypeDevice` after the
+ *    first close and `hipMemoryTypeUnregistered` after the final close.
+ *
+ * BACKEND-DIFF: The importer calls `hipCtxCreate` on the same GPU between the
+ * two opens. On NVIDIA, that call makes a new CUDA context current. On AMD,
+ * it returns the same primary context that was current for the first open.
+ *
  * Test source
  * ------------------------
  *  - unit/device/hipIpcOpenMemHandle.cc
@@ -62,51 +68,18 @@ HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Creating_Process) {
  *  - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Two_Contexts_Same_Device) {
-  int fd[2];
-  REQUIRE(pipe(fd) == 0);
+  constexpr size_t kAllocationSize = 1024;
+  const LinearAllocGuard<unsigned char> allocation(LinearAllocs::hipMalloc, kAllocationSize);
+  hipIpcMemHandle_t handle{};
+  HIP_CHECK(hipIpcGetMemHandle(&handle, allocation.ptr()));
+  int device{};
+  HIP_CHECK(hipGetDevice(&device));
 
-  // The fork must be performed before the runtime is initialized(so before any API that implicitly
-  // initializes it). The pipe in conjunction with wait is then used to impose total ordering
-  // between parent and child process. Because total ordering is imposed regular CATCH assertions
-  // should be safe to use
-  auto pid = fork();
-  REQUIRE(pid >= 0);
-  if (pid == 0) {  // child
-    REQUIRE(close(fd[1]) == 0);
-
-    hipIpcMemHandle_t handle;
-    REQUIRE(read(fd[0], &handle, sizeof(handle)) >= 0);
-    REQUIRE(close(fd[0]) == 0);
-
-    hipDeviceptr_t ptr_child;
-    HIP_CHECK(hipIpcOpenMemHandle(reinterpret_cast<void**>(&ptr_child), handle,
-                                  hipIpcMemLazyEnablePeerAccess));
-
-    HIP_CHECK(hipInit(0));
-    hipCtx_t ctx;
-    HIP_CHECK(hipCtxCreate(&ctx, 0, 0));
-
-    hipDeviceptr_t ptr_child_ctx;
-    HIP_CHECK_ERROR(hipIpcOpenMemHandle(reinterpret_cast<void**>(&ptr_child_ctx), handle,
-                                        hipIpcMemLazyEnablePeerAccess),
-                    hipErrorInvalidResourceHandle);
-
-    exit(0);
-  } else {  // parent
-    REQUIRE(close(fd[0]) == 0);
-
-    hipDeviceptr_t ptr;
-    hipIpcMemHandle_t handle;
-    HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&ptr), 1024));
-    HIP_CHECK(hipIpcGetMemHandle(&handle, reinterpret_cast<void*>(ptr)));
-
-    REQUIRE(write(fd[1], &handle, sizeof(handle)) >= 0);
-    REQUIRE(close(fd[1]) == 0);
-
-    REQUIRE(wait(NULL) >= 0);
-
-    HIP_CHECK(hipFree(reinterpret_cast<void*>(ptr)));
-  }
+  hip::SpawnProc child("hipIpcMemHandle_Exe", true, true);
+  child.setEnv("HIP_IPC_HANDLE", ipcHandleToHex(handle));
+  const int status = child.run(std::to_string(device) + " --create-context");
+  INFO(child.getOutput());
+  REQUIRE(status == 0);
 }
 #endif
 
