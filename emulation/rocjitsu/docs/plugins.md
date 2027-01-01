@@ -8,7 +8,7 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 
 | Plugin | Location | Description |
 |---|---|---|
-| `RaceDetectorPlugin` | `race_detector/` | Reports register hazards from the core wait checker and checks LDS accesses within each workgroup. Reports violations with disassembly traces. See [race-detector.md](race-detector.md). |
+| `RaceDetectorPlugin` | `race_detector/` | Reports register and LDS hazards with disassembly traces. On gfx1250, `global_max_records` enables global access checks across waves in a dispatch. See [race-detector.md](race-detector.md). |
 | `KernelLoggingPlugin` | `logging/` | Logs kernel dispatches and detects MMA instruction usage. |
 | `ThroughputPlugin` | `throughput/` | Reports per-dispatch and aggregate wave-instruction MIPS with an exclusive instruction-family breakdown. |
 | `InstructionMixPlugin` | `instruction_mix/` | Records which ISA mnemonics a run executed and how often, per dispatch and in aggregate, for instruction-mix and instruction-coverage reporting. |
@@ -865,6 +865,13 @@ hooks for that wavefront. The instruction and wavefront are borrowed for the
 callback, which runs before the pipeline deletes the instruction. When an entire
 wave is cancelled, release its outstanding issues in `onAmdgpuWavefrontCancelled`
 instead of expecting individual issue callbacks.
+
+Plugins with dispatch-wide state can implement `AmdgpuDispatchCancellationObserver`.
+`onAmdgpuDispatchCancelled(dispatch_id)` covers queue cancellation, including
+dispatches that never placed a wave. Each XCD can discard its share, so
+cleanup must tolerate repeated callbacks and let live waves on other XCDs
+finish using their state. A retryable placement rollback cancels only the
+waves in that placement. Successful dispatches use `onAmdgpuDispatchExecutionEnd`.
 
 Mixed FLAT requests can reach the global pipeline and fault before touching
 LDS. Plugins that track actual LDS accesses can implement

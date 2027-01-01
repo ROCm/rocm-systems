@@ -2080,6 +2080,7 @@ add_executable(
     older_f32_mfma_test.cpp
     older_integer_mfma_test.cpp
     cdna5_gfx1251_simulation_test.cpp
+    cdna5_global_race_test.cpp
     cdna5_instruction_test.cpp
     cdna5_sdma_test.cpp
     completion_tracker_test.cpp

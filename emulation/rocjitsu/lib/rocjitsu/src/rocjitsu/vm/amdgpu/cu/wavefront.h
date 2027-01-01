@@ -592,10 +592,14 @@ public:
   /// @brief Return the number of workgroups in this workgroup's cluster.
   uint32_t cluster_size() const { return cluster_size_; }
 
+  /// @brief Dispatch-wide workgroup ID of rank zero, including the XCD offset.
+  uint32_t cluster_base_wg_id() const { return cluster_size_ > 1 ? cluster_base_wg_id_ : wg_id_; }
+
   /// @brief Set cluster placement metadata computed by the command processor.
-  void set_cluster_info(uint32_t rank, uint32_t size) {
+  void set_cluster_info(uint32_t rank, uint32_t size, uint32_t base_wg_id = 0) {
     cluster_rank_ = rank;
     cluster_size_ = size == 0 ? 1 : size;
+    cluster_base_wg_id_ = base_wg_id;
   }
 
   /// @brief Return the SGPR register file allocation.
@@ -1529,6 +1533,7 @@ public:
     lds_ = nullptr;
     cluster_rank_ = 0;
     cluster_size_ = 1;
+    cluster_base_wg_id_ = 0;
     direct_sgpr_count_ = 0;
     vgpr_bank_counts_ = {};
     accum_vgpr_base_ = 0;
@@ -1729,6 +1734,7 @@ protected:
   Lds *lds_ = nullptr;        ///< Placement-selected LDS backing; nullptr means CU-local LDS.
   uint32_t cluster_rank_ = 0; ///< Workgroup rank inside the dispatch cluster.
   uint32_t cluster_size_ = 1; ///< Number of workgroups in the dispatch cluster.
+  uint32_t cluster_base_wg_id_ = 0;
 
   uint32_t wf_size_ = 0;           ///< Lanes in the current dispatched wavefront.
   uint32_t default_wf_size_ = 0;   ///< ISA default wavefront width.

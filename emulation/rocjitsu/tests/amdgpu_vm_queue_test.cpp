@@ -1831,6 +1831,7 @@ TEST(AqlDispatchTest, ForcedCloseCancelsWavesAndReclaimsLdsWithoutCompletion) {
     ASSERT_EQ(observed->launches, expected_waves);
     EXPECT_EQ(observed->halts, 0u);
     f.cp()->unregister_queue(1, 0);
+    EXPECT_EQ(observed->cancelled_dispatches, std::vector<uint32_t>{1});
     EXPECT_EQ(observed->cancellations, expected_waves);
     EXPECT_EQ(observed->halts, 0u);
     EXPECT_EQ(observed->completed_workgroups, 0u);
@@ -1992,6 +1993,7 @@ TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) 
     EXPECT_EQ(invalidations, 1u);
     EXPECT_EQ(observed->launches, 3u);
     EXPECT_EQ(observed->cancellations, 1u);
+    EXPECT_TRUE(observed->cancelled_dispatches.empty());
     EXPECT_EQ(observed->halts, 2u);
     EXPECT_EQ(observed->completed_workgroups, 2u);
     EXPECT_EQ(observed->completed_dispatches, 1u);

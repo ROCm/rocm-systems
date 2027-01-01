@@ -8,10 +8,12 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
+#include "rocjitsu/vm/plugins/race_detector/core/global_history.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "util/result.h"
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -126,6 +128,11 @@ public:
   void beginRoutedIssue(const Instruction &inst);
   void finishRoutedIssue();
   void cancelRoutedIssue(const Instruction &inst);
+
+  void enableGlobalChecking(const std::shared_ptr<GlobalHistory> &history) {
+    global_ = std::make_unique<GlobalWaveState>(history);
+  }
+  GlobalWaveState *global() { return global_.get(); }
 
   /// An empty-EXEC ordinary memory operation can skip a counter that is already idle.
   [[nodiscard]] bool hasPendingCounter(amdgpu::WaitCounterType) const;
@@ -291,6 +298,7 @@ private:
   int doNotWaitValue(amdgpu::WaitCounterType type) const;
 
   const Instruction *routedInstruction = nullptr;
+  std::unique_ptr<GlobalWaveState> global_;
   int firstRoutedEvent = 0;
   EventRegistry::RoutedChanges routedChanges;
 

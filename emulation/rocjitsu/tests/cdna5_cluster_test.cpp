@@ -3,6 +3,7 @@
 
 #include "cdna5_sim_test_common.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna5/addr_calc.h"
+#include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
 namespace {
 
@@ -806,6 +807,10 @@ TEST(Gfx1250ExecutionTest, DispatchEntryClusterMathCoversMultiDimensionalShapes)
   EXPECT_EQ(entry.cluster_rank_for_flat_wg_id(0), 0u);
   EXPECT_EQ(entry.cluster_rank_for_flat_wg_id(5), 3u);
   EXPECT_EQ(entry.cluster_rank_for_flat_wg_id(21), 7u);
+  entry.workgroup_id_offset = 32;
+  EXPECT_EQ(entry.cluster_base_wg_id(32 + 21), 32u);
+  EXPECT_EQ(entry.cluster_base_wg_id(32 + 23), 34u);
+  entry.workgroup_id_offset = 0;
   EXPECT_EQ(entry.cluster_peer_local_wg_id(0, 0), 0u);
   EXPECT_EQ(entry.cluster_peer_local_wg_id(0, 1), 1u);
   EXPECT_EQ(entry.cluster_peer_local_wg_id(0, 2), 4u);
@@ -1620,6 +1625,16 @@ TEST(Gfx1250SimulationTest, ClusterLdsTargetsUseMultiDimensionalClusterPlacement
   EXPECT_EQ(cluster0[2].wg_id, 4u);
   EXPECT_EQ(cluster0[3].wg_id, 5u);
 
+  for (auto *cu : sim.cp()->compute_units()) {
+    for (uint32_t slot = 0; slot < cu->num_wf_slots(); ++slot) {
+      if (const auto *wave = cu->wf(slot); wave && !wave->is_halted()) {
+        const auto base = sim.cp()->cluster_lds_targets(1, wave->wg_id(), /*mcast_mask=*/1);
+        ASSERT_EQ(base.size(), 1u);
+        EXPECT_EQ(wave->cluster_base_wg_id(), base.front().wg_id);
+      }
+    }
+  }
+
   auto targets = sim.cp()->cluster_lds_targets(/*dispatch_id=*/1, /*wg_id=*/5, /*mcast_mask=*/0x5);
   ASSERT_EQ(targets.size(), 2u);
   EXPECT_EQ(targets[0].wg_id, 0u);
@@ -1773,6 +1788,235 @@ TEST(Gfx1250SimulationTest, RejectsIncompleteClusterGrid) {
   EXPECT_TRUE(sim.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(sim.memory->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(sim.cp()->dispatched_count(), 0u);
+}
+
+// Each wave has one user cluster completion bit (CDNA5 ISA 5.6.6, Table 24).
+// A wait can pass for round 0 after round 1 has already completed.
+class ClusterWaitRecorder final : public ExecutionPlugin {
+public:
+  ClusterWaitRecorder() : ExecutionPlugin("cluster_wait_recorder") {}
+
+  void onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefront *> notified,
+                                     std::span<amdgpu::Wavefront *> armed,
+                                     const BarrierRound &round) override {
+    if (round.kind == BarrierKind::Cluster) {
+      EXPECT_EQ(round.generation, armed_counts.size());
+      EXPECT_EQ(notified.size(), 4u);
+      armed_counts.push_back(armed.size());
+    }
+  }
+
+  void onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf, const BarrierRound &round) override {
+    if (round.kind == BarrierKind::Cluster) {
+      passed.at(wf.wg_id()).at(wf.wave_in_group()).push_back(round.generation);
+    }
+  }
+
+  bool observes_memory_routing() const override { return true; }
+
+  void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
+                                  const amdgpu::Wavefront &wf) override {
+    if (access.addresses.empty() || access.addresses.front() != wf.lds_base() + 64) {
+      return;
+    }
+    if (wf.wave_in_group() == 1) {
+      rounds_at_access.push_back(armed_counts.size());
+    } else if (armed_counts.size() == 1) {
+      overwrite_group = wf.wg_id();
+      follower_waited_before_overwrite = !passed.at(wf.wg_id())[1].empty();
+    }
+  }
+
+  std::vector<size_t> armed_counts;
+  std::array<std::array<std::vector<uint64_t>, 2>, 2> passed;
+  std::vector<size_t> rounds_at_access;
+  std::optional<uint32_t> overwrite_group;
+  bool follower_waited_before_overwrite = false;
+};
+
+enum class ClusterSchedule { LateRead, EarlyRead, BetweenRead, LateWrite, LocalJoin, BothWait };
+
+bool waits_after_both_rounds(ClusterSchedule schedule) {
+  return schedule == ClusterSchedule::LateRead || schedule == ClusterSchedule::LateWrite ||
+         schedule == ClusterSchedule::LocalJoin;
+}
+
+// In each workgroup the leader publishes X and Y in round 0. Only one
+// workgroup overwrites X before round 1, so deduplication by PC cannot hide
+// a missing report from that workgroup. ADDTID gives each lane its own dword
+// in X at byte 64 and Y at byte 192.
+std::vector<uint32_t> cluster_race_kernel(ClusterSchedule schedule, uint32_t writer_group) {
+  constexpr auto signal = cdna5::build_sop1(cdna5::kSBarrierSignalSop1, {.ssrc0 = 195})[0]; // -3
+  constexpr auto wait = cdna5::build_sopp(cdna5::kSBarrierWaitSopp, {.simm16 = 0xfffd})[0];
+  constexpr auto local_signal =
+      cdna5::build_sop1(cdna5::kSBarrierSignalSop1, {.ssrc0 = 193})[0]; // -1
+  constexpr auto local_wait = cdna5::build_sopp(cdna5::kSBarrierWaitSopp, {.simm16 = 0xffff})[0];
+  constexpr auto drain = cdna5::build_sopp(cdna5::kSWaitDscntSopp)[0];
+  constexpr auto nop = cdna5::build_sopp(cdna5::kSNopSopp)[0];
+  constexpr auto store_x =
+      cdna5::build_vds(cdna5::kDsStoreAddtidB32Vds, {.offset0 = 64, .data0 = 5});
+  const auto data = [](uint16_t value) {
+    return cdna5::build_vop1(cdna5::kVMovB32Vop1,
+                             {.src0 = static_cast<uint16_t>(128 + value), .vdst = 5});
+  };
+
+  std::vector<uint32_t> leader;
+  append_instruction(leader, data(11));
+  append_instruction(leader, store_x);
+  append_instruction(leader,
+                     cdna5::build_vds(cdna5::kDsStoreAddtidB32Vds, {.offset0 = 192, .data0 = 5}));
+  leader.insert(leader.end(), {drain, signal, wait});
+  if (!waits_after_both_rounds(schedule)) {
+    leader.insert(leader.end(), 40, nop);
+  }
+  // TTMP6 bit 0 selects the rank in this two-workgroup cluster.
+  append_instruction(leader,
+                     cdna5::build_sopc(cdna5::kSBitcmp0B32Sopc, {.ssrc0 = 114, .ssrc1 = 128}));
+  const auto skip = writer_group == 0 ? cdna5::kSCbranchScc0Sopp : cdna5::kSCbranchScc1Sopp;
+  // Skip the move, two-word store and DS wait on the other rank.
+  append_instruction(leader, cdna5::build_sopp(skip, {.simm16 = 4}));
+  append_instruction(leader, data(22));
+  append_instruction(leader, store_x);
+  leader.insert(leader.end(), {drain, signal, wait});
+  if (schedule == ClusterSchedule::LocalJoin) {
+    leader.insert(leader.end(), {local_signal, local_wait});
+  }
+  // Keep both waves alive until the tested accesses have issued.
+  leader.insert(leader.end(), {local_signal, local_wait, S_ENDPGM_GFX12});
+
+  std::vector<uint32_t> code;
+  append_instruction(code,
+                     cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = 128, .sdst = 125})); // m0 = 0
+  append_instruction(code,
+                     cdna5::build_vop1(cdna5::kVReadfirstlaneB32Vop1, {.src0 = 256, .vdst = 4}));
+  append_instruction(code, cdna5::build_sopc(cdna5::kSCmpEqU32Sopc, {.ssrc0 = 4, .ssrc1 = 128}));
+  append_instruction(code, cdna5::build_sopp(cdna5::kSCbranchScc0Sopp,
+                                             {.simm16 = static_cast<uint16_t>(leader.size())}));
+  code.insert(code.end(), leader.begin(), leader.end());
+
+  // Only BothWait follows the ISA requirement to wait once per round.
+  if (waits_after_both_rounds(schedule)) {
+    code.insert(code.end(), 48, nop);
+  }
+  code.push_back(wait);
+  if (schedule == ClusterSchedule::BothWait) {
+    code.push_back(wait);
+  } else if (schedule == ClusterSchedule::BetweenRead) {
+    code.insert(code.end(), 64, nop);
+  } else if (schedule == ClusterSchedule::LocalJoin) {
+    code.insert(code.end(), {local_signal, local_wait});
+  }
+  append_instruction(code,
+                     cdna5::build_vds(cdna5::kDsLoadAddtidB32Vds, {.offset0 = 192, .vdst = 9}));
+  code.push_back(drain);
+  if (schedule == ClusterSchedule::LateWrite) {
+    append_instruction(code, data(33));
+    append_instruction(code, store_x);
+  } else {
+    append_instruction(code,
+                       cdna5::build_vds(cdna5::kDsLoadAddtidB32Vds, {.offset0 = 64, .vdst = 8}));
+  }
+  code.insert(code.end(), {drain, local_signal, local_wait, S_ENDPGM_GFX12});
+  return code;
+}
+
+void check_cluster_race(ClusterSchedule schedule, uint32_t writer_group,
+                        std::string_view conflict) {
+  SCOPED_TRACE(writer_group);
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize(make_single_se_gfx1250_config(/*num_cus=*/2)));
+  // Interleave the two CUs so delays apply to both workgroups.
+  sim.cp()->set_dispatch_threads(1);
+  for (auto *cu : sim.cp()->compute_units()) {
+    cu->set_functional_quantum(1);
+  }
+  PluginSinkConfig config;
+  auto &sink = config.emplace<StringSink>();
+  sim.plugin_group = std::make_shared<ExecutionPluginGroup>(std::move(config));
+  auto snapshots = std::make_unique<test::HaltSnapshotPlugin>();
+  sim.snapshot = snapshots.get();
+  ASSERT_TRUE(sim.plugin_group->add(std::move(snapshots)));
+  auto recorder = std::make_unique<ClusterWaitRecorder>();
+  const auto &rounds = *recorder;
+  ASSERT_TRUE(sim.plugin_group->add(std::move(recorder)));
+  auto race = std::make_unique<plugins::race_detector::RaceDetectorPlugin>();
+  ASSERT_TRUE(race->initialize(R"({"lds_waw":true})").succeeded());
+  ASSERT_TRUE(sim.plugin_group->add(std::move(race)));
+  sim.soc->set_plugin_group(sim.plugin_group);
+  sim.plugin_group->onInit();
+  const auto code = cluster_race_kernel(schedule, writer_group);
+  const auto kernel = sim.write_kernel(0x10000, code.data(), code.size());
+  test::AqlQueue queue(sim.memory, sim.cp());
+  queue.dispatch_clustered(kernel, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
+                           /*workgroup_size_x=*/64, /*kernarg_addr=*/0, /*group_segment_size=*/512);
+  step_until_xcd_halted(sim);
+
+  ASSERT_EQ(sim.snapshot->snapshots().size(), 4u);
+  const bool early = schedule == ClusterSchedule::EarlyRead;
+  const bool both = schedule == ClusterSchedule::BothWait;
+  const bool stale = waits_after_both_rounds(schedule);
+  EXPECT_EQ(rounds.armed_counts, (std::vector<size_t>{4, stale ? 2u : 4u}));
+  EXPECT_EQ(rounds.overwrite_group, writer_group);
+  EXPECT_EQ(rounds.follower_waited_before_overwrite, !stale);
+  EXPECT_EQ(rounds.rounds_at_access, std::vector<size_t>(2, early ? 1 : 2));
+  for (const auto &group : rounds.passed) {
+    EXPECT_EQ(group[0], (std::vector<uint64_t>{0, 1}));
+    EXPECT_EQ(group[1], both ? group[0] : std::vector<uint64_t>{0});
+  }
+  std::set<uint32_t> followers;
+  for (const auto &wf : sim.snapshot->snapshots()) {
+    if (wf.sgpr(4) != 32) {
+      continue;
+    }
+    followers.insert(wf.wg_id);
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      EXPECT_EQ(wf.vgpr(9, lane), 11u);
+      if (schedule == ClusterSchedule::LateWrite) {
+        EXPECT_EQ(wf.vgpr(5, lane), 33u);
+      } else {
+        EXPECT_EQ(wf.vgpr(8, lane), early || wf.wg_id != writer_group ? 11u : 22u);
+      }
+    }
+  }
+  EXPECT_EQ(followers, (std::set<uint32_t>{0, 1}));
+
+  const auto &report = sink.str();
+  if (conflict.empty()) {
+    EXPECT_EQ(report.find("RACE "), std::string::npos) << report;
+    return;
+  }
+  const auto expected = std::format("type=LDS access={} reg=64 wave={} lane=0 wg={},0,0 "
+                                    "conflict={} producer_wave={} ",
+                                    conflict == "RAW" ? "read" : "write", early ? 0 : 1,
+                                    writer_group, conflict, early ? 1 : 0);
+  EXPECT_NE(report.find(expected), std::string::npos) << report;
+  EXPECT_EQ(report.find("RACE "), report.rfind("RACE ")) << report;
+}
+
+TEST(Gfx1250ClusterRaceTest, LateWaitAcquiresOnlyFirstRoundInEitherWorkgroup) {
+  for (uint32_t group : {0u, 1u}) {
+    check_cluster_race(ClusterSchedule::LateRead, group, "RAW");
+  }
+}
+
+TEST(Gfx1250ClusterRaceTest, ReadAfterFirstWaitRacesWithLaterOverwrite) {
+  check_cluster_race(ClusterSchedule::EarlyRead, 0, "WAR");
+}
+
+TEST(Gfx1250ClusterRaceTest, SecondCompletionWithoutWaitDoesNotOrderRead) {
+  check_cluster_race(ClusterSchedule::BetweenRead, 1, "RAW");
+}
+
+TEST(Gfx1250ClusterRaceTest, WriteAfterStaleWaitRacesWithOverwrite) {
+  check_cluster_race(ClusterSchedule::LateWrite, 1, "WAW");
+}
+
+TEST(Gfx1250ClusterRaceTest, WorkgroupBarrierOrdersReadAfterStaleWait) {
+  check_cluster_race(ClusterSchedule::LocalJoin, 0, "");
+}
+
+TEST(Gfx1250ClusterRaceTest, WaitingForBothRoundsOrdersRead) {
+  check_cluster_race(ClusterSchedule::BothWait, 1, "");
 }
 
 TEST(Gfx1250SimulationTest, ClusterLoadAsyncToLdsWritesOnlySelectedParticipants) {

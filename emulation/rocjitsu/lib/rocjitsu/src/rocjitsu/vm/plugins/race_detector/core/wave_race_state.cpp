@@ -88,6 +88,9 @@ void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
   if (routedInstruction != &inst) {
     return;
   }
+  if (global_ && global_->hasIssue()) {
+    global_->cancel();
+  }
   detector->restoreRoutedChanges(routedChanges,
                                  [&](amdgpu::MemoryCounterObligation obligation, int delta) {
                                    adjustPendingTokens(obligation, -delta);
@@ -326,6 +329,9 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
             adjustPendingTokens(obligation, -(obligation.counter_increment() + following));
           });
       if (eventComplete) {
+        if (global_) {
+          global_->complete(eventId, detector->currentEpoch(waveId));
+        }
         detector->markEventWaveComplete(eventId);
         if (events.status(eventId) == EventStatus::WAVE_COMPLETE) {
           // An event whose LDS access completed earlier is already queued for a

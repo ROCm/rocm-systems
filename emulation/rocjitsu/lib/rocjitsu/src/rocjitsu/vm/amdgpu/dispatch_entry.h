@@ -599,6 +599,11 @@ struct DispatchEntry {
     return flatten_local_wg_coord(coord);
   }
 
+  /// @brief Dispatch-wide workgroup ID of the member at cluster rank zero.
+  uint32_t cluster_base_wg_id(uint32_t global_wg_id) const {
+    return cluster_base_local_wg_id(global_wg_id - workgroup_id_offset) + workgroup_id_offset;
+  }
+
   uint32_t cluster_base_local_wg_id_for_ordinal(uint32_t cluster_ordinal) const {
     uint32_t cx = cluster_count_x == 0 ? 1 : cluster_count_x;
     uint32_t cy = cluster_count_y == 0 ? 1 : cluster_count_y;

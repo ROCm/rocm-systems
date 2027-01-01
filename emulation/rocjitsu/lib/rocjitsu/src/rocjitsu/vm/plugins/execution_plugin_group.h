@@ -627,6 +627,17 @@ public:
     });
   }
 
+  void onAmdgpuDispatchCancelled(uint32_t dispatch_id) {
+    dispatch_with_plugin_lock([&]() {
+      for (auto &entry : plugins_) {
+        if (auto *observer =
+                dynamic_cast<AmdgpuDispatchCancellationObserver *>(entry.plugin.get())) {
+          observer->onAmdgpuDispatchCancelled(dispatch_id);
+        }
+      }
+    });
+  }
+
   void onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint32_t wg_id,
                                    uint32_t physical_vgpr_count, uint32_t physical_sgpr_count,
                                    std::span<amdgpu::Wavefront *> wavefronts) {

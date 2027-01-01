@@ -10,6 +10,7 @@
 #include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/kernel_dispatch_info.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
+#include "rocjitsu/vm/plugins/race_detector/core/global_history.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
@@ -22,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -29,6 +31,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -39,6 +42,7 @@ struct MarkedInstruction {
   InstructionSnapshot instruction;
   int wave;
   int lane; // -1 for no lane: a scalar access or a tensor DMA transfer.
+  std::optional<uint32_t> workgroup = std::nullopt;
 };
 
 /// Retains the last N pushed values. Elements are never default-constructed.
@@ -170,6 +174,7 @@ struct RaceWavefrontState : WavefrontState {
 };
 
 class RaceDetectorPlugin : public ExecutionPlugin,
+                           public AmdgpuDispatchCancellationObserver,
                            public AmdgpuTrapEntryObserver,
                            public AmdgpuImplicitMemoryWaitObserver,
                            public AmdgpuRegisterHazardObserver,
@@ -183,6 +188,7 @@ public:
   /// @param config_json Plugin JSON with an optional integer trace_context in
   ///        [2, kTraceHistorySize] and booleans lds_waw and lds_flush (both default
   ///        to false). Checking for missing flushes on loads into LDS requires both.
+  ///        A positive global_max_records enables bounded gfx1250 global checking.
   ///        trace selects a dispatch and workgroup, with optional event filters.
   ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
@@ -202,6 +208,8 @@ public:
 
   void onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) override;
   void onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) override;
+  void onAmdgpuDispatchCancelled(uint32_t dispatch_id) override;
+  void onAmdgpuWorkgroupCompleted(uint32_t dispatch_id, uint32_t wg_id) override;
 
   void onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint32_t wg_id,
                                    uint32_t physical_vgpr_count, uint32_t physical_sgpr_count,
@@ -255,6 +263,8 @@ private:
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
   bool lds_waw_ = false;
+  uint32_t global_max_records_ = 0;
+  uint64_t global_overflows_ = 0;
   enum TraceEvent : uint8_t { TraceLds = 1, TraceWait = 2, TraceBarrier = 4, TraceInstruction = 8 };
   static constexpr uint8_t kDefaultTraceEvents = TraceLds | TraceWait | TraceBarrier;
   std::optional<TraceWorkgroup> workgroup_trace_;
@@ -281,6 +291,9 @@ private:
     std::string kernel_name{kUnknownKernelIdentity};
     std::string kernel_symbol{kUnknownKernelIdentity};
     std::set<uint64_t> lds_pcs;
+    std::shared_ptr<GlobalHistory> global_history;
+    bool global_nv_skipped = false;
+    std::set<std::tuple<uint64_t, uint64_t, std::string_view>> global_sites;
     std::set<RegisterSite> register_sites;
     /// (copy PC, writer PC) of reported MISSING_FLUSH blocks.
     std::set<std::pair<uint64_t, uint64_t>> missing_flush_sites;
@@ -304,12 +317,24 @@ private:
   void flushRegisterHazards(const amdgpu::Wavefront &wf,
                             std::vector<amdgpu::RegisterHazardObservation> &pending);
 
+  void commitGlobalIssue(const amdgpu::Wavefront &wf, RaceWavefrontState &state);
+  void reportGlobalConflict(const amdgpu::Wavefront &wf, const RaceWavefrontState &state,
+                            const GlobalConflict &conflict);
+
   // The caller holds report_mutex_ while emitting a record and updating the totals.
   void writeReport(uint32_t dispatch, const DispatchReports &reports, std::string_view space,
                    bool write, int index, int wave, int lane, Dim3d workgroup,
                    std::string_view conflict, std::string_view fields, std::string_view details);
   mutable std::mutex report_mutex_;
   std::unordered_map<uint32_t, DispatchReports> dispatch_reports_;
+  // The CP drains queued cluster completions before workgroup completions.
+  // Keep a halted member's counted release through that interval. All access
+  // is under the plugin group's infrequent-callback lock.
+  struct DrainingMember {
+    uint32_t cluster_base;
+    std::shared_ptr<WaveRaceState> last_wave;
+  };
+  std::map<std::pair<uint32_t, uint32_t>, DrainingMember> draining_members_;
   uint64_t reports_emitted_ = 0;
   uint64_t observations_suppressed_ = 0;
 

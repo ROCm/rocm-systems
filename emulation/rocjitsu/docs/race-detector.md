@@ -1,12 +1,10 @@
 # Race Detector
 
-Detects synchronization hazards in AMD GPU kernels. Tracks in-flight memory
-events (loads, stores) and reports races when a register or LDS memory is
-accessed before the operation that produced it has been properly synchronized.
-
-Currently detects intra-workgroup races — cases where the value read from a
-register or LDS is not deterministic due to missing `s_waitcnt` or `s_barrier`
-instructions.
+The race detector checks register hazards and accesses to each workgroup's
+LDS. On gfx1250 it can also compare ordinary vector global loads and stores
+across waves in a dispatch, including workgroups that synchronize through a
+cluster barrier. Enable [global memory checking](#global-memory-checking)
+to check both ordering and cache visibility.
 
 ## Target scope
 
@@ -187,7 +185,7 @@ different lanes, and scalar memory loads can read scratch. These events do
 not retain that source. For LDS conflicts, atomic operations are described as
 updates of LDS, with returned VGPR values mentioned when applicable.
 
-For a pending event, the report lists the completion counters that remain unsatisfied, using
+For a pending LDS or register event, the report lists the completion counters that remain unsatisfied, using
 the architectural wait names for the target. Internal GFX11 subsets are
 displayed as their covering `vmcnt`, `vscnt`, or `lgkmcnt` domains. When the
 event belongs to another wave, the report also states that the detector observed
@@ -267,7 +265,8 @@ For register hazards, the detector suppresses repeats of a consumer PC and
 access direction within a dispatch. A later consumer or the write half of a
 read-modify-write can report the same pending producer. For LDS hazards, the
 detector suppresses another report when either PC has already been reported in
-that dispatch. The structured `RACE` header and `END_RACE` delimiter let
+that dispatch. Global reports use the ordered pair of PCs and conflict kind.
+The structured `RACE` header and `END_RACE` delimiter let
 tools consume individual reports as they are emitted, including in runs
 that exit before the plugin writes its summary.
 
@@ -317,7 +316,7 @@ every instruction, including those without an LDS byte record. Omitting
 
 ## What is a race?
 
-A race occurs when the value read from a register or LDS memory is 'ambiguous'
+A race occurs when the value read from a register, LDS or global memory is 'ambiguous'
 due to unsynchronized access. By 'ambiguous' we mean that it is theoretically
 possible to observe different values on different runs. On AMD GPUs, correct use
 of `s_waitcnt` (to wait for a wave's own memory operations to complete) and
@@ -333,6 +332,77 @@ races. Some examples:
 1. One wave in a workgroup writes to an LDS address. Another wave reads from
    the same address without an intervening `s_barrier`. The read may see stale
    data because the write may not have completed from the reader's perspective.
+
+## Global memory checking
+
+Set `global_max_records` to a positive 32-bit unsigned integer to check
+ordinary gfx1250 vector global loads and stores. The default is zero (off).
+For example, add these settings to `configs/gfx1250_mi455x.json` in a copy
+of the configuration.
+
+```json
+{
+  "wait_checking": "on",
+  "require_all_plugins": true,
+  "plugins": { "race": { "global_max_records": 65536 } }
+}
+```
+
+Suppose two workgroups each have one wave, and both access the same dword.
+This handoff uses the user cluster barrier (CDNA5 ISA 5.6.6).
+
+```text
+Workgroup A                          Workgroup B
+global_store_b32 ... scope:SCOPE_SE
+s_wait_storecnt 0
+s_barrier_signal -3                  s_barrier_signal -3
+s_barrier_wait -3                    s_barrier_wait -3
+                                     global_inv scope:SCOPE_SE
+                                     global_load_b32 ...
+                                     s_wait_loadcnt 0
+```
+
+- The store must complete before A's counted signal. Moving its drain below
+  the signal loses the ordering even when the drain precedes B's signal.
+  A partial wait orders only the operations it proves complete.
+- B must acquire the release before loading. A workgroup barrier can relay
+  ordering from the writer to the signaller or from a waiter to the reader.
+  Each relay must pass its wait before it passes on the release.
+- The WGP vector cache is write-through. A CU-scope load in another
+  workgroup can hit stale data. The reader can issue `global_inv` or
+  `global_wbinv` at SE scope or wider **after** acquiring the store.
+  The invalidate orders subsequent loads without a separate wait.
+  Alternatively, the load itself can use SE, DEV or SYS scope. A scoped
+  load covers just that access. The final load wait protects result use.
+  See the [GFX12.5 memory model and fence sequences](https://llvm.org/docs/AMDGPUUsage.html#memory-model-gfx12-5).
+
+A `type=GLOBAL` report names a conflicting byte in `address` (hexadecimal
+virtual address) and uses `reg=-1`. The header identifies the earlier
+workgroup by its flat `producer_wg` ID and the reporting workgroup by its
+`wg` coordinates. The marked instructions include both workgroup IDs, wave
+indices and lanes. An unordered pair reports RAW, WAR or WAW depending on
+the observed access order. WAW includes equal values and is independent of
+`lds_waw`. An ordered store followed by a load without sufficient cache
+visibility reports `VISIBILITY`, even if the emulator returned fresh data.
+The detector selects one conflict per instruction, preferring missing
+ordering over missing visibility.
+
+The history is shared across a dispatch's workers and survives workgroup
+exit. One record covers a run of adjacent active lanes accessing consecutive
+bytes within a 64-byte bucket. A run crossing a boundary uses a record in
+each bucket. A later ordered store replaces an earlier store only on the
+bytes it overwrites. A later ordered read can likewise replace an earlier
+read. Unordered readers and writers remain distinct. On exhaustion, the
+plugin warns once per dispatch and continues to check retained ranges.
+A quiet run with incomplete coverage can miss hazards.
+
+The plugin copies addresses at routing. A blocked request can still be
+cancelled. The detector publishes the access when the wave can advance,
+before processing its next instruction, or at halt. Concurrent waves may
+publish in either order, which can exchange RAW and WAR. Counter completion
+stamps that issue with the epoch its wave can release. The detector uses
+the clock of the actual barrier round consumed by the reader, including
+when a later round completed while the earlier notification was pending.
 
 ## LDS write-after-write reporting
 
@@ -420,6 +490,8 @@ store to other bytes is therefore not reported.
 
 ## What this plugin detects
 
+- **Global races** (gfx1250, opt-in) across waves accessing overlapping
+  bytes in one dispatch. See [global memory checking](#global-memory-checking).
 - **VGPR races**: a vector register is read or overwritten by an instruction
   before a pending global or LDS load has completed (`s_waitcnt vmcnt` /
   `s_waitcnt lgkmcnt` insufficient). On GFX10, `DS_ORDERED_COUNT` supplies a
@@ -513,13 +585,12 @@ Halting or cancelling a wave releases that pointer and its instruction trace,
 but surviving peers keep all histories, including those of ended waves.
 Ending a wave does not establish LDS ordering with its peers.
 
-The last wave to halt or be cancelled releases the detector. Cleanup does not
-depend on successful workgroup completion, so setup rollback and dispatch
-cancellation release it as well. Destroying resident wave slots also releases
-their ownership. The plugin keeps kernel names and report sites across the
-workgroups of a dispatch and releases them at dispatch completion. Cancelled
-dispatches retain their report sites until plugin teardown. Aggregate report
-counts live for the lifetime of the plugin.
+The last wave normally releases the detector. A clustered workgroup can
+halt while its signal is queued for completion. The plugin then keeps its
+detector until the command processor drains those completions and retires
+the workgroup. A placement rollback releases the cancelled waves. Dispatch
+completion or queue cancellation releases the dispatch's kernel name, report
+sites and global history. Aggregate counts live for the lifetime of the plugin.
 
 ### Event lifetime
 
@@ -579,12 +650,23 @@ every later workgroup round it had not signalled, because such a round cannot
 complete until the wave ends; named and cluster rounds, which can complete
 without it, do not. A round the wave had signalled before ending can also
 complete without its end, so it orders only what that signal released. A named
-round orders events only for the waves that joined it. A cluster round counts
-one signal from each workgroup, so within a workgroup it releases what the
-signalling wave had completed or acquired, for example through an earlier
-workgroup barrier; ordering between workgroups is not modeled. The simulator
-reports each counted signal, each completed round and each passed wait to
-plugins.
+round orders events only for the waves that joined it.
+
+A cluster round counts one signal from each participating workgroup. Each
+signal captures what its wave completed or acquired by that point, including
+through an earlier workgroup barrier. The detector combines those snapshots
+at round completion. Each wave acquires them when it passes the wait for that
+round. If its completion bit was already set, the wave still waits for the
+earlier round. A later signal carries an earlier round's ordering only if
+the signaller acquired it. A workgroup that halts before the command
+processor delivers a completed round still contributes its counted signal.
+Retiring the workgroup withdraws its signals from incomplete rounds. The
+cluster and cluster trap bits are independent.
+
+The ordinary epochs in a clock cover the waves in the cluster, indexed by
+workgroup rank and wave within the workgroup. A peer can pass ordering back
+to another wave of the original workgroup. LDS ranges, in-flight handoffs at
+barrier cells, and retirement of LDS history stay local to the workgroup.
 
 A named barrier has two counts. A signal increases the number of arrivals
 in the current round. A joined wave executing `s_barrier_leave` lowers the
@@ -653,9 +735,9 @@ Only the reading wave acquires, and only the signals counted when it reads.
 Reading the signal count never acquires a threshold reduction by LEAVE.
 A count read before the producer's signal acquires nothing, and a signal
 from another producer counted after the read is not acquired. A read of a
-count that a completion has reset acquires nothing either. Reads of a cluster
-barrier's count do not acquire, because ordering between workgroups is not
-modeled.
+count that a completion has reset acquires nothing either. The simulator
+does not report which workgroups contributed to a cluster count read, so
+the detector acquires cluster releases only on a passed wait.
 
 The ordering recorded by a counted barrier depends on which signals reached
 its threshold in this execution. For example, A and B each complete a write
@@ -1054,6 +1136,7 @@ race_detector/
 └── core/                    event tracking and lifetime
     ├── race_detector.h/.cpp  main detector: event allocation, validation, retirement
     ├── wave_race_state.h/.cpp  per-wave LDS events and wait-counter resolution
+    ├── global_history.h/.cpp  dispatch-wide global ranges and visibility
     ├── event_registry.h      append-only event store with prefix trimming
     ├── interval_set.h        half-open byte range tracking for LDS
     ├── lds_flush.h           LDS writes awaiting a flush before a copy (gfx1250)
@@ -1073,6 +1156,8 @@ Tests are part of the rocjitsu test suite (`emulation/rocjitsu/tests/`):
   via `race_test_builder.h`, covering LDS bytes, direct-to-LDS transfers, EXEC masks,
   multi-workgroup, and mixed counter scenarios.
 - `race_detector_register_test.cpp` — checks core register findings and their reports with executed instructions.
+- `cdna5_cluster_test.cpp` and `cdna5_global_race_test.cpp` exercise repeated
+  cluster rounds, private LDS, shared global bytes and warm-cache handoffs.
 - `race_detector_counter_capacity_tests.cpp` — counter-capacity backpressure,
   for the combined counters before GFX12 and the gfx1250 split counters.
 - `interval_set_tests.cpp` — unit tests for `IntervalSet`.
@@ -1123,9 +1208,16 @@ The original
   performance tool — use small inputs and targeted test cases rather than full
   production workloads.
 
-- **Intra-workgroup only**: the detector tracks races within a single workgroup
-  (missing `s_waitcnt` and `s_barrier`). It does not detect inter-workgroup
-  races, races between dispatches, or host-device synchronization issues.
+- **Global memory scope**. The optional gfx1250 check matches virtual bytes
+  within one dispatch. It covers ordinary VGLOBAL loads and stores from 8
+  through 128 bits, including D16 and ADDTID. It skips NV accesses with a
+  diagnostic. Other instruction families, block, transpose and monitor
+  operations, atomics, virtual aliases, host accesses and other dispatches
+  are outside the check. It assumes same-address ordering within a wave.
+  Each workgroup may run on a separate WGP, so the detector requires
+  cluster visibility even if two happen to share a cache. Synchronization
+  via atomic flags, unsupported barriers or other waves' cache operations
+  can therefore produce conservative reports.
 
 - **Limited WAW detection**: VGPR WAW covers instruction writes and
   asynchronous memory writes that overlap a pending load. Scalar-register WAW

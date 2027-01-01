@@ -15,6 +15,8 @@ ROCJITSU_DEFINE_PLUGIN(rocjitsu::plugins::race_detector::RaceDetectorPlugin, "ra
                        "description":"Instruction context before elision (2-256); waits, barriers and control flow are retained."},
                        "lds_waw":{"type":"boolean","default":false,
                        "description":"Report unordered overlapping LDS writes, regardless of stored values or later reads."},
+                       "global_max_records":{"type":"number","default":0,
+                       "description":"Maximum global access range records per gfx1250 dispatch. Zero disables global checking."},
                        "trace":{"type":"object","optional":true,
                        "description":"Trace one dispatch and workgroup, with optional event filters."},
                        "lds_flush":{"type":"boolean","default":false,

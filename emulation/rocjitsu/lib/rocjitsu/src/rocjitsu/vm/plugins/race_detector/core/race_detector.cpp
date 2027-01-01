@@ -28,9 +28,11 @@ util::Result RaceDetector::validate_wave_count(size_t waves, util::DiagnosticEmi
 RaceDetector::RaceDetector(int nWaves, Dim3d workgroupId,
                            std::function<void(RaceViolation)> raceHandler,
                            CounterCapacities counterCapacities, size_t ldsSizeBytes,
-                           bool checkLdsWaw)
-    : ldsSizeBytes_(ldsSizeBytes), checkLdsWaw_(checkLdsWaw), workgroupId(workgroupId),
-      raceHandler(std::move(raceHandler)) {
+                           bool checkLdsWaw, uint32_t clusterSize, uint32_t clusterRank)
+    : clusterWaves_(nWaves * static_cast<int>(clusterSize)),
+      localOffset_(nWaves * static_cast<int>(clusterRank)), ldsSizeBytes_(ldsSizeBytes),
+      checkLdsWaw_(checkLdsWaw), workgroupId(workgroupId), raceHandler(std::move(raceHandler)) {
+  assert(clusterRank < clusterSize);
   assert(nWaves >= 0 && validate_wave_count(static_cast<size_t>(nWaves)).succeeded());
   waveRaceStates.reserve(nWaves);
   for (int i = 0; i < nWaves; ++i) {
@@ -125,7 +127,7 @@ void RaceDetector::markEventWaveComplete(EventId eventId) { events_.markComplete
 
 void RaceDetector::stampReleaseEpoch(EventId eventId) {
   const WaveId owner = events_.waveId(eventId);
-  events_.setReleaseEpoch(eventId, acquired(owner, owner));
+  events_.setReleaseEpoch(eventId, currentEpoch(owner));
   // The caller appends the event to its wave's history, where the other waves
   // find it until they acquire this epoch.
   if (!events_.hasLiveLdsIntervals(eventId)) {
@@ -222,6 +224,26 @@ void RaceDetector::barrierSignaled(WaveId wave, BarrierRoundId round) {
   BarrierRoundState &state = roundState(round);
   releaseToBarrier(wave, state.clock);
   state.signalled |= uint64_t{1} << wave.value;
+}
+
+void RaceDetector::joinClusterReleases(BarrierRoundId round,
+                                       std::span<RaceDetector *const> members) {
+  if (members.size() < 2) {
+    return;
+  }
+  // The CP resolves a cluster after its workers rejoin. Use the frozen
+  // signal clocks, even for a member with no newly armed waves. A signaller
+  // may already have issued more waits or signalled another generation.
+  const auto release = [round](RaceDetector &member) {
+    return std::span(member.roundState(round).clock).first(member.clusterWaves_);
+  };
+  auto joined = release(*members.front());
+  for (auto *member : members.subspan(1)) {
+    joinClock(joined, release(*member));
+  }
+  for (auto *member : members.subspan(1)) {
+    std::ranges::copy(joined, release(*member).begin());
+  }
 }
 
 void RaceDetector::replaceNamedThreshold(uint32_t id) {
@@ -373,22 +395,23 @@ void RaceDetector::stopAwaiting(WaveId wave, std::optional<uint8_t> barrier) {
 }
 
 void RaceDetector::acquire(WaveId accessor, std::span<const uint32_t> clock) {
+  const auto row = acquiredRow(accessor);
+  // Only the local workgroup's ordinary epochs contribute to LDS retirement.
+  joinClock(row.first(localOffset_), clock.first(localOffset_));
   for (int owner = 0; owner < waveCount(); ++owner) {
     uint32_t &entry = acquired(accessor, WaveId{owner});
-    if (clock[owner] <= entry) {
+    const uint32_t epoch = clock[localOffset_ + owner];
+    if (epoch <= entry) {
       continue;
     }
     const bool wasAtCoverage = owner != accessor.value && entry == covered_[owner];
-    entry = clock[owner];
+    entry = epoch;
     if (wasAtCoverage) {
       leaveCoverageMinimum(WaveId{owner});
     }
   }
-  // Handoff epochs order events but retire none, so they have no coverage.
-  const auto row = acquiredRow(accessor);
-  for (int index = waveCount(); index < clockSize(); ++index) {
-    row[index] = std::max(row[index], clock[index]);
-  }
+  const int afterLocal = localOffset_ + waveCount();
+  joinClock(row.subspan(afterLocal), clock.subspan(afterLocal));
 }
 
 void RaceDetector::leaveCoverageMinimum(WaveId owner) {
