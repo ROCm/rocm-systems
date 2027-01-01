@@ -1019,6 +1019,44 @@ HIP_TEST_CASE(Unit_hipHostRegister_SharedLockDeviceSubset) {
 
   REQUIRE(exitCode == 1);
 }
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Verifies that hipDeviceAttributeCanUseHostPointerForRegisteredMem agrees with what
+ * hipHostRegister does: it is set exactly when the device pointer equals the host pointer, and a
+ * kernel can then use the host pointer. HSA_USE_SVM=0 makes a discrete GPU map the memory at a
+ * different address, so the attribute must be 0 there.
+ * Run in a child process because HSA_USE_SVM is only read when the runtime initializes.
+ * Test source
+ * ------------------------
+ *    - catch\unit\memory\hipHostRegister.cc
+ *    - catch\unit\memory\hipHostRegisterHostPointerAttr_Exe.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 5.6
+ */
+HIP_TEST_CASE(Unit_hipHostRegister_CanUseHostPointerAttribute) {
+  hip::SpawnProc proc("hipHostRegisterHostPointerAttr_Exe", true, true);
+
+  SECTION("Default environment") {}
+  SECTION("HSA_USE_SVM=0") {
+    int numDevices = 0;
+    HIP_CHECK(hipGetDeviceCount(&numDevices));
+    for (int device = 0; device < numDevices; ++device) {
+      int integrated = 0;
+      HIP_CHECK(hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated, device));
+      if (integrated != 0) {
+        HIP_SKIP_TEST("HSA_USE_SVM=0 is only checked on discrete GPUs");
+      }
+    }
+    proc.setEnv("HSA_USE_SVM", "0");
+  }
+
+  const int exitCode = proc.run();
+  INFO(proc.getOutput());
+  REQUIRE(exitCode == 1);
+}
 #endif
 
 /**

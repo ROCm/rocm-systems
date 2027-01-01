@@ -152,6 +152,16 @@ if(HIP_PLATFORM MATCHES "amd" AND UNIX)
   add_dependencies(MemoryTest1 hipHostRegisterSharedLockSubset_Exe)
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipHostRegisterSharedLockSubset_Exe)
   target_link_libraries(hipHostRegisterSharedLockSubset_Exe hip::host hip::device)
+
+  # Helper spawned by Unit_hipHostRegister_CanUseHostPointerAttribute, which runs it
+  # with and without HSA_USE_SVM=0 (see hipHostRegister.cc).
+  set_source_files_properties(hipHostRegisterHostPointerAttr_Exe.cc PROPERTIES LANGUAGE HIP)
+  add_executable(hipHostRegisterHostPointerAttr_Exe EXCLUDE_FROM_ALL
+    hipHostRegisterHostPointerAttr_Exe.cc)
+  set_target_properties(hipHostRegisterHostPointerAttr_Exe PROPERTIES LINKER_LANGUAGE HIP)
+  add_dependencies(MemoryTest1 hipHostRegisterHostPointerAttr_Exe)
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipHostRegisterHostPointerAttr_Exe)
+  target_link_libraries(hipHostRegisterHostPointerAttr_Exe hip::host hip::device)
 endif()
 
 set(TEST_SRC
