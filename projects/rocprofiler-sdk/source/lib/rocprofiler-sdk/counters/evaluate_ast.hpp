@@ -189,8 +189,10 @@ struct ASTs
     const std::unordered_map<std::string, EvaluateASTMap> arch_to_counter_asts;
 };
 
+// Checks that a new metric for the agent's architecture parses, references known metrics and
+// combines operands with compatible dimensions on the agent
 rocprofiler_status_t
-check_ast_generation(std::string_view arch, Metric metric);
+check_ast_generation(rocprofiler_agent_id_t agent_id, std::string_view arch, Metric metric);
 
 /**
  * Construct the ASTs for all counters appearing in basic/derived counter
