@@ -98,6 +98,7 @@ rj_add_object_library(rocjitsu_code
     patch/fault_injection/ordinary_weaken_order.cpp
     patch/fault_injection/ordinary_acquire.cpp
     patch/fault_injection/atomic_source.cpp
+    patch/fault_injection/atomic_weaken_order.cpp
     patch/fault_injection/atomic_wrong_address.cpp
     patch/entry_prologue.cpp
     patch/kernel_text_layout.cpp
