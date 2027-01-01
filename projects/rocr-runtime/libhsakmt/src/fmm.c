@@ -3080,6 +3080,31 @@ static int bind_mem_to_numa(uint32_t numa_node_id, void *mem,
 	return 0;
 }
 
+#ifndef MADV_COLLAPSE
+#define MADV_COLLAPSE 25
+#endif
+
+/* Shared anonymous memory is shmem, which ignores MADV_HUGEPAGE unless shmem
+ * THP is enabled system-wide. MADV_COLLAPSE (Linux 6.1+) builds huge pages
+ * regardless, but fails on an extent with no page yet, so fault one page in
+ * each 2MB extent first. On failure the range keeps small pages.
+ */
+static void fmm_collapse_to_huge_pages(void *mem, uint64_t size)
+{
+	const uint64_t huge = 2 * 1024 * 1024;
+	uint64_t start = ALIGN_UP(mem, huge);
+	uint64_t end = ((uint64_t)mem + size) & ~(huge - 1);
+	uint64_t addr;
+
+	if (start >= end)
+		return;
+
+	for (addr = start; addr < end; addr += huge)
+		*(volatile char *)addr = 0;
+
+	madvise((void *)start, end - start, MADV_COLLAPSE);
+}
+
 static void *fmm_allocate_host_gpu(HsaKFDContext *ctx,
 				   uint32_t gpu_id, uint32_t node_id, void *address,
 				   uint64_t MemorySizeInBytes,
@@ -3192,6 +3217,10 @@ static void *fmm_allocate_host_gpu(HsaKFDContext *ctx,
 			if (!vm_obj)
 				goto out_release_area;
 		} else {
+			/* Creating the BO faults in every page, so populating now adds no memory */
+			if (advice == MADV_HUGEPAGE)
+				fmm_collapse_to_huge_pages(mem, MemorySizeInBytes);
+
 			/* Create userptr BO */
 			mmap_offset = (uint64_t)mem;
 			ioc_flags |= KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
