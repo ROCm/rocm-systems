@@ -81,7 +81,7 @@ def test_live_attach_detach_pc_sampling(
 ):
     integration_common.skip_unsupported_pc_sampling_soc(soc, is_stochastic=True)
 
-    options = ["--experimental", "--pc-sampling"]
+    options = ["--pc-sampling"]
     workload_dir = common.get_output_dir()
 
     # TODO: temp fix for sdk defautly disable attach/detach,
