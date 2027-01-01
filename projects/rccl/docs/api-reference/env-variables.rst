@@ -1055,6 +1055,18 @@ internal slot.
       - | Integer.
         | Default: unset (``-2``), on for gfx1250 and off elsewhere.
 
+    * - | ``RCCL_P2P_HALVE_EXACT_FIT``
+        | On a single-node MLOPart communicator, RCCL halves the per-peer
+        | P2P channel count until the peers of one round fit the channel pool.
+        | By default a count that exactly fills the pool is halved once more,
+        | because an exactly full pool still contends on the on-package fabric.
+        | ``0`` halves only a count that overfills the pool, which keeps the
+        | larger count for ``ncclSend``/``ncclRecv`` on an exact fit such as
+        | eight partitions on one device. ``ncclGather`` keeps its unhalved
+        | part count either way. Set it identically on every rank.
+      - | Integer. ``0`` restores the older rule.
+        | Default: ``1``.
+
     * - | ``NCCL_P2P_MAX_PEERS``
         | Sets the maximum number of peers a rank communicates with concurrently
         | over P2P. This overrides the value of the ``maxP2pPeers`` field in
