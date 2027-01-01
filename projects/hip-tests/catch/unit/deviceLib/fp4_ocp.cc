@@ -480,3 +480,134 @@ HIP_TEST_CASE(Unit_ocp_fp4_to_bfloat16raw_signed_zero_host) {
   REQUIRE(out.x == 0x8000);
   REQUIRE(out.y == 0x0000);
 }
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Exhaustively verify device-side FP4 (E2M1) decoding across all 16 scalar
+ * encodings, all 256 packed fp4x2 pairs, and representative fp4x4 quads for
+ * half, bfloat16, float, and double outputs (including -0.0 bit-exactness).
+ * Test source
+ * ------------------------
+ *  - /unit/deviceLib/fp4_ocp.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.5
+ */
+HIP_TEST_CASE(Unit_ocp_fp4_decode_all_encodings_device) {
+  static constexpr uint16_t kE2M1Fp16[16] = {
+      0x0000, 0x3800, 0x3C00, 0x3E00, 0x4000, 0x4200, 0x4400, 0x4600,
+      0x8000, 0xB800, 0xBC00, 0xBE00, 0xC000, 0xC200, 0xC400, 0xC600,
+  };
+  static constexpr uint16_t kE2M1Bf16[16] = {
+      0x0000, 0x3F00, 0x3F80, 0x3FC0, 0x4000, 0x4040, 0x4080, 0x40C0,
+      0x8000, 0xBF00, 0xBF80, 0xBFC0, 0xC000, 0xC040, 0xC080, 0xC0C0,
+  };
+
+  struct DecodeOut {
+    uint16_t s_fp16;
+    uint16_t s_bf16;
+    uint32_t s_f32;
+    uint16_t p_fp16_lo;
+    uint16_t p_fp16_hi;
+    uint16_t p_bf16_lo;
+    uint16_t p_bf16_hi;
+    uint32_t p_f32_lo;
+    uint32_t p_f32_hi;
+    double p_f64_lo;
+    double p_f64_hi;
+    uint32_t q_f32[4];
+  };
+
+  auto decode_l = [] __device__(DecodeOut* out) {
+    const unsigned int i = threadIdx.x;
+    if (i >= 256u) return;
+
+    const __hip_fp4_storage_t raw = static_cast<__hip_fp4_storage_t>(i);
+    __hip_fp4_e2m1 s;
+    s.__x = raw;
+    __hip_fp4x2_e2m1 p;
+    p.__x = raw;
+    __hip_fp4x4_e2m1 q;
+    const unsigned int hi_byte = (i ^ 0xA5u) & 0xFFu;
+    q.__x = static_cast<__hip_fp4x4_storage_t>(i | (hi_byte << 8));
+
+    const __half_raw sh = static_cast<__half_raw>(s);
+    const __hip_bfloat16_raw sb = static_cast<__hip_bfloat16_raw>(s);
+    const float sf = static_cast<float>(s);
+
+    const __half2_raw ph = static_cast<__half2_raw>(p);
+    const __hip_bfloat162_raw pb = static_cast<__hip_bfloat162_raw>(p);
+    const float2 pf = static_cast<float2>(p);
+    const double2 pd = static_cast<double2>(p);
+    const float4 qf = static_cast<float4>(q);
+
+    auto f32_bits = [](float v) {
+      union {
+        float f;
+        uint32_t u;
+      } c{v};
+      return c.u;
+    };
+
+    out[i].s_fp16 = sh.x;
+    out[i].s_bf16 = sb.x;
+    out[i].s_f32 = f32_bits(sf);
+    out[i].p_fp16_lo = ph.x.x;
+    out[i].p_fp16_hi = ph.y.x;
+    out[i].p_bf16_lo = pb.x;
+    out[i].p_bf16_hi = pb.y;
+    out[i].p_f32_lo = f32_bits(pf.x);
+    out[i].p_f32_hi = f32_bits(pf.y);
+    out[i].p_f64_lo = pd.x;
+    out[i].p_f64_hi = pd.y;
+    out[i].q_f32[0] = f32_bits(qf.x);
+    out[i].q_f32[1] = f32_bits(qf.y);
+    out[i].q_f32[2] = f32_bits(qf.z);
+    out[i].q_f32[3] = f32_bits(qf.w);
+  };
+
+  DecodeOut* d_out = nullptr;
+  HIP_CHECK(hipMalloc(&d_out, 256 * sizeof(DecodeOut)));
+  lambda_kernel_launch<<<1, 256>>>(decode_l, d_out);
+  HIP_CHECK(hipGetLastError());
+
+  std::vector<DecodeOut> h_out(256);
+  HIP_CHECK(hipMemcpy(h_out.data(), d_out, 256 * sizeof(DecodeOut), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipFree(d_out));
+
+  for (unsigned int i = 0; i < 256u; ++i) {
+    const unsigned int n0 = i & 0xFu;
+    const unsigned int n1 = (i >> 4) & 0xFu;
+    const unsigned int hi_byte = (i ^ 0xA5u) & 0xFFu;
+    const unsigned int n2 = hi_byte & 0xFu;
+    const unsigned int n3 = (hi_byte >> 4) & 0xFu;
+
+    INFO("byte=0x" << std::hex << i);
+    REQUIRE(h_out[i].s_fp16 == kE2M1Fp16[n0]);
+    REQUIRE(h_out[i].s_bf16 == kE2M1Bf16[n0]);
+    REQUIRE(h_out[i].s_f32 == (static_cast<uint32_t>(kE2M1Bf16[n0]) << 16));
+
+    REQUIRE(h_out[i].p_fp16_lo == kE2M1Fp16[n0]);
+    REQUIRE(h_out[i].p_fp16_hi == kE2M1Fp16[n1]);
+    REQUIRE(h_out[i].p_bf16_lo == kE2M1Bf16[n0]);
+    REQUIRE(h_out[i].p_bf16_hi == kE2M1Bf16[n1]);
+    REQUIRE(h_out[i].p_f32_lo == (static_cast<uint32_t>(kE2M1Bf16[n0]) << 16));
+    REQUIRE(h_out[i].p_f32_hi == (static_cast<uint32_t>(kE2M1Bf16[n1]) << 16));
+
+    union {
+      uint32_t u;
+      float f;
+    } e0{static_cast<uint32_t>(kE2M1Bf16[n0]) << 16},
+      e1{static_cast<uint32_t>(kE2M1Bf16[n1]) << 16};
+    REQUIRE(h_out[i].p_f64_lo == static_cast<double>(e0.f));
+    REQUIRE(h_out[i].p_f64_hi == static_cast<double>(e1.f));
+    REQUIRE(std::signbit(h_out[i].p_f64_lo) == std::signbit(e0.f));
+    REQUIRE(std::signbit(h_out[i].p_f64_hi) == std::signbit(e1.f));
+
+    REQUIRE(h_out[i].q_f32[0] == (static_cast<uint32_t>(kE2M1Bf16[n0]) << 16));
+    REQUIRE(h_out[i].q_f32[1] == (static_cast<uint32_t>(kE2M1Bf16[n1]) << 16));
+    REQUIRE(h_out[i].q_f32[2] == (static_cast<uint32_t>(kE2M1Bf16[n2]) << 16));
+    REQUIRE(h_out[i].q_f32[3] == (static_cast<uint32_t>(kE2M1Bf16[n3]) << 16));
+  }
+}
