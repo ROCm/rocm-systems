@@ -983,12 +983,13 @@ class GraphConnectPostsetMicrotest : public GraphConnectMicrotest {
 
   // Runs Postset on node 0 of a 2-node communicator (it holds every link to node 1); returns the final channel count
   // and lists the channels without a link to the other node.
-  int CheckTreeReach(const char* gcn, bool mnnvl, int searched, std::vector<int>& unreached) {
+  int CheckTreeReach(const char* gcn, bool mnnvl, int searched, std::vector<int>& unreached, bool railTrees = false) {
     constexpr int kGpus = 4;
     int total = 0;
     std::vector<bool> reaches;
     for (int rank = 0; rank < kGpus; rank++) {
       Use(kGpus, 2, rank, gcn);
+      system_->useRailOptimizedTrees = railTrees;
       comm_->nChannels = searched;
       comm_->MNNVL = mnnvl ? 1 : 0;
       std::vector<ncclTopoRanks> all = AllRanks(kGpus, 2, searched);
@@ -1406,6 +1407,30 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_TreeSplitOfOtherSetupsIsUnchanged) 
   std::vector<int> unreached;
   EXPECT_EQ(34, CheckTreeReach("gfx1250", /*mnnvl=*/false, 34, unreached));  // NET keeps the 64 cap
   EXPECT_TRUE(unreached.empty());
+}
+
+// Rail-optimized trees fill both halves of the search channels, so channels Postset adds by doubling repeat them.
+TEST_F(GraphConnectPostsetMicrotest, Postset_RailOptimizedTreesRepeatOnDoubledChannels) {
+  constexpr int kRailChannels = 64;  // what the rail-optimized topology models search
+  std::vector<int> unreached;
+  EXPECT_EQ(kRailChannels, CheckTreeReach("gfx942", /*mnnvl=*/false, kRailChannels, unreached, /*railTrees=*/true));
+  EXPECT_TRUE(unreached.empty());
+
+  g_params["MAX_NCHANNELS"] = 128;  // lifts the 64 cap, so Postset doubles
+  EXPECT_EQ(2 * kRailChannels, CheckTreeReach("gfx942", /*mnnvl=*/false, kRailChannels, unreached, /*railTrees=*/true));
+  EXPECT_TRUE(unreached.empty()) << "first channel without a link to the other node: " << unreached.front();
+  for (int c = 0; c < kRailChannels; c++) {
+    SCOPED_TRACE("channel " + std::to_string(c));
+    const ncclTree& tree = comm_->channels[c].tree;
+    const ncclTree& repeat = comm_->channels[c + kRailChannels].tree;
+    EXPECT_EQ(tree.depth, repeat.depth);
+    EXPECT_EQ(tree.up, repeat.up);
+    EXPECT_EQ(tree.upIndex, repeat.upIndex);
+    EXPECT_EQ(std::vector<int>(tree.down, tree.down + NCCL_MAX_TREE_ARITY),
+              std::vector<int>(repeat.down, repeat.down + NCCL_MAX_TREE_ARITY));
+    EXPECT_EQ(std::vector<int>(tree.downIndices, tree.downIndices + NCCL_MAX_TREE_ARITY),
+              std::vector<int>(repeat.downIndices, repeat.downIndices + NCCL_MAX_TREE_ARITY));
+  }
 }
 
 TEST_F(GraphConnectPostsetMicrotest, Postset_BrokenRingsAreReported) {
