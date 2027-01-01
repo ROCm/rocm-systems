@@ -732,7 +732,8 @@ class GinRank:
 # Process launcher
 # ---------------------------------------------------------------------------
 
-def _worker(fn, rank, nranks, uid, backend, barrier, queue, kwargs):
+def _worker(fn, rank, nranks, uid, backend, barrier, queue, kwargs, env):
+    os.environ.update(env)
     try:
         result = fn(rank, nranks, uid, backend, barrier, **kwargs)
         queue.put((rank, "ok", result))
@@ -743,13 +744,62 @@ def _worker(fn, rank, nranks, uid, backend, barrier, queue, kwargs):
         barrier.abort()
 
 
-def run_ranks(fn, nranks: int, backend: str, timeout: float = 600.0, env=None, **kwargs):
-    """Run ``fn(rank, nranks, uid, backend, barrier, **kwargs)`` on ``nranks`` GPUs.
+def _share_unique_id(nodes, node_rank, uid_file, timeout):
+    """Node 0 makes the unique id and publishes it in ``uid_file``; the others read it."""
+    if nodes == 1:
+        return nccl.get_unique_id()
+    if not uid_file:
+        raise ValueError("a run over several nodes needs uid_file on a shared filesystem")
+    if node_rank == 0:
+        uid = nccl.get_unique_id()
+        tmp = f"{uid_file}.{os.getpid()}.tmp"
+        # O_EXCL does not follow a symlink planted at tmp; 0600 keeps the id
+        # (bootstrap magic and root address) from other users.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(bytes(uid))
+        # link, unlike replace, fails on an existing file: one left by an
+        # earlier run would hand the other nodes a stale id.
+        try:
+            os.link(tmp, uid_file)
+        except FileExistsError:
+            raise FileExistsError(f"{uid_file} exists, perhaps from an earlier run; remove it "
+                                  "or pass a new path") from None
+        finally:
+            os.unlink(tmp)
+        return uid
+    deadline = time.monotonic() + timeout
+    while not os.path.exists(uid_file):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"no unique id in {uid_file} after {timeout:.0f} s")
+        time.sleep(0.2)
+    with open(uid_file, "rb") as f:
+        return nccl.UniqueId.from_bytes(f.read())
 
-    Returns ``{rank: (status, result)}`` with status ``ok``, ``unavailable``
-    (the backend did not come up) or ``error`` (result is the traceback).
+
+def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=None,
+              nodes: int = 1, node_rank: int = 0, uid_file: str | None = None,
+              rank_env=None, **kwargs):
+    """Run ``fn(rank, nranks, uid, backend, barrier, **kwargs)`` on this node's GPUs.
+
+    ``nranks`` is the world size; this node runs ``nranks // nodes`` of them,
+    starting at ``node_rank * nranks // nodes``. With several nodes, node 0
+    writes the unique id to ``uid_file`` (on a shared filesystem; it must not
+    exist yet) and removes it at the end; the other nodes wait for it.
+    ``barrier`` spans this node's ranks only.
+
+    ``backend`` None leaves NCCL_GIN_TYPE unset, so each communicator gets
+    every backend that reaches all of its ranks. ``rank_env(rank)`` returns
+    extra environment for one rank, set before it creates a communicator
+    (e.g. NCCL_HOSTID).
+
+    Returns ``{rank: (status, result)}`` for this node's ranks, with status
+    ``ok``, ``unavailable`` (the backend did not come up) or ``error`` (result
+    is the traceback).
     """
-    if BACKENDS[backend] is None:
+    if nranks % nodes:
+        raise ValueError(f"{nranks} ranks do not split evenly over {nodes} nodes")
+    if backend is None or BACKENDS[backend] is None:
         os.environ.pop("NCCL_GIN_TYPE", None)
     else:
         os.environ["NCCL_GIN_TYPE"] = str(BACKENDS[backend])
@@ -758,26 +808,31 @@ def run_ranks(fn, nranks: int, backend: str, timeout: float = 600.0, env=None, *
     os.environ.setdefault("NCCL_CUMEM_ENABLE", "1")
     for k, v in (env or {}).items():
         os.environ[k] = str(v)
-    uid = nccl.get_unique_id()
+    uid = _share_unique_id(nodes, node_rank, uid_file, timeout)
+    local = nranks // nodes
+    ranks = range(node_rank * local, (node_rank + 1) * local)
     ctx = mp.get_context("spawn")
-    barrier = ctx.Barrier(nranks)
+    barrier = ctx.Barrier(local)
     queue = ctx.Queue()
     procs = [ctx.Process(target=_worker,
-                         args=(fn, r, nranks, uid, backend, barrier, queue, kwargs))
-             for r in range(nranks)]
+                         args=(fn, r, nranks, uid, backend, barrier, queue, kwargs,
+                               {k: str(v) for k, v in (rank_env(r) if rank_env else {}).items()}))
+             for r in ranks]
     for p in procs:
         p.start()
     results = {}
     deadline = time.monotonic() + timeout
     try:
-        for _ in range(nranks):
+        for _ in ranks:
             rank, status, result = queue.get(timeout=max(0, deadline - time.monotonic()))
             results[rank] = (status, result)
     except Exception:  # noqa: BLE001 -- queue.Empty: a rank hung
-        for r in range(nranks):
+        for r in ranks:
             results.setdefault(r, ("error", f"rank {r}: no result within {timeout:.0f} s"))
     for p in procs:
         p.join(timeout=10)
         if p.is_alive():
             p.kill()
+    if nodes > 1 and node_rank == 0:
+        os.unlink(uid_file)
     return results
