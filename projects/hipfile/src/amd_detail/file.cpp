@@ -4,48 +4,48 @@
  */
 
 #include "context.h"
-#include "file.h"
+#include "direct-io-alignment.h"
 #include "file-descriptor.h"
+#include "file.h"
 #include "mountinfo.h"
 #include "passkey.h"
 #include "sys.h"
 
 #include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
 #include <format>
-#include <utility>
+#include <linux/stat.h>
 #include <string>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <syslog.h>
 #include <system_error>
+#include <utility>
 
 using namespace std;
 
 namespace hipFile {
 
-// Get the file's statx(2) information, and reject anything that isn't a
-// regular file or a block device. The UnregisteredFile constructor reopens
-// the file through /proc/self/fd, so this has to run first: opening a FIFO
-// can block forever, opening a device node runs its driver's open handler,
-// and opening a socket fails.
-static struct statx
-statxRegularOrBlock(int fd)
-{
-    auto stx = Context<Sys>::get()->statx(fd, "", AT_EMPTY_PATH,
-#if defined(STATX_DIOALIGN)
-                                          STATX_TYPE | STATX_MODE | STATX_DIOALIGN
-#else
-                                          STATX_TYPE | STATX_MODE
-#endif
-    );
+namespace {
 
-    const bool supported{(stx.stx_mask & STATX_TYPE) && (S_ISREG(stx.stx_mode) || S_ISBLK(stx.stx_mode))};
-    if (!supported) {
-        throw InvalidFileType();
+    // Get the file's statx(2) information, and reject anything that isn't a
+    // regular file or a block device. The UnregisteredFile constructor reopens
+    // the file through /proc/self/fd, so this has to run first: opening a FIFO
+    // can block forever, opening a device node runs its driver's open handler,
+    // and opening a socket fails.
+    struct statx statxRegularOrBlock(int fd)
+    {
+        auto stx = Context<Sys>::get()->statx(fd, "", AT_EMPTY_PATH, STATX_TYPE | STATX_MODE | statxDioAlign);
+
+        const bool supported{(stx.stx_mask & STATX_TYPE) && (S_ISREG(stx.stx_mode) || S_ISBLK(stx.stx_mode))};
+        if (!supported) {
+            throw InvalidFileType();
+        }
+
+        return stx;
     }
 
-    return stx;
 }
 
 // Get the file's status flags, and reject O_APPEND whatever the access mode.
@@ -67,14 +67,12 @@ statusFlagsWithoutAppend(int fd)
 UnregisteredFile::UnregisteredFile(int fd)
     : client_fd(FileDescriptor::make_unmanaged(fd)), buffered_fd{}, unbuffered_fd{},
       stx{statxRegularOrBlock(fd)}, flags{statusFlagsWithoutAppend(fd)},
-      mountinfo{Context<LibMountHelper>::get()->getMountInfo(makedev(stx.stx_dev_major, stx.stx_dev_minor))},
-#if defined(STATX_DIOALIGN)
-      m_dio_mem_align{stx.stx_mask & STATX_DIOALIGN ? stx.stx_dio_mem_align : 4096},
-      m_dio_offset_align{stx.stx_mask & STATX_DIOALIGN ? stx.stx_dio_offset_align : 4096}
-#else
-      m_dio_mem_align{4096}, m_dio_offset_align{4096}
-#endif
+      mountinfo{Context<LibMountHelper>::get()->getMountInfo(makedev(stx.stx_dev_major, stx.stx_dev_minor))}
 {
+    const auto alignments = directIoAlignment(stx);
+    m_dio_mem_align       = alignments.stx_dio_mem_align;
+    m_dio_offset_align    = alignments.stx_dio_offset_align;
+
     const std::string path{std::format("/proc/self/fd/{}", fd)};
 
     if (flags & O_DIRECT) {
