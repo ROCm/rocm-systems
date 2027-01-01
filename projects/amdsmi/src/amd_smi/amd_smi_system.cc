@@ -363,6 +363,58 @@ amdsmi_status_t AMDSmiSystem::init(uint64_t flags) {
 }
 
 #ifdef ENABLE_ESMI_LIB
+// ESMI indexes its HSMP map in /proc/cpuinfo order, which lists only online CPUs.
+// Its energy and MSR paths fold SMT siblings modulo the number of physical cores.
+// Don't pass a guessed CPU to a setter when Linux's numbering doesn't fit that model.
+static std::vector<std::vector<uint32_t>> esmi_core_indices(uint32_t sockets, uint32_t cpus,
+                                                            uint32_t threads) {
+  const auto reject = [](const std::string& reason) {
+    std::ostringstream ss;
+    ss << "Per-core CPU operations are not supported on this host: " << reason;
+    LOG_WARN(ss);
+    return std::vector<std::vector<uint32_t>>{};
+  };
+  const uint32_t cores = cpus / threads;
+  if (cores == 0 || cpus % threads) {
+    return reject(std::to_string(cpus) + " CPUs with " + std::to_string(threads) +
+                  " threads per core");
+  }
+  const std::string root = std::string(SysDevicesSystemRoot()) + "/cpu/";
+  std::string cpulist;
+  if (!(std::ifstream(root + "online") >> cpulist)) return reject("cannot read " + root + "online");
+  std::vector<uint64_t> online(cpus / 64 + 1);
+  AMDSmiGPUDevice::parse_cpulist(cpulist, online);
+
+  using Core = std::pair<uint32_t, uint32_t>;  // package and kernel core_id
+  std::vector<Core> primary;
+  std::set<Core> seen;
+  std::vector<std::vector<uint32_t>> indices(sockets);
+  for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
+    const std::string name = "CPU " + std::to_string(cpu);
+    if (!(online[cpu / 64] >> (cpu % 64) & 1)) {
+      if (cpu < cores) return reject(name + " is offline");
+      continue;  // the kernel removes an offline CPU's topology files
+    }
+    const std::string path = root + "cpu" + std::to_string(cpu) + "/topology/";
+    Core core;
+    if (!(std::ifstream(path + "physical_package_id") >> core.first) || core.first >= sockets ||
+        !(std::ifstream(path + "core_id") >> core.second) || core.second == UINT32_MAX) {
+      return reject(name + " has no usable package or core ID");
+    }
+    if (cpu < cores) {
+      if (!seen.insert(core).second) return reject(name + " is a second thread of its core");
+      primary.push_back(core);
+      indices[core.first].push_back(cpu);
+    } else if (core != primary[cpu % cores]) {
+      return reject(name + " is not a thread of CPU " + std::to_string(cpu % cores) + "'s core");
+    }
+  }
+  for (const auto& socket : indices) {
+    if (socket.size() != cores / sockets) return reject("sockets have different core counts");
+  }
+  return indices;
+}
+
 amdsmi_status_t AMDSmiSystem::populate_amd_cpus() {
   uint32_t sockets, cpus, threads;
   amdsmi_status_t amd_smi_status;
@@ -394,6 +446,8 @@ amdsmi_status_t AMDSmiSystem::populate_amd_cpus() {
     return AMDSMI_STATUS_SUCCESS;
   }
 
+  const auto core_indices = esmi_core_indices(sockets, cpus, threads);
+  const auto cores_per_socket = (cpus / threads) / sockets;
   for (uint32_t i = 0; i < sockets; i++) {
     std::string cpu_socket_id = std::to_string(i);
     // Multiple cores may share the same socket
@@ -412,8 +466,9 @@ amdsmi_status_t AMDSmiSystem::populate_amd_cpus() {
     socket->add_processor(cpusocket);
     processors_.insert(cpusocket);
 
-    for (uint32_t k = 0; k < (cpus / threads) / sockets; k++) {
-      AMDSmiProcessor* core = new AMDSmiProcessor(AMDSMI_PROCESSOR_TYPE_AMD_CPU_CORE, k);
+    for (uint32_t k = 0; k < cores_per_socket; k++) {
+      const auto cpu = core_indices.empty() ? UINT32_MAX : core_indices[i][k];
+      AMDSmiProcessor* core = new AMDSmiProcessor(k, cpu, i);
       socket->add_processor(core);
       processors_.insert(core);
     }
