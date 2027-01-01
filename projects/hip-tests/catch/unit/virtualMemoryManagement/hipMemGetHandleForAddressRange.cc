@@ -1085,3 +1085,72 @@ HIP_TEST_CASE(Unit_hipMemGetHandleForAddressRange_NoLeakOnRelease) {
   size_t reclaimed = (freeAfter > freeBefore) ? (freeAfter - freeBefore) : 0;
   REQUIRE(reclaimed >= granularity / 2);
 }
+
+// Descriptor 0 is borrowed only when it is the stdin this process was started with. A process
+// started without stdin may have one of the runtime's own device files open as descriptor 0,
+// and closing that would break the runtime.
+static bool StdinCanBeBorrowed() {
+  char target[64] = {0};
+  if (readlink("/proc/self/fd/0", target, sizeof(target) - 1) <= 0) {
+    return false;
+  }
+  const std::string name(target);
+  // The name is checked rather than isatty(), which also reports true for /dev/kfd.
+  return name == "/dev/null" || name.rfind("pipe:", 0) == 0 || name.rfind("/dev/pts/", 0) == 0 ||
+         name.rfind("/dev/tty", 0) == 0;
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Regression test for hipMemGetHandleForAddressRange() rejecting file descriptor 0.
+ *  - A process that has closed stdin gets descriptor 0 for the next file it opens, so the
+ *  - exported DMA-BUF can legitimately be descriptor 0. The call treated that as a failure
+ *  - and returned an error while leaving the descriptor open.
+ *  - This test closes stdin, exports a DMA-BUF handle for a device allocation and checks
+ *  - that the call succeeds and returns a usable descriptor.
+ * Test source
+ * ------------------------
+ *  - unit/virtualMemoryManagement/hipMemGetHandleForAddressRange.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.0
+ */
+HIP_TEST_CASE(Unit_hipMemGetHandleForAddressRange_FdZero) {
+  hipDevice_t device;
+  constexpr int kDeviceId = 0;
+  HIP_CHECK(hipDeviceGet(&device, kDeviceId));
+  checkDmaBufSupported(device);
+
+  if (!StdinCanBeBorrowed()) {
+    HIP_SKIP_TEST("Descriptor 0 is not this process's stdin, so it cannot be freed safely.");
+    return;
+  }
+
+  constexpr size_t sizeBytes = 1024 * sizeof(int);
+  void* devMem = nullptr;
+  HIP_CHECK(hipMalloc(&devMem, sizeBytes));
+
+  // Free descriptor 0 so that it is the next one handed out.
+  const int savedStdin = dup(STDIN_FILENO);
+  REQUIRE(savedStdin >= 0);
+  REQUIRE(close(STDIN_FILENO) == 0);
+
+  int handle = -1;
+  const hipError_t status =
+      hipMemGetHandleForAddressRange(&handle, reinterpret_cast<hipDeviceptr_t>(devMem), sizeBytes,
+                                     hipMemRangeHandleTypeDmaBufFd, 0);
+
+  // Put stdin back before any assertion, so a failure does not leave the process without it.
+  // On failure the export may have left descriptor 0 open, so it is closed either way.
+  const bool closedHandle = (status == hipSuccess && handle >= 0) ? (close(handle) == 0) : false;
+  close(STDIN_FILENO);
+  dup2(savedStdin, STDIN_FILENO);
+  close(savedStdin);
+
+  HIP_CHECK(hipFree(devMem));
+
+  REQUIRE(status == hipSuccess);
+  REQUIRE(handle >= 0);
+  REQUIRE(closedHandle);
+}

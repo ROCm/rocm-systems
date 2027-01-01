@@ -1394,7 +1394,7 @@ amd::HandleExportResult Buffer::GetFDHandleForMem(void* dev_ptr, size_t size, bo
       return MapHsaExportError(hsa_status);
     }
   }
-  if (dmabuffd <= 0) {
+  if (dmabuffd < 0) {
     LogPrintfError("Invalid file descriptor handle: %d returned", dmabuffd);
     return amd::HandleExportResult::kError;
   }
