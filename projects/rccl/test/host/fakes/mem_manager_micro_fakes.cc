@@ -50,7 +50,8 @@ int ncclIpcFdClose(ncclIpcFd fd) {
   return 0;
 }
 ncclResult_t CommCheck(struct ncclComm* comm, const char*, const char*) { return g_commCheck(comm); }
-ncclResult_t ncclCommEnsureReady(ncclComm_t) { return ncclSuccess; }
+ncclResult_t g_memCommEnsureReadyResult = ncclSuccess;
+ncclResult_t ncclCommEnsureReady(ncclComm_t) { return g_memCommEnsureReadyResult; }
 ncclResult_t ncclGroupStartInternal() {
   ncclGroupDepth++;
   return ncclSuccess;

@@ -416,6 +416,16 @@ fail:
   goto exit;
 }
 
+// Only GenK queues internal requests. It has to queue a dropped one again, or its kernels run without a devComm.
+static void groupDropCommCreateTasks(struct ncclComm* comm) {
+  while (!ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue)) {
+    struct ncclDevrCommCreateTask* task = ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
+    if (task->isInternal) comm->symkState.genkInitStarted = false;
+    freeDevCommRequirements(task->reqs);
+    free(task);
+  }
+}
+
 ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
   struct ncclGroupSymmetricJob* job = (struct ncclGroupSymmetricJob*)job_;
   struct ncclComm* comm = job->comm;
@@ -477,11 +487,7 @@ exit:
   return ret;
 fail:
   // Unlike the other queues here, nothing drains commCreateTaskQueue at teardown.
-  while (!ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue)) {
-    struct ncclDevrCommCreateTask* task = ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
-    freeDevCommRequirements(task->reqs);
-    free(task);
-  }
+  groupDropCommCreateTasks(comm);
   goto exit;
 }
 
@@ -685,6 +691,29 @@ static void groupJobUnlinkComms(struct ncclGroupJob* groupJob) {
   }
 }
 
+// A failed group drops its deferred tasks. Run by a later group, they would write through the caller's out-pointers or
+// perform a call that returned an error.
+static void groupDropDeferredTasks(struct ncclComm* comm) {
+  while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
+    free(ncclIntruQueueDequeue(&comm->devrState.regTaskQueue));
+  }
+  groupDropCommCreateTasks(comm);
+  if (!ncclIntruQueueEmpty(&comm->ceInitTaskQueue)) {
+    while (!ncclIntruQueueEmpty(&comm->ceInitTaskQueue)) free(ncclIntruQueueDequeue(&comm->ceInitTaskQueue));
+    // Set when the task was queued. Unless CE really is initialized, the next CE collective has to queue it again.
+    comm->ceColl.initialized = comm->ceColl.baseUCSymReadyPtr != nullptr;
+  }
+  while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
+    free(ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue));
+  }
+  while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {
+    free(ncclIntruQueueDequeue(&comm->suspendTaskQueue));
+  }
+  while (!ncclIntruQueueEmpty(&comm->resumeTaskQueue)) {
+    free(ncclIntruQueueDequeue(&comm->resumeTaskQueue));
+  }
+}
+
 static void groupCleanup(struct ncclComm** groupCommHeadPtr,
                          struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next>* asyncJobsPtr,
                          ncclResult_t error) {
@@ -702,6 +731,7 @@ static void groupCleanup(struct ncclComm** groupCommHeadPtr,
       // `ncclGroupCommLeave()`.
       if (type == ncclGroupTaskTypeCollective || type == ncclGroupTaskTypeRawTask) {
         reclaimPlannerState(comm);
+        groupDropCommCreateTasks(comm);  // GenK queues its devComm while a collective is prepared
 
         { // Reset comm->planner to empty.
           ncclKernelPlanner::Peer* tmp = comm->planner.peers;
@@ -747,6 +777,7 @@ static void groupCleanup(struct ncclComm** groupCommHeadPtr,
         }
       } else if (type == ncclGroupTaskTypeSymRegister) {
         comm->ceColl.stagingPending = false;  // its CE task was just dropped with the planner
+        groupDropDeferredTasks(comm);
       }
       if (!comm->config.blocking) (void)ncclCommSetAsyncError(comm, error);
       comm = next;

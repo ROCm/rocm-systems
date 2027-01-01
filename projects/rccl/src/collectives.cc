@@ -200,7 +200,7 @@ static inline ncclResult_t ncclAllGatherConfigImpl(const void* sendbuff, void* r
                           sendbuff, recvbuff, sendcount, datatype, ncclSum, 0, comm, stream, /* Args */
                           chunkSteps, sliceSteps};
   // clang-format on
-  NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
+  NCCLCHECK(ncclGroupErrCheck(ncclParseCollConfig(config, &info.collConfig)));
   return ncclEnqueueCheck(&info);
 }
 
@@ -253,7 +253,7 @@ static inline ncclResult_t ncclAlltoAllConfigImpl(const void* sendbuff, void* re
                           sendbuff, recvbuff, count, datatype, ncclSum, 0, comm, stream, /* Args */
                           ALLTOALL_CHUNKSTEPS, ALLTOALL_SLICESTEPS};
   // clang-format on
-  NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
+  NCCLCHECK(ncclGroupErrCheck(ncclParseCollConfig(config, &info.collConfig)));
   return ncclEnqueueCheck(&info);
 }
 
@@ -647,7 +647,7 @@ static inline ncclResult_t ncclAllReduceConfigImpl(const void* sendbuff, void* r
                           sendbuff, recvbuff, count, datatype, op, 0, comm, stream, /* Args */
                           chunkSteps, sliceSteps};
   // clang-format on
-  NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
+  NCCLCHECK(ncclGroupErrCheck(ncclParseCollConfig(config, &info.collConfig)));
   return ncclEnqueueCheck(&info);
 }
 
@@ -947,7 +947,7 @@ ncclResult_t ncclAllReduceWithBias_impl(const void* sendbuff, void* recvbuff, si
   NCCLCHECK(ncclEnqueueCommCheck(comm, "AllReduceWithBias"));
   if (acc == nullptr) {
     WARN("ncclAllReduceWithBias : acc cannot be nullptr");
-    return ncclInvalidArgument;
+    return ncclGroupErrCheck(ncclInvalidArgument);
   }
 
   int chunkSteps, sliceSteps;
@@ -979,7 +979,7 @@ static inline ncclResult_t ncclBroadcastConfigImpl(const void* sendbuff, void* r
                           sendbuff, recvbuff, count, datatype, ncclSum, root, comm, stream, /* Args */
                           BROADCAST_CHUNKSTEPS, BROADCAST_SLICESTEPS};
   // clang-format on
-  NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
+  NCCLCHECK(ncclGroupErrCheck(ncclParseCollConfig(config, &info.collConfig)));
   return ncclEnqueueCheck(&info);
 }
 
@@ -1079,7 +1079,7 @@ static inline ncclResult_t ncclGatherConfigImpl(const void* sendbuff, void* recv
                           sendbuff, recvbuff, count, datatype, ncclSum, root, comm, stream, /* Args */
                           GATHER_CHUNKSTEPS, GATHER_SLICESTEPS};
   // clang-format on
-  NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
+  NCCLCHECK(ncclGroupErrCheck(ncclParseCollConfig(config, &info.collConfig)));
   return ncclEnqueueCheck(&info);
 }
 
@@ -1115,7 +1115,7 @@ static inline ncclResult_t ncclReduceConfigImpl(const void* sendbuff, void* recv
                           sendbuff, recvbuff, count, datatype, op, root, comm, stream, /* Args */
                           REDUCE_CHUNKSTEPS, REDUCE_SLICESTEPS};
   // clang-format on
-  NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
+  NCCLCHECK(ncclGroupErrCheck(ncclParseCollConfig(config, &info.collConfig)));
   return ncclEnqueueCheck(&info);
 }
 
@@ -1156,7 +1156,7 @@ static inline ncclResult_t ncclReduceScatterConfigImpl(const void* sendbuff, voi
                           sendbuff, recvbuff, recvcount, datatype, op, 0, comm, stream, /* Args */
                           chunkSteps, sliceSteps};
   // clang-format on
-  NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
+  NCCLCHECK(ncclGroupErrCheck(ncclParseCollConfig(config, &info.collConfig)));
   return ncclEnqueueCheck(&info);
 }
 
@@ -1640,7 +1640,7 @@ static inline ncclResult_t ncclScatterConfigImpl(const void* sendbuff, void* rec
                           sendbuff, recvbuff, count, datatype, ncclSum, root, comm, stream, /* Args */
                           SCATTER_CHUNKSTEPS, SCATTER_SLICESTEPS};
   // clang-format on
-  NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
+  NCCLCHECK(ncclGroupErrCheck(ncclParseCollConfig(config, &info.collConfig)));
   return ncclEnqueueCheck(&info);
 }
 

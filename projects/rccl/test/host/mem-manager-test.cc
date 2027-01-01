@@ -55,6 +55,8 @@ void* MemManagerMalloc(size_t n) {
 // mem_manager.cc allocates its jobs with new (std::nothrow); the watch catches a double delete of one.
 #include "WatchedDelete.h"
 
+extern ncclResult_t g_memCommEnsureReadyResult;  // fakes/mem_manager_micro_fakes.cc
+
 namespace {
 
 constexpr int kDev = 2;
@@ -1022,6 +1024,17 @@ TEST_F(MemManagerMicrotest, Reimport_SkipsTheNodeCheckWithoutPeerInfo) {
 
 // Public Suspend/Resume entry points
 
+TEST_F(MemManagerMicrotest, SuspendImpl_NotReadyCommInAGroup_IsRecordedForTheGroup) {
+  g_memCommEnsureReadyResult = ncclInvalidArgument;
+  ncclGroupDepth = 1;
+  ncclGroupError = ncclSuccess;
+  EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), NCCL_SUSPEND_MEM), ncclInvalidArgument);
+  EXPECT_EQ(ncclGroupError, ncclInvalidArgument);
+  ncclGroupDepth = 0;
+  ncclGroupError = ncclSuccess;
+  g_memCommEnsureReadyResult = ncclSuccess;
+}
+
 TEST_F(MemManagerMicrotest, SuspendImpl_RejectsBadCommAndFlagsBeforeTheGroup) {
   ScopedHook commCheck(g_commCheck, [](ncclComm*) { return ncclInvalidArgument; });
   EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), NCCL_SUSPEND_MEM), ncclInvalidArgument);
@@ -1031,6 +1044,12 @@ TEST_F(MemManagerMicrotest, SuspendImpl_RejectsBadCommAndFlagsBeforeTheGroup) {
   ScopedHook commCheck2(g_commCheck, [](ncclComm*) { return ncclSuccess; });
   EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), 0), ncclInvalidArgument);
   EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), NCCL_SUSPEND_MEM | 0x10), ncclInvalidArgument);
+  ncclGroupDepth = 1;
+  ncclGroupError = ncclSuccess;
+  EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), 0), ncclInvalidArgument);
+  EXPECT_EQ(ncclGroupError, ncclInvalidArgument) << "ROCM-37251: the rejected call fails the surrounding group";
+  ncclGroupDepth = 0;
+  ncclGroupError = ncclSuccess;
   EXPECT_EQ(ncclGroupDepth, 0);
   EXPECT_TRUE(jobs_.empty());
 }

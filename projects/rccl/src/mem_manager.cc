@@ -1083,13 +1083,13 @@ fail:
 ncclResult_t ncclCommSuspend_impl(ncclComm_t comm, int flags) {
   NCCL_NVTX3_FUNC_RANGE;
 
-  NCCLCHECK(CommCheck(comm, "ncclCommSuspend", "comm"));
-  NCCLCHECK(ncclCommEnsureReady(comm));
+  NCCLCHECK(ncclGroupErrCheck(CommCheck(comm, "ncclCommSuspend", "comm")));
+  NCCLCHECK(ncclGroupErrCheck(ncclCommEnsureReady(comm)));
 
   // RCCL: reject flags==0 and unknown bits before group barrier.
   if (flags == 0 || (flags & ~NCCL_SUSPEND_MEM) != 0) {
     WARN("ncclCommSuspend: invalid flags 0x%x (must be NCCL_SUSPEND_MEM)", flags);
-    return ncclInvalidArgument;
+    return ncclGroupErrCheck(ncclInvalidArgument);
   }
 
   ncclResult_t ret = ncclSuccess;

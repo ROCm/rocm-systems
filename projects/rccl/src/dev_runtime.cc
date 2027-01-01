@@ -2931,16 +2931,16 @@ NCCL_API(ncclResult_t, ncclCommWindowRegister, ncclComm_t comm, void* buff, size
          int winFlags);
 ncclResult_t ncclCommWindowRegister_impl(struct ncclComm* comm, void* userPtr, size_t userSize,
                                          struct ncclWindow_vidmem** outWinDev, int winFlags) {
-  NCCLCHECK(CommCheck(comm, __func__, "comm"));
-  NCCLCHECK(PtrCheck(outWinDev, __func__, "win"));
+  NCCLCHECK(ncclGroupErrCheck(CommCheck(comm, __func__, "comm")));
+  NCCLCHECK(ncclGroupErrCheck(PtrCheck(outWinDev, __func__, "win")));
   *outWinDev = nullptr;
   if (userPtr == nullptr || userSize == 0) {
     WARN("%s: invalid pointer %p / size %zu", __func__, userPtr, userSize);
-    return ncclInvalidArgument;
+    return ncclGroupErrCheck(ncclInvalidArgument);
   }
   if ((winFlags & NCCL_WIN_COLL_SYMMETRIC) && (winFlags & ncclDevrWinCapRestrictionMask)) {
     WARN("NCCL_WIN_COLL_SYMMETRIC cannot be combined with window capability-restriction flags");
-    return ncclInvalidArgument;
+    return ncclGroupErrCheck(ncclInvalidArgument);
   }
 
   // RCCL: NCCL_WIN_ENABLE=0 opts out of symmetric-window paths, and the
