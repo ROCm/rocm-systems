@@ -177,12 +177,12 @@ void Memory::operator delete(void* p, const Context& context) { Memory::operator
 
 
 void Memory::addSubBuffer(Memory* view) {
-  std::scoped_lock lock(lockMemoryOps());
+  std::scoped_lock lock(lockMemoryOps(), subBuffersLock_);
   subBuffers_.emplace(view);
 }
 
 void Memory::removeSubBuffer(Memory* view) {
-  std::scoped_lock lock(lockMemoryOps());
+  std::scoped_lock lock(lockMemoryOps(), subBuffersLock_);
   subBuffers_.erase(view);
 }
 
@@ -479,11 +479,12 @@ bool Memory::setDestructorCallback(DestructorCallBackFunction callback, void* da
 void Memory::signalWrite(const Device* writer) {
   // Disable cache coherency layer for HIP
   if (!amd::IS_HIP) {
-    // (The potential race condition below doesn't matter, no critical
-    // section needed)
+    // (The potential race condition on the version and the last writer doesn't matter,
+    // no critical section needed)
     ++version_;
     lastWriter_ = writer;
-    // Update all subbuffers for this object
+    // Update all subbuffers for this object. Another thread can create or destroy one meanwhile
+    std::scoped_lock lock(subBuffersLock_);
     for (auto buf : subBuffers_) {
       buf->signalWrite(writer);
     }

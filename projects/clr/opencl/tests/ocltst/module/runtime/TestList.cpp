@@ -51,6 +51,7 @@
 #include "OCLSVM.h"
 #include "OCLSemaphore.h"
 #include "OCLStablePState.h"
+#include "OCLSubBufferRace.h"
 #include "OCLThreadTrace.h"
 #include "OCLUnalignedCopy.h"
 #include "OCLCreatePipe.h"
@@ -104,6 +105,7 @@ TestEntry TestList[] = {
     TEST(OCLPinnedMemory),
     TEST(OCLReadWriteImage),
     TEST(OCLStablePState),
+    TEST(OCLSubBufferRace),
     TEST(OCLP2PBuffer),
 
     // Disabled until new Windows driver release that contains the
