@@ -75,6 +75,22 @@ __kernel void trap_generic(__global int *out) {
 }
 
 /**
+ * Test: Other Trap (s_trap 1)
+ *
+ * Triggers s_trap 1. Any trap ID other than 2 (abort) and 3 (debugtrap) is
+ * reported as EC_QUEUE_WAVE_TRAP, so this distinguishes a non-abort trap from an
+ * abort without needing a debugger. Like trap_abort, a bare s_trap is a no-op on
+ * the gfx11.0 family, so the host test skips gfx110X.
+ * Expected HSA status: HSA_STATUS_ERROR_EXCEPTION
+ */
+__kernel void trap_other(__global int *out) {
+  int gid = get_global_id(0);
+  out[gid] = gid;
+
+  __asm__ volatile("s_trap 1");
+}
+
+/**
  * Test 4: Memory Violation (NULL pointer dereference)
  *
  * Dereferences a NULL pointer to trigger XNACK_ERROR or MEM_VIOL.
