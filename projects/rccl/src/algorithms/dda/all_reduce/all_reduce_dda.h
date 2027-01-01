@@ -89,7 +89,10 @@ __launch_bounds__(512)
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
-  reduceScatter<T, NRANKS, hasAcc>(ipcbuffs, ipcbuffs[selfRank], acc, selfRank, NRANKS, idxStart, idxEnd, idxStride, 1);
+  // The kernel-copy tree already overlaps its adds with the peer loads; batching them makes every add wait for the
+  // last load, which costs more than it saves at the sizes that take that path.
+  reduceScatter<T, NRANKS, hasAcc, /*kBatchPeers=*/!kCopyInKernel>(ipcbuffs, ipcbuffs[selfRank], acc, selfRank, NRANKS,
+                                                                   idxStart, idxEnd, idxStride, 1);
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
 

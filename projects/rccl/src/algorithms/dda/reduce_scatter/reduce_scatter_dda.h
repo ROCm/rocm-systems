@@ -44,8 +44,8 @@ __launch_bounds__(512)
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
-  reduceScatter<T, NRANKS, hasAcc, /*kBatchPeers=*/kCopyInKernel, kAligned>(bufs, recvbuff, nullptr, selfRank, NRANKS,
-                                                                            idxStart, idxEnd, idxStride, 0);
+  reduceScatter<T, NRANKS, hasAcc, /*kBatchPeers=*/true, kAligned>(bufs, recvbuff, nullptr, selfRank, NRANKS, idxStart,
+                                                                   idxEnd, idxStride, 0);
 
   // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
   barrier.syncAfterPeerReads<kBanked>(barrierAborted);
