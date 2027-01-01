@@ -498,7 +498,7 @@ protected:
       ASSERT_MPI_EQ(ncclSuccess,
                     rcclGetCollImplInfo(getActiveCommunicator(), ncclFuncAlltoAll, bytes / sizeof(float), ncclFloat32,
                                         ncclSum, nullptr, nullptr, 0, &algo, &protocol, &maxChannels));
-      ahead = ahead || algo == static_cast<int>(RCCL_A2A_PIVOT) || algo == static_cast<int>(RCCL_A2A_GIN_SDMA);
+      ahead = ahead || algo == static_cast<int>(RCCL_A2A_PIVOT) || algo == static_cast<int>(RCCL_GIN_SDMA);
     }
     const std::string skip = mpiCoordinatedSkipReason(ahead, "Pivot or GIN SDMA AlltoAll routes away from DDA IPC");
     if (!skip.empty()) {
