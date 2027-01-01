@@ -565,7 +565,7 @@ rsmi_status_t rsmi_dev_ecc_enabled_get(uint32_t dv_ind, uint64_t* enabled_blks) 
   fs1 >> tmp_str;
 
   errno = 0;
-  *enabled_blks = strtoul(tmp_str.c_str(), nullptr, 16);
+  *enabled_blks = amd::smi::RasFeatureBlockBits(strtoul(tmp_str.c_str(), nullptr, 16));
   assert(errno == 0);
 
   ss << __PRETTY_FUNCTION__ << " | ======= end ======="

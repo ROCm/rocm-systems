@@ -28,6 +28,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed the xGMI traffic counters showing `N/A` on MI450 GPUs with amdgpu 7.2.4 and later drivers**.  
   - `amdsmi_get_gpu_metrics_info()` now reports MI450's xGMI traffic to and from the CPU in KB with these drivers, and `amd-smi xgmi -m` shows it for the CPU link. With drivers before 7.2.4, MI450 still reports the driver's raw counts in these fields, not KB.
 
+- **Fixed RAS block status showing NBIF, NBIO or OXRP as enabled on multi-GPU systems**.  
+  - The driver's RAS feature mask also holds the GPU's socket ID, which was read as those blocks. `amd-smi static --ras`, `amdsmi_get_gpu_ras_block_features_enabled()`, `amdsmi_get_gpu_ecc_status()` and `amdsmi_get_gpu_ecc_enabled()` now ignore it.
+
 - **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
   - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
 
