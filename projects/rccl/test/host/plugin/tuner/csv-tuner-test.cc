@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -25,6 +26,10 @@
 #include "fakes/param_redirect.h"
 
 #include CSV_TUNER_CC_PATH
+
+// Defined in the generated tuner_csv_reference.cc: each tuner/rccl_tuner*.csv
+// as it was when the test was configured, keyed by file name.
+std::map<std::string, std::string> tunerCsvReferenceFiles();
 
 namespace {
 
@@ -137,17 +142,6 @@ class CsvTunerMicrotest : public ::testing::Test {
     };
   }
 
-  static bool ReadWholeFile(const std::string& path, std::string* out) {
-    FILE* f = fopen(path.c_str(), "r");
-    if (!f) return false;
-    char chunk[4096];
-    size_t n;
-    out->clear();
-    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) out->append(chunk, n);
-    fclose(f);
-    return true;
-  }
-
   // A context with no logger; the tests assert on parsed state, not log text.
   static CsvTunerContext MakeContext(size_t nRanks = 8, size_t nNodes = 1) {
     CsvTunerContext ctx{};
@@ -223,15 +217,20 @@ TEST_F(CsvTunerMicrotest, EmbeddedMapIsPopulated) {
 // The generator must embed each CSV byte for byte. Without this the rest of the
 // suite only proves the parser is self-consistent, not that what shipped in the
 // binary is what is in tuner/.
+// The reference copy is compiled into this binary at configure time, so this
+// holds with the source tree removed, as it is by the time coco runs tests.
 TEST_F(CsvTunerMicrotest, EmbeddedBytesMatchSourceCsv) {
   const std::map<std::string, std::string>& embedded = rcclCsvTunerEmbeddedConfigs();
   ASSERT_FALSE(embedded.empty());
 
+  const std::map<std::string, std::string> reference = tunerCsvReferenceFiles();
+  ASSERT_FALSE(reference.empty()) << "no tuner/rccl_tuner*.csv captured at configure time";
+  ASSERT_EQ(reference.size(), embedded.size()) << "embedded and source CSV sets differ";
+
   for (const auto& entry : embedded) {
-    const std::string path = std::string(RCCL_TUNER_CSV_SOURCE_DIR) + "/" + entry.first;
-    std::string onDisk;
-    ASSERT_TRUE(ReadWholeFile(path, &onDisk)) << "cannot read " << path;
-    EXPECT_EQ(onDisk, entry.second) << entry.first << " was not embedded verbatim";
+    const auto ref = reference.find(entry.first);
+    ASSERT_NE(reference.end(), ref) << entry.first << " has no configure-time reference";
+    EXPECT_EQ(ref->second, entry.second) << entry.first << " was not embedded verbatim";
   }
 }
 
