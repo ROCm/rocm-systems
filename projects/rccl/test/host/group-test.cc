@@ -386,6 +386,40 @@ TEST_F(GroupEndInternalTest, BlockingGroupWithPendingJob_RunsSynchronouslyAndRet
     << "the single-job fast path must mark itself as running on the caller's own thread";
 }
 
+TEST_F(GroupEndInternalTest, SimulateOnNonBlockingGroupWithPendingP2pPreconnect_RunsOnCaller) {
+  comm_->config.blocking = 0;
+  ncclGroupStartInternal();
+  ncclGroupBlocking = 0;
+  comm_->preconnectNext = nullptr;
+  ncclGroupCommPreconnectHead = comm_.get();
+  ScopedHook failThreadCreate(g_threadCreateShouldFail, [] { return true; });
+
+  ncclSimInfo_t simInfo = NCCL_SIM_INFO_INITIALIZER;
+
+  EXPECT_EQ(ncclSuccess, ncclGroupEndInternal(&simInfo));
+  EXPECT_EQ(0, failThreadCreate.calls);
+  EXPECT_EQ(nullptr, comm_->groupJob);
+}
+
+TEST_F(GroupEndInternalTest, SimulateOnNonBlockingGroupWithPendingJob_StaysNonBlockingWithoutPreconnect) {
+  EnterGroupWithOnePendingJob(/*blocking=*/0);
+  uint32_t abortFlag = 0, abortFlagDev = 0;
+  comm_->abortFlag = job_->abortFlag = &abortFlag;
+  comm_->abortFlagDev = job_->abortFlagDev = &abortFlagDev;
+  comm_->preconnectNext = nullptr;
+  ncclGroupCommPreconnectHead = comm_.get();
+  ScopedHook p2pSetup(g_ncclTransportP2pSetup,
+                      [](struct ncclComm*, struct ncclTopoGraph*, int, bool*) { return ncclSuccess; });
+
+  ncclSimInfo_t simInfo = NCCL_SIM_INFO_INITIALIZER;
+
+  EXPECT_EQ(ncclInProgress, ncclGroupEndInternal(&simInfo));
+  ASSERT_NE(nullptr, comm_->groupJob);
+  EXPECT_EQ(ncclSuccess, ncclGroupJobComplete(comm_->groupJob));
+  comm_->groupJob = nullptr;
+  EXPECT_EQ(0, p2pSetup.calls);
+}
+
 // Multi-rank symmetric task prep must defer until every local comm has enqueued its job;
 // running the first inline can block in bootstrap consensus before its siblings enter it.
 TEST_F(GroupEndInternalTest, MultiRankSymmetricCommEnqueuesAsyncJob) {

@@ -51,6 +51,8 @@ struct ncclGroupJob {
   ncclResult_t groupError;
   bool abortFlag;
   struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next> asyncJobs;
+  bool simulate;
+  ncclSimInfo_t simInfo;
 };
 
 ncclResult_t ncclCollPreconnect(struct ncclComm* comm, bool* algoNeedConnect);
