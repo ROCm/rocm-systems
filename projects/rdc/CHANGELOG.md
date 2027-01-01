@@ -346,6 +346,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`GPU_UTIL` and `GPU_MM_DEC_UTIL` of a partition `gS.P`, as in `rdci dmon -i g0.1` or in a group, are that partition's own utilization.**
   - With recent GPU drivers in a partition mode other than SPX, partition 0 reported the whole GPU's utilization and the other partitions reported none. A partition whose own utilization cannot be read now reports none, as on MI450 GPUs with an AMD SMI that does not report per-partition busy values.
 
+- **`find_package(rdc <version>)` checks the installed RDC version**.
+  - `rdc-config-version.cmake` set an empty version, so a versioned `find_package(rdc)` request always failed as too old.
+
 ## RDC 1.5.0 for ROCm 10.3.0
 
 ### Changed
