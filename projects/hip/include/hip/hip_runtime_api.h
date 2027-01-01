@@ -5800,6 +5800,7 @@ hipError_t hipGetProcAddress(const char* symbol, void** pfn, int hipVersion, uin
  *  @param[in]   sizeBytes  size in bytes to copy
  *  @param[in]   offset  offset in bytes from start of symbole
  *  @param[in]   kind  type of memory transfer
+ *                     hipMemcpyDefault is accepted and infers the direction from the pointers.
  *
  *  @returns #hipSuccess, #hipErrorInvalidValue
  *
@@ -5816,6 +5817,7 @@ hipError_t hipMemcpyToSymbol(const void* symbol, const void* src, size_t sizeByt
  *  @param[in]   sizeBytes  size in bytes to copy
  *  @param[in]   offset  offset in bytes from start of symbole
  *  @param[in]   kind  type of memory transfer
+ *                     hipMemcpyDefault is accepted and infers the direction from the pointers.
  *  @param[in]   stream  stream identifier
  *
  *  @returns #hipSuccess, #hipErrorInvalidValue
@@ -5832,6 +5834,7 @@ hipError_t hipMemcpyToSymbolAsync(const void* symbol, const void* src, size_t si
  *  @param[in]   sizeBytes  Size in bytes to copy
  *  @param[in]   offset  Offset in bytes from the start of symbole
  *  @param[in]   kind  Type of memory transfer
+ *                     hipMemcpyDefault is accepted and infers the direction from the pointers.
  *
  *  @returns #hipSuccess, #hipErrorInvalidValue
  *
@@ -5848,6 +5851,7 @@ hipError_t hipMemcpyFromSymbol(void* dst, const void* symbol, size_t sizeBytes,
  *  @param[in]   sizeBytes  size in bytes to copy
  *  @param[in]   offset  offset in bytes from the start of symbole
  *  @param[in]   kind  type of memory transfer
+ *                     hipMemcpyDefault is accepted and infers the direction from the pointers.
  *  @param[in]   stream  stream identifier
  *
  *  @returns #hipSuccess, #hipErrorInvalidValue

@@ -93,6 +93,101 @@ HIP_TEST_CASE(Unit_hipMemcpyFromToSymbol_Negative) {
 }
 
 /*
+ * Test verifies hipMemcpy[To/From]Symbol[Async] with hipMemcpyDefault, which CUDA accepts for
+ * these APIs. The direction is inferred from the pointer, so both host and device buffers work.
+ */
+HIP_TEST_CASE(Unit_hipMemcpyToFromSymbol_DefaultKind) {
+  constexpr size_t size{10};
+  int set[size] = {7, 1, 7, 1, 7, 1, 7, 1, 7, 1};
+  int result[size] = {0};
+  int* dev_buf{nullptr};
+  HIP_CHECK(hipMalloc(&dev_buf, sizeof(int) * size));
+
+  SECTION("Host buffers, sync") {
+    hipError_t memcpy_err = hipSuccess;
+    BEGIN_CAPTURE_SYNC(memcpy_err, false);
+    HIP_CHECK_ERROR(
+        hipMemcpyToSymbol(HIP_SYMBOL(devSymbol), set, sizeof(int) * size, 0, hipMemcpyDefault),
+        memcpy_err);
+    HIP_CHECK_ERROR(
+        hipMemcpyFromSymbol(result, HIP_SYMBOL(devSymbol), sizeof(int) * size, 0, hipMemcpyDefault),
+        memcpy_err);
+    END_CAPTURE_SYNC(memcpy_err);
+    if (memcpy_err == hipSuccess) {
+      for (size_t i = 0; i < size; i++) {
+        REQUIRE(result[i] == set[i]);
+      }
+    }
+  }
+
+  SECTION("Device buffers, sync") {
+    HIP_CHECK(hipMemcpy(dev_buf, set, sizeof(int) * size, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpyToSymbol(HIP_SYMBOL(constSymbol), dev_buf, sizeof(int) * size, 0,
+                                hipMemcpyDefault));
+    HIP_CHECK(hipMemset(dev_buf, 0, sizeof(int) * size));
+    HIP_CHECK(hipMemcpyFromSymbol(dev_buf, HIP_SYMBOL(constSymbol), sizeof(int) * size, 0,
+                                  hipMemcpyDefault));
+    HIP_CHECK(hipMemcpy(result, dev_buf, sizeof(int) * size, hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < size; i++) {
+      REQUIRE(result[i] == set[i]);
+    }
+  }
+
+  SECTION("Host and device buffers, async") {
+    hipStream_t stream{nullptr};
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipMemcpyToSymbolAsync(HIP_SYMBOL(devSymbol), set, sizeof(int) * size, 0,
+                                     hipMemcpyDefault, stream));
+    HIP_CHECK(hipMemcpyFromSymbolAsync(dev_buf, HIP_SYMBOL(devSymbol), sizeof(int) * size, 0,
+                                       hipMemcpyDefault, stream));
+    HIP_CHECK(hipMemcpyToSymbolAsync(HIP_SYMBOL(constSymbol), dev_buf, sizeof(int) * size, 0,
+                                     hipMemcpyDefault, stream));
+    HIP_CHECK(hipMemcpyFromSymbolAsync(result, HIP_SYMBOL(constSymbol), sizeof(int) * size, 0,
+                                       hipMemcpyDefault, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipStreamDestroy(stream));
+    for (size_t i = 0; i < size; i++) {
+      REQUIRE(result[i] == set[i]);
+    }
+  }
+
+  // The async entry points run STREAM_CAPTURE before their direction check, so a
+  // capturing stream reaches capturehipMemcpy{To,From}SymbolAsync instead. Those
+  // have their own direction validation, and hipMemcpyDefault has to be accepted
+  // there too or the same call succeeds outside capture and fails inside it.
+  SECTION("Host and device buffers, async under stream capture") {
+    hipStream_t stream{nullptr};
+    hipGraph_t graph{nullptr};
+    hipGraphExec_t graph_exec{nullptr};
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    // End the capture before asserting on these. hipStreamCaptureModeGlobal makes a
+    // leaked capture poison unrelated allocations process-wide, so a HIP_CHECK that
+    // throws out of the capture would take later test cases down with it.
+    const hipError_t to_err = hipMemcpyToSymbolAsync(HIP_SYMBOL(devSymbol), set,
+                                                     sizeof(int) * size, 0,
+                                                     hipMemcpyDefault, stream);
+    const hipError_t from_err = hipMemcpyFromSymbolAsync(result, HIP_SYMBOL(devSymbol),
+                                                         sizeof(int) * size, 0,
+                                                         hipMemcpyDefault, stream);
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    HIP_CHECK(to_err);
+    HIP_CHECK(from_err);
+    HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipGraphExecDestroy(graph_exec));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipStreamDestroy(stream));
+    for (size_t i = 0; i < size; i++) {
+      REQUIRE(result[i] == set[i]);
+    }
+  }
+
+  HIP_CHECK(hipFree(dev_buf));
+}
+
+/*
  * Test Verifies hipMemcpyToSymbol/hipMemcpyFromSymbol and Async Variants for simple use case
  * For single valuea To and From Symbol
  * For Array Values To and From Symbol
