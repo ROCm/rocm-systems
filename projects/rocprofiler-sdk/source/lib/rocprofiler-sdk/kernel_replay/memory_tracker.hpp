@@ -95,6 +95,28 @@ allocations_match(hsa_agent_t          agent,
                   const tracked_map_t& expected,
                   const tracked_map_t& locked_inventory);
 
+// Side inventory of live GPU-owned fine-grained / uncached device VRAM allocations (non-kernarg,
+// non-executable), such as RCCL P2P channel head/tail and ring buffers allocated via
+// hipDeviceMallocUncached / hipDeviceMallocFinegrained. Kept separate from inventory() so standard
+// single-GPU kernel replay is unaffected while host range replay can snapshot and rewind both
+// coarse-grained and fine-grained GPU VRAM in lockstep.
+//
+// Lock ordering: always acquire inventory() before fine_grained_device_inventory().
+alloc_map_t
+snap_fine_grained_device_inventory(hsa_agent_t agent);
+
+tracked_map_t
+snap_fine_grained_allocation_identity(hsa_agent_t agent);
+
+bool
+fine_grained_allocations_match(hsa_agent_t agent, const tracked_map_t& expected);
+
+rocprofiler::common::Synchronized<tracked_map_t>&
+fine_grained_device_inventory();
+
+uint64_t
+fine_grained_inventory_generation();
+
 // Side inventory of live pool allocations that carried HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG and are
 // otherwise trackable (coarse device VRAM). The main inventory never records those pointers -- the
 // flag is shared by HIP kernarg pools and profiler buffers, which must not be snapshotted -- but a

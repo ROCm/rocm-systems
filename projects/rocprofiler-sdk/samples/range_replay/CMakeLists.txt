@@ -136,3 +136,40 @@ add_roctx_range_replay_sample(range-replay-roctx ENVIRONMENT
 # roctxRangePushA and is never replayed even when a range-replay tool is loaded.
 add_roctx_range_replay_sample(range-replay-roctx-disabled COMPILE_DEFINITIONS
                               ROCTX_DISABLE_RANGE_REPLAY ENVIRONMENT "RR_EXPECT_REPLAY=0")
+
+# Optional RCCL multi-GPU function-based ROCTx range-replay sample (built only when RCCL
+# is installed so builds without RCCL continue to succeed).
+find_package(rccl QUIET CONFIG)
+if(rccl_FOUND)
+    set_source_files_properties(rccl_roctx_main.cpp PROPERTIES LANGUAGE HIP)
+
+    add_library(range-replay-rccl-roctx-client SHARED)
+    target_sources(range-replay-rccl-roctx-client PRIVATE rccl_roctx_client.cpp
+                                                          client.hpp)
+    target_link_libraries(
+        range-replay-rccl-roctx-client
+        PRIVATE rocprofiler-sdk::rocprofiler-sdk rocprofiler-sdk::samples-build-flags
+                rocprofiler-sdk::samples-common-library)
+
+    add_executable(range-replay-rccl-roctx)
+    target_sources(range-replay-rccl-roctx PRIVATE rccl_roctx_main.cpp)
+    target_link_libraries(
+        range-replay-rccl-roctx
+        PRIVATE rocprofiler-sdk-roctx::rocprofiler-sdk-roctx roc::rccl
+                rocprofiler-sdk::samples-build-flags Threads::Threads)
+    add_dependencies(range-replay-rccl-roctx range-replay-rccl-roctx-client)
+
+    rocprofiler_samples_get_preload_env(RCCL_PRELOAD_ENV range-replay-rccl-roctx-client)
+    rocprofiler_samples_get_ld_library_path_env(
+        RCCL_LIBRARY_PATH_ENV range-replay-rccl-roctx-client
+        rocprofiler-sdk-roctx::rocprofiler-sdk-roctx-shared-library)
+    set(_rccl_env ${RCCL_PRELOAD_ENV} ${RCCL_LIBRARY_PATH_ENV}
+                  "ROCPROFILER_RANGE_REPLAY_VERIFY=1" "NCCL_CUMEM_ENABLE=0")
+
+    add_test(NAME range-replay-rccl-roctx COMMAND $<TARGET_FILE:range-replay-rccl-roctx>)
+    set_tests_properties(
+        range-replay-rccl-roctx
+        PROPERTIES TIMEOUT 180 LABELS "samples;range-replay;rccl" ENVIRONMENT
+                   "${_rccl_env}" FAIL_REGULAR_EXPRESSION
+                   "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+endif()

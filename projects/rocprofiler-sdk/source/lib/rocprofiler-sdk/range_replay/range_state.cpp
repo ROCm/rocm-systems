@@ -41,8 +41,13 @@
 #include <csetjmp>
 #include <cstring>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__)
+#    include <pthread.h>
+#endif
 
 namespace rocprofiler
 {
@@ -150,6 +155,14 @@ fold_external_decline(range_context_t& ctx)
     const auto reason = ctx.external->reason.load(std::memory_order_relaxed);
     if(reason != ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED)
         ctx.record.decline(static_cast<rocprofiler_range_replay_status_t>(reason));
+    const auto attributed =
+        ctx.external->attributed_dispatches.exchange(0, std::memory_order_relaxed);
+    if(attributed > 0) ctx.record.count_dispatches(attributed);
+    if(ctx.agent_id.handle == 0)
+    {
+        const auto attr_agent = ctx.external->attributed_agent_id.load(std::memory_order_relaxed);
+        if(attr_agent != 0) ctx.agent_id.handle = attr_agent;
+    }
 }
 
 bool
@@ -298,18 +311,117 @@ note_submission(const hsa::Queue&              queue,
     ctx->record.count_dispatches(dispatches);
 }
 
-void note_foreign_dispatch(uint64_t)
+bool
+is_rccl_kernel_name(std::string_view name)
+{
+    if(name.empty()) return false;
+    return name.find("ncclDevKernel_") != std::string_view::npos ||
+           name.find("ncclSymkRun_") != std::string_view::npos ||
+           name.find("ncclSymkDevKernel") != std::string_view::npos ||
+           name.find("ncclGenkRun_") != std::string_view::npos ||
+           name.find("ncclGenkDevKernel") != std::string_view::npos ||
+           name.find("oneRankReduce") != std::string_view::npos ||
+           name.find("ncclCeLocalReduce") != std::string_view::npos ||
+           name.find("mscclKernel") != std::string_view::npos;
+}
+
+bool
+is_rccl_thread_name(std::string_view name)
+{
+    if(name.empty()) return false;
+    constexpr std::string_view prefixes[] = {
+        "NCCL Progress",
+        "NCCL Service",
+        "NCCL UDS Svc",
+        "NCCL RMA PPrg",
+        "NCCL GIN P",
+        "RCCL ",
+    };
+    for(const auto prefix : prefixes)
+    {
+        if(name.size() >= prefix.size() && name.compare(0, prefix.size(), prefix) == 0) return true;
+    }
+    return false;
+}
+
+bool
+is_rccl_internal_thread()
+{
+#if defined(__linux__)
+    char name[64] = {};
+    if(pthread_getname_np(pthread_self(), name, sizeof(name)) == 0)
+        return is_rccl_thread_name(name);
+#endif
+    return false;
+}
+
+void
+enter_rccl_api_scope()
+{
+    if(!any_range_open()) return;
+    auto* ctx = current_range();
+    if(ctx == nullptr || !ctx->host.enabled || !ctx->external) return;
+    ctx->external->rccl_seen.store(true, std::memory_order_release);
+    ctx->external->rccl_api_depth.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void
+exit_rccl_api_scope()
+{
+    if(!any_range_open()) return;
+    auto* ctx = current_range();
+    if(ctx == nullptr || !ctx->host.enabled || !ctx->external) return;
+    auto cur = ctx->external->rccl_api_depth.load(std::memory_order_relaxed);
+    while(cur > 0 && !ctx->external->rccl_api_depth.compare_exchange_weak(
+                         cur, cur - 1, std::memory_order_acq_rel, std::memory_order_relaxed))
+    {}
+}
+
+void
+note_foreign_dispatch(uint64_t agent_key, bool rccl_attributed, size_t dispatch_count)
 {
     if(!any_range_open()) return;
 
-    const auto tid = common::get_tid();
+    const auto tid           = common::get_tid();
+    auto       checked_rccl  = false;
+    auto       rccl_internal = false;
+
     registry().rlock([&](const registry_t& entries) {
         for(const auto& entry : entries)
         {
             if(!entry.host || entry.thread_id == tid) continue;
-            if(entry.external)
-                publish_external_decline(*entry.external,
-                                         ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
+            if(!entry.external) continue;
+
+            const bool active_rccl_scope =
+                entry.external->rccl_api_depth.load(std::memory_order_acquire) > 0;
+            const bool range_has_rccl =
+                active_rccl_scope || entry.external->rccl_seen.load(std::memory_order_acquire);
+
+            if(range_has_rccl)
+            {
+                if(!checked_rccl)
+                {
+                    rccl_internal = is_rccl_internal_thread();
+                    checked_rccl  = true;
+                }
+                if(rccl_internal || (rccl_attributed && active_rccl_scope))
+                {
+                    if(dispatch_count > 0 &&
+                       entry.external->pass_zero.load(std::memory_order_relaxed))
+                    {
+                        entry.external->attributed_dispatches.fetch_add(dispatch_count,
+                                                                        std::memory_order_relaxed);
+                        auto expected = uint64_t{0};
+                        if(agent_key != 0)
+                            entry.external->attributed_agent_id.compare_exchange_strong(
+                                expected, agent_key, std::memory_order_relaxed);
+                    }
+                    continue;
+                }
+            }
+
+            publish_external_decline(*entry.external,
+                                     ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
         }
     });
 }
@@ -318,7 +430,10 @@ void note_device_write(uint64_t)
 {
     if(!any_range_open()) return;
 
-    const auto tid = common::get_tid();
+    const auto tid           = common::get_tid();
+    auto       checked_rccl  = false;
+    auto       rccl_internal = false;
+
     registry().rlock([&](const registry_t& entries) {
         for(const auto& entry : entries)
         {
@@ -329,9 +444,28 @@ void note_device_write(uint64_t)
                     entry.external->owning_device_writes.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            if(entry.external)
-                publish_external_decline(*entry.external,
-                                         ROCPROFILER_RANGE_REPLAY_STATUS_MEMORY_COPY_IN_RANGE);
+            if(!entry.external) continue;
+
+            const bool active_rccl_scope =
+                entry.external->rccl_api_depth.load(std::memory_order_acquire) > 0;
+            const bool range_has_rccl =
+                active_rccl_scope || entry.external->rccl_seen.load(std::memory_order_acquire);
+            if(range_has_rccl)
+            {
+                if(!checked_rccl)
+                {
+                    rccl_internal = is_rccl_internal_thread();
+                    checked_rccl  = true;
+                }
+                if(rccl_internal || active_rccl_scope)
+                {
+                    entry.external->owning_device_writes.fetch_add(1, std::memory_order_relaxed);
+                    continue;
+                }
+            }
+
+            publish_external_decline(*entry.external,
+                                     ROCPROFILER_RANGE_REPLAY_STATUS_MEMORY_COPY_IN_RANGE);
         }
     });
 }

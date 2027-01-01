@@ -194,7 +194,8 @@ state_digests(const host_range_state_t& host, std::vector<digest::region_digests
     out.clear();
     for(const auto& agent : host.agents)
     {
-        const auto snapshot = kernel_replay::memory_snapshot::snap(agent.hsa_agent);
+        const auto snapshot = kernel_replay::memory_snapshot::snap(
+            agent.hsa_agent, /*include_fine_grained_device=*/true);
         if(!snapshot.complete()) return false;
         out.emplace_back(snapshot_digests(snapshot));
     }
@@ -237,7 +238,9 @@ bool
 allocations_unchanged(const host_range_state_t& host)
 {
     return std::all_of(host.agents.begin(), host.agents.end(), [](const auto& agent) {
-        return kernel_replay::memory_tracker::allocations_match(agent.hsa_agent, agent.tracked);
+        return kernel_replay::memory_tracker::allocations_match(agent.hsa_agent, agent.tracked) &&
+               kernel_replay::memory_tracker::fine_grained_allocations_match(
+                   agent.hsa_agent, agent.tracked_fine_grained);
     });
 }
 
@@ -302,27 +305,35 @@ restore_entry_state(range_context_t& ctx)
     const auto& host = ctx.host;
     // The caller holds every agent's writer lock, taken after its final fence, through this
     // restore. Frees do not take those locks. Validate every agent before the first copy and keep
-    // the inventory read-locked across all copies so a free/reallocation cannot reuse an entry
-    // address.
+    // both coarse and fine-grained inventories read-locked (in canonical order) across all copies
+    // so a free/reallocation cannot reuse an entry address.
     return kernel_replay::memory_tracker::inventory().rlock([&](const auto& inventory) {
-        fold_external_decline(ctx);
-        if(!ctx.record.eligible()) return ctx.record.status();
-        for(const auto& agent : host.agents)
-            if(!kernel_replay::memory_tracker::allocations_match(
-                   agent.hsa_agent, agent.tracked, inventory))
-                return ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE;
+        return kernel_replay::memory_tracker::fine_grained_device_inventory().rlock(
+            [&](const auto& fine_inventory) {
+                fold_external_decline(ctx);
+                if(!ctx.record.eligible()) return ctx.record.status();
+                for(const auto& agent : host.agents)
+                {
+                    if(!kernel_replay::memory_tracker::allocations_match(
+                           agent.hsa_agent, agent.tracked, inventory) ||
+                       !kernel_replay::memory_tracker::allocations_match(
+                           agent.hsa_agent, agent.tracked_fine_grained, fine_inventory))
+                        return ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE;
+                }
 
-        for(const auto& agent : host.agents)
-        {
-            ROCP_FATAL_IF(!kernel_replay::memory_snapshot::restore(agent.snapshot, inventory))
-                << fmt::format(
-                       "range replay: host replay could not restore the range-entry snapshot of "
-                       "agent {} (partial host->device copy); aborting rather than re-running the "
-                       "range over corrupted device memory",
-                       agent.agent_id.handle);
-        }
-        restore_regions(host.regions);
-        return ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED;
+                for(const auto& agent : host.agents)
+                {
+                    ROCP_FATAL_IF(!kernel_replay::memory_snapshot::restore(
+                        agent.snapshot, inventory, fine_inventory))
+                        << fmt::format(
+                               "range replay: host replay could not restore the range-entry "
+                               "snapshot of agent {} (partial host->device copy); aborting rather "
+                               "than re-running the range over corrupted device memory",
+                               agent.agent_id.handle);
+                }
+                restore_regions(host.regions);
+                return ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED;
+            });
     });
 }
 }  // namespace
@@ -425,10 +436,15 @@ try
     auto device_bytes = size_t{0};
     for(auto& agent : host.agents)
     {
-        agent.tracked  = kernel_replay::memory_tracker::snap_allocation_identity(agent.hsa_agent);
-        agent.snapshot = kernel_replay::memory_snapshot::snap(agent.hsa_agent);
+        agent.tracked = kernel_replay::memory_tracker::snap_allocation_identity(agent.hsa_agent);
+        agent.tracked_fine_grained =
+            kernel_replay::memory_tracker::snap_fine_grained_allocation_identity(agent.hsa_agent);
+        agent.snapshot = kernel_replay::memory_snapshot::snap(agent.hsa_agent,
+                                                              /*include_fine_grained_device=*/true);
         if(!agent.snapshot.complete() ||
-           !kernel_replay::memory_tracker::allocations_match(agent.hsa_agent, agent.tracked))
+           !kernel_replay::memory_tracker::allocations_match(agent.hsa_agent, agent.tracked) ||
+           !kernel_replay::memory_tracker::fine_grained_allocations_match(
+               agent.hsa_agent, agent.tracked_fine_grained))
         {
             ROCP_WARNING << fmt::format(
                 "range replay: host replay snapshot of agent {} failed (memory pressure or copy "
@@ -495,9 +511,8 @@ track_region(range_context_t& ctx, void* ptr, size_t size)
 step_result_t
 finish_pass(range_context_t& ctx)
 {
-    auto&      host           = ctx.host;
-    const auto pass           = host.pass;
-    const auto dispatch_count = static_cast<uint64_t>(ctx.record.observed_dispatch_count());
+    auto&      host = ctx.host;
+    const auto pass = host.pass;
 
     // The pass's GPU tail belongs to the pass: its records are emitted before PASS exit, and the
     // checks below see settled memory. The writer locks are taken just before the restore. A tail
@@ -506,6 +521,10 @@ finish_pass(range_context_t& ctx)
     const auto deadline = hsa::replay_deadline_t{ctx.host.fence_budget};
     const auto epochs   = submit_epochs(host);
     if(host.snapshot_taken) fence_all(ctx, deadline);
+    // Fold attributed helper-thread dispatches (e.g. RCCL group-launch workers) and any external
+    // decline published during the pass before reading dispatch_count and agent_id.
+    fold_external_decline(ctx);
+    const auto dispatch_count = static_cast<uint64_t>(ctx.record.observed_dispatch_count());
     // Writes the application made during the pass are already in this count. A tool callback that
     // copies afterwards moves it, and that copy is not waited on by the compute-queue fence.
     const auto writes_at_fence =
@@ -643,7 +662,8 @@ finish_pass(range_context_t& ctx)
 
     // Visible to the PASS enter callback. Leaving it at the previous pass made that callback's
     // dispatches count as pass 0 and made host_track_memory capture regions on a re-executed pass.
-    host.pass       = next;
+    host.pass = next;
+    if(ctx.external) ctx.external->pass_zero.store(false, std::memory_order_relaxed);
     host.pass_state = pass_context_state_t{};
     execute_pass_phase_enter(ctx.plan,
                              next,

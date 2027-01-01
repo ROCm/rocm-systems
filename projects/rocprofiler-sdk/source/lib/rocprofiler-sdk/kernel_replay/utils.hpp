@@ -38,16 +38,19 @@ namespace memory_tracker
 // Per-allocation properties resolved from a single hsa_amd_pointer_info query.
 struct alloc_query_t
 {
-    hsa_agent_t agent = {.handle = 0};  // owning (preferred-access) agent, for per-agent scoping
-    bool        trackable = false;      // coarse-grained device VRAM, excluding kernarg
+    hsa_agent_t agent               = {.handle = 0};  // owning (preferred-access) agent
+    bool        trackable           = false;  // coarse-grained device VRAM, excluding kernarg
+    bool        fine_grained_device = false;  // fine-grained / uncached GPU VRAM (e.g., RCCL)
 };
 
 // Classify a pointer via hsa_amd_pointer_info. Used by the allocation interceptor to decide what to
-// record, and by tests to confirm the exclusions hold. We snapshot only coarse-grained device
-// (VRAM) memory:
+// record, and by tests to confirm the exclusions hold.
 //  - kernarg is excluded because it holds kernel pointer arguments; a torn/stale restore of it
 //    faults the GPU -- this is the primary reason snap/restore must not touch it.
-//  - fine-grained / host memory is out of scope (and precarious to restore).
+//  - trackable covers coarse-grained device VRAM.
+//  - fine_grained_device covers GPU-owned fine-grained / uncached device VRAM (such as RCCL's P2P
+//    channel rings and head/tail counters), kept in a side inventory and snapshotted when requested
+//    (host range replay). Host-pinned (CPU-owned) memory is excluded from both.
 // agentOwner additionally lets snapshots be scoped to the replaying agent.
 alloc_query_t
 query_alloc(void* ptr);

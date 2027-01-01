@@ -68,6 +68,17 @@ generation_counter()
             uint64_t{0});
     return *_v;
 }
+
+std::atomic<uint64_t>&
+fine_grained_generation_counter()
+{
+    struct fine_grained_generation_tag
+    {};
+    static auto*& _v =
+        rocprofiler::common::static_object<std::atomic<uint64_t>,
+                                           fine_grained_generation_tag>::construct(uint64_t{0});
+    return *_v;
+}
 }  // namespace
 
 // Tracked allocations. The map and its lock are bundled in a Synchronized wrapper so every access
@@ -94,6 +105,22 @@ void
 note_inventory_change()
 {
     generation_counter().fetch_add(1, std::memory_order_relaxed);
+}
+
+common::Synchronized<tracked_map_t>&
+fine_grained_device_inventory()
+{
+    struct fine_grained_device_tag
+    {};
+    static auto*& _v = common::static_object<common::Synchronized<tracked_map_t>,
+                                             fine_grained_device_tag>::construct();
+    return *_v;
+}
+
+uint64_t
+fine_grained_inventory_generation()
+{
+    return fine_grained_generation_counter().load(std::memory_order_relaxed);
 }
 
 common::Synchronized<tracked_map_t>&
@@ -142,9 +169,13 @@ record_unsupported_executable(void* ptr, size_t size)
 struct retired_alloc_t
 {
     std::optional<alloc_info_t> tracked{};
+    std::optional<alloc_info_t> fine_grained{};
     std::optional<alloc_info_t> unsupported{};
 
-    bool any() const { return tracked.has_value() || unsupported.has_value(); }
+    bool any() const
+    {
+        return tracked.has_value() || fine_grained.has_value() || unsupported.has_value();
+    }
 };
 
 retired_alloc_t
@@ -159,6 +190,14 @@ retire_recorded_alloc(void* ptr)
         out.tracked = itr->second;
         _map.erase(itr);
         return true;
+    });
+    fine_grained_device_inventory().wlock([&](auto& _map) {
+        if(auto itr = _map.find(ptr); itr != _map.end())
+        {
+            out.fine_grained = itr->second;
+            _map.erase(itr);
+            fine_grained_generation_counter().fetch_add(1, std::memory_order_relaxed);
+        }
     });
     unsupported_executable_inventory().wlock([&](auto& _map) {
         if(auto itr = _map.find(ptr); itr != _map.end())
@@ -179,6 +218,11 @@ reinstate_recorded_alloc(void* ptr, const retired_alloc_t& prev)
         modify_inventory([&](auto& _map) {
             _map[ptr] = *prev.tracked;
             return true;
+        });
+    if(prev.fine_grained)
+        fine_grained_device_inventory().wlock([&](auto& _map) {
+            _map[ptr] = *prev.fine_grained;
+            fine_grained_generation_counter().fetch_add(1, std::memory_order_relaxed);
         });
     if(prev.unsupported)
         unsupported_executable_inventory().wlock(
@@ -269,11 +313,21 @@ record_alloc(void* ptr, size_t size)
     if(registration::get_fini_status() > 0) return;
 
     const auto q = query_alloc(ptr);
-    if(!q.trackable) return;  // skip kernarg / host / fine-grained memory
-    modify_inventory([&](auto& _map) {
-        _map[ptr] = alloc_info_t{size, q.agent, next_allocation_lifetime()};
-        return true;
-    });
+    if(q.trackable)
+    {
+        modify_inventory([&](auto& _map) {
+            _map[ptr] = alloc_info_t{size, q.agent, next_allocation_lifetime()};
+            return true;
+        });
+        return;
+    }
+    if(q.fine_grained_device)
+    {
+        fine_grained_device_inventory().wlock([&](auto& _map) {
+            _map[ptr] = alloc_info_t{size, q.agent, next_allocation_lifetime()};
+            fine_grained_generation_counter().fetch_add(1, std::memory_order_relaxed);
+        });
+    }
 }
 
 void
@@ -281,6 +335,10 @@ record_free(void* ptr)
 {
     if(registration::get_fini_status() > 0) return;
     modify_inventory([ptr](auto& _map) { return _map.erase(ptr) > 0; });
+    fine_grained_device_inventory().wlock([ptr](auto& _map) {
+        if(_map.erase(ptr) > 0)
+            fine_grained_generation_counter().fetch_add(1, std::memory_order_relaxed);
+    });
     unsupported_executable_inventory().wlock([ptr](auto& _map) { _map.erase(ptr); });
 }
 
@@ -295,6 +353,41 @@ snap_inventory(hsa_agent_t agent)
             if(info.agent == agent) out.emplace(ptr, info.size);
     });
     return out;
+}
+
+alloc_map_t
+snap_fine_grained_device_inventory(hsa_agent_t agent)
+{
+    if(registration::get_fini_status() > 0) return {};
+
+    alloc_map_t out{};
+    fine_grained_device_inventory().rlock([&](const auto& _map) {
+        for(const auto& [ptr, info] : _map)
+            if(info.agent == agent) out.emplace(ptr, info.size);
+    });
+    return out;
+}
+
+tracked_map_t
+snap_fine_grained_allocation_identity(hsa_agent_t agent)
+{
+    if(registration::get_fini_status() > 0) return {};
+
+    auto out = tracked_map_t{};
+    fine_grained_device_inventory().rlock([&](const auto& map) {
+        for(const auto& [ptr, info] : map)
+            if(info.agent == agent) out.emplace(ptr, info);
+    });
+    return out;
+}
+
+bool
+fine_grained_allocations_match(hsa_agent_t agent, const tracked_map_t& expected)
+{
+    if(registration::get_fini_status() > 0) return expected.empty();
+
+    return fine_grained_device_inventory().rlock(
+        [&](const auto& map) { return allocations_match(agent, expected, map); });
 }
 
 alloc_map_t
