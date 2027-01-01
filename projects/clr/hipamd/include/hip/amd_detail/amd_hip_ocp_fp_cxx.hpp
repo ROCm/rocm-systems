@@ -35,7 +35,7 @@ struct __hipext_ocp_fp8_e4m3 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -56,7 +56,7 @@ struct __hipext_ocp_fp8_e4m3 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -79,7 +79,7 @@ struct __hipext_ocp_fp8_e4m3 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -103,7 +103,7 @@ struct __hipext_ocp_fp8_e4m3 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -127,7 +127,7 @@ struct __hipext_ocp_fp8_e4m3 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -201,7 +201,7 @@ struct __hipext_ocp_fp8_e5m2 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -222,7 +222,7 @@ struct __hipext_ocp_fp8_e5m2 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -245,7 +245,7 @@ struct __hipext_ocp_fp8_e5m2 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -269,7 +269,7 @@ struct __hipext_ocp_fp8_e5m2 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -293,7 +293,7 @@ struct __hipext_ocp_fp8_e5m2 {
     __x = u.fp8[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8_storage_t[4]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8_storage_t[4]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8_storage_t fp8[4];
@@ -367,7 +367,7 @@ struct __hipext_ocp_fp8x2_e4m3 {
     __x = u.fp8x2[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8x2_storage_t fp8x2[2];
@@ -394,7 +394,7 @@ struct __hipext_ocp_fp8x2_e4m3 {
     __x = u.fp8x2[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8x2_storage_t fp8x2[2];
@@ -423,7 +423,7 @@ struct __hipext_ocp_fp8x2_e4m3 {
     __x = u.fp8x2[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8x2_storage_t fp8x2[2];
@@ -447,7 +447,7 @@ struct __hipext_ocp_fp8x2_e4m3 {
     __x = u.fp8x2[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8x2_storage_t fp8x2[2];
@@ -539,7 +539,7 @@ struct __hipext_ocp_fp8x2_e5m2 {
     __x = u.fp8x2[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8x2_storage_t fp8x2[2];
@@ -566,7 +566,7 @@ struct __hipext_ocp_fp8x2_e5m2 {
     __x = u.fp8x2[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8x2_storage_t fp8x2[2];
@@ -594,7 +594,7 @@ struct __hipext_ocp_fp8x2_e5m2 {
     __x = u.fp8x2[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8x2_storage_t fp8x2[2];
@@ -618,7 +618,7 @@ struct __hipext_ocp_fp8x2_e5m2 {
     __x = u.fp8x2[0];
 #else
     using namespace fcbx;
-    static_assert(sizeof(uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
+    static_assert(sizeof(__hip_uint32_t) == sizeof(__amd_fp8x2_storage_t[2]));
     union {
       __hip_uint32_t ui32;
       __amd_fp8x2_storage_t fp8x2[2];
