@@ -29,7 +29,8 @@ hipFile is delivered as part of `TheRock <https://github.com/ROCm/TheRock>`_. Th
 
    .. grid-item-card:: Conceptual
 
-      * :doc:`AMD Infinity Storage <conceptual/amd-infinity-storage>`
+      * :doc:`AMD Infinity Storage (AIS) <conceptual/amd-infinity-storage>`
+      * :doc:`AIS partner integration <conceptual/ais-partner-integration>`
 
    .. grid-item-card:: How to
 

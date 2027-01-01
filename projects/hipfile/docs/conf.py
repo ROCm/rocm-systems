@@ -81,5 +81,9 @@ external_projects_current_project = "hipfile"
 # and some of those inventories don't exist, which Sphinx warns about. Load
 # only the ones the documentation links to.
 external_projects = ["rocm"]
+
+# Uncomment if you encounter rate limits when building
+#external_projects_remote_repository = ""
+
 # Generate llms.txt and llms-full.txt
 rocm_docs_generate_llms = True
