@@ -20,7 +20,7 @@
 // Helper function to run atomicXor tests for same address (single kernel)
 template <typename TestType>
 static void runAtomicXorSameAddressTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Same address " << current) {
@@ -33,7 +33,7 @@ static void runAtomicXorSameAddressTest() {
 // Helper function to run atomicXor tests for adjacent addresses (single kernel)
 template <typename TestType>
 static void runAtomicXorAdjacentAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -49,7 +49,7 @@ static void runAtomicXorAdjacentAddressesTest() {
 // Helper function to run atomicXor tests for scattered addresses (single kernel)
 template <typename TestType>
 static void runAtomicXorScatteredAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -66,7 +66,7 @@ static void runAtomicXorScatteredAddressesTest() {
 // Helper function to run atomicXor tests for same address (multiple kernels)
 template <typename TestType>
 static void runAtomicXorMultiKernelSameAddressTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Same address " << current) {
@@ -79,7 +79,7 @@ static void runAtomicXorMultiKernelSameAddressTest() {
 // Helper function to run atomicXor tests for adjacent addresses (multiple kernels)
 template <typename TestType>
 static void runAtomicXorMultiKernelAdjacentAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -95,7 +95,7 @@ static void runAtomicXorMultiKernelAdjacentAddressesTest() {
 // Helper function to run atomicXor tests for scattered addresses (multiple kernels)
 template <typename TestType>
 static void runAtomicXorMultiKernelScatteredAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));

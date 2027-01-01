@@ -27,9 +27,13 @@ definitions:
 # [TODO]
 # block_sizes:
 # [TODO]
-# iterations:
-# Number of iterations used for performance, atomic and threadfence tests
-# warmups:
+# atomics_iterations:
+# Number of times each atomics test repeats its whole body. Expensive, keep it low
+# threadfence_iterations:
+# Number of iterations used for threadfence tests. Cheap, more iterations give a race more chances to show
+# perf_iterations:
+# Number of measured iterations used for performance tests
+# perf_warmups:
 # Number of warmup iterations used for performance tests
 # cg_iterations:
 # Number of iterations used for cooperative groups sync tests
@@ -51,8 +55,10 @@ cmd_options:
   level_0:
     memory_sizes: [1K, 1M, 10M]
     block_sizes: [64, 256]
-    iterations: 100
-    warmups: 10
+    atomics_iterations: 1
+    threadfence_iterations: 100
+    perf_iterations: 5
+    perf_warmups: 5
     cg_iterations: 1
     math_accuracy_iterations: 4294967296
     math_accuracy_max_memory_percentage: 80
@@ -65,8 +71,10 @@ cmd_options:
   level_1:
     memory_sizes: [1K, 4K, 64K, 1M, 10M, 50M, 100M]
     block_sizes: [32, 64, 128, 256, 512, 1024]
-    iterations: 1000
-    warmups: 100
+    atomics_iterations: 2
+    threadfence_iterations: 1000
+    perf_iterations: 5
+    perf_warmups: 5
     cg_iterations: 1
     math_accuracy_iterations: 4294967296
     math_accuracy_max_memory_percentage: 80
@@ -79,8 +87,10 @@ cmd_options:
   level_2:
     memory_sizes: [64, 256, 1K, 4K, 16K, 64K, 256K, 1M, 10M, 50M, 100M, 500M, 1G, 2G]
     block_sizes: [32, 64, 96, 128, 192, 256, 384, 512, 768, 1024]
-    iterations: 5
-    warmups: 5
+    atomics_iterations: 5
+    threadfence_iterations: 1000
+    perf_iterations: 5
+    perf_warmups: 5
     cg_iterations: 2
     math_accuracy_iterations: 4294967296
     math_accuracy_max_memory_percentage: 80
@@ -93,8 +103,10 @@ cmd_options:
   level_3:
     memory_sizes: [100M, 1G, 2G]
     block_sizes: [256, 512, 1024]
-    iterations: 5
-    warmups: 5
+    atomics_iterations: 5
+    threadfence_iterations: 1000
+    perf_iterations: 5
+    perf_warmups: 5
     cg_iterations: 5
     math_accuracy_iterations: 4294967296
     math_accuracy_max_memory_percentage: 80
@@ -107,8 +119,10 @@ cmd_options:
   level_4:
     memory_sizes: [256M, 512M, 1G, 2G, 4G]
     block_sizes: [256, 512, 1024]
-    iterations: 10
-    warmups: 5
+    atomics_iterations: 10
+    threadfence_iterations: 1000
+    perf_iterations: 10
+    perf_warmups: 5
     cg_iterations: 5
     math_accuracy_iterations: 4294967296
     math_accuracy_max_memory_percentage: 80

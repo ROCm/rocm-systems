@@ -222,13 +222,21 @@ def generate_parameter_header(cmd_options, categories, output_path):
                 f.write("    " + ", ".join(str(s) for s in sizes) + "\n")
                 f.write("};\n\n")
             
-            # Iterations
-            if "iterations" in options:
-                f.write(f"inline constexpr int {level_name}_iterations = {options['iterations']};\n\n")
-            
-            # Warmups
-            if "warmups" in options:
-                f.write(f"inline constexpr int {level_name}_warmups = {options['warmups']};\n\n")
+            # Atomics iterations
+            if "atomics_iterations" in options:
+                f.write(f"inline constexpr int {level_name}_atomics_iterations = {options['atomics_iterations']};\n\n")
+
+            # Threadfence iterations
+            if "threadfence_iterations" in options:
+                f.write(f"inline constexpr int {level_name}_threadfence_iterations = {options['threadfence_iterations']};\n\n")
+
+            # Performance iterations
+            if "perf_iterations" in options:
+                f.write(f"inline constexpr int {level_name}_perf_iterations = {options['perf_iterations']};\n\n")
+
+            # Performance warmups
+            if "perf_warmups" in options:
+                f.write(f"inline constexpr int {level_name}_perf_warmups = {options['perf_warmups']};\n\n")
             
             # CG iterations
             if "cg_iterations" in options:
@@ -259,8 +267,10 @@ def generate_parameter_header(cmd_options, categories, output_path):
         f.write("struct LevelParameters {\n")
         f.write("    std::vector<size_t> memory_sizes;\n")
         f.write("    std::vector<int> block_sizes;\n")
-        f.write("    int iterations = 0;\n")
-        f.write("    int warmups = 0;\n")
+        f.write("    int atomics_iterations = 0;\n")
+        f.write("    int threadfence_iterations = 0;\n")
+        f.write("    int perf_iterations = 0;\n")
+        f.write("    int perf_warmups = 0;\n")
         f.write("    int cg_iterations = 0;\n")
         f.write("    uint64_t math_accuracy_iterations = 0;\n")
         f.write("    int math_accuracy_max_memory_percentage = 0;\n")
@@ -278,8 +288,10 @@ def generate_parameter_header(cmd_options, categories, output_path):
                     f"{level_name}_memory_sizes.end()),\n")
             f.write(f"        std::vector<int>({level_name}_block_sizes.begin(), "
                     f"{level_name}_block_sizes.end()),\n")
-            f.write(f"        {level_name}_iterations,\n")
-            f.write(f"        {level_name}_warmups,\n")
+            f.write(f"        {level_name}_atomics_iterations,\n")
+            f.write(f"        {level_name}_threadfence_iterations,\n")
+            f.write(f"        {level_name}_perf_iterations,\n")
+            f.write(f"        {level_name}_perf_warmups,\n")
             f.write(f"        {level_name}_cg_iterations,\n")
             f.write(f"        {level_name}_math_accuracy_iterations,\n")
             f.write(f"        {level_name}_math_accuracy_max_memory_percentage,\n")

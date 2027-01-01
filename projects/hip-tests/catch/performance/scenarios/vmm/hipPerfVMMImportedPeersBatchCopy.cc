@@ -215,8 +215,8 @@ HIP_TEST_CASE(Performance_hipMemImportFromShareableHandle_ImportedPeersBatchCopy
   HIP_CHECK(hipMalloc(&buffers.dst, chunk * num_peers));
   HIP_CHECK(hipStreamCreate(&buffers.stream));
 
-  const int warmups = TestParameterStore::instance().getWarmupsForCurrentLevel();
-  const int iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const int warmups = TestParameterStore::instance().getPerfWarmupsForCurrentLevel();
+  const int iterations = TestParameterStore::instance().getPerfIterationsForCurrentLevel();
   std::vector<double> ratios;
   for (int attempt = 0; attempt < kAttempts; ++attempt) {
     const double imported_us =

@@ -31,16 +31,18 @@ void TestParameterStore::initialize() {
     for (const auto& [levelName, params] : allParams) {
         levelMemorySizes[levelName] = params.memory_sizes;
         levelBlockSizes[levelName] = params.block_sizes;
-        levelIterations[levelName] = params.iterations;
-        levelWarmups[levelName] = params.warmups;
+        levelAtomicsIterations[levelName] = params.atomics_iterations;
+        levelThreadfenceIterations[levelName] = params.threadfence_iterations;
+        levelPerfIterations[levelName] = params.perf_iterations;
+        levelPerfWarmups[levelName] = params.perf_warmups;
         levelCgIterations[levelName] = params.cg_iterations;
         levelMathAccuracyIterations[levelName] = params.math_accuracy_iterations;
         levelMathAccuracyMaxMemoryPercentage[levelName] = params.math_accuracy_max_memory_percentage;
         levelMathMaxMemory[levelName] = params.math_max_memory;
         levelMathReductionFactor[levelName] = params.math_reduction_factor;
-        LogPrintf("[TestParameterStore] %s: %zu memory sizes, %zu block sizes, %d iterations\n",
+        LogPrintf("[TestParameterStore] %s: %zu memory sizes, %zu block sizes\n",
                   levelName.c_str(), params.memory_sizes.size(), 
-                  params.block_sizes.size(), params.iterations);
+                  params.block_sizes.size());
     }
     
     LogPrintf("[TestParameterStore] Initialization complete - %zu levels loaded\n", allParams.size());
@@ -71,9 +73,9 @@ void TestParameterStore::loadLevelConfig(const std::string& level) {
             LogPrintf("[TestParameterStore]   Block sizes: 0 (empty)\n%s", "");
         }
         
-        if (levelIterations.count(level)) {
-            LogPrintf("[TestParameterStore]   Iterations: %d\n", levelIterations.at(level));
-        }
+        LogPrintf("[TestParameterStore]   Iterations: atomics %d, threadfence %d, perf %d (warmups %d)\n",
+                  getAtomicsIterationsForCurrentLevel(), getThreadfenceIterationsForCurrentLevel(),
+                  getPerfIterationsForCurrentLevel(), getPerfWarmupsForCurrentLevel());
     } else {
         LogPrintf("[TestParameterStore] Warning: Level '%s' not found, using defaults\n", level.c_str());
     }
@@ -83,8 +85,10 @@ void TestParameterStore::clear() {
     currentTestLevel.clear();
     levelMemorySizes.clear();
     levelBlockSizes.clear();
-    levelIterations.clear();
-    levelWarmups.clear();
+    levelAtomicsIterations.clear();
+    levelThreadfenceIterations.clear();
+    levelPerfIterations.clear();
+    levelPerfWarmups.clear();
     levelCgIterations.clear();
     levelMathAccuracyIterations.clear();
     levelMathAccuracyMaxMemoryPercentage.clear();

@@ -41,7 +41,7 @@
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEMPLATE_TEST_CASE(Unit_atomicDec_Positive, unsigned int) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -87,7 +87,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_atomicDec_Positive, unsigned int) {
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEMPLATE_TEST_CASE(Unit_atomicDec_Positive_Multi_Kernel, unsigned int) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));

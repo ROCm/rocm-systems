@@ -20,7 +20,7 @@
 // Helper function to run atomicMin tests for same address (single kernel)
 template <typename TestType>
 static void runAtomicMinSameAddressTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Same address " << current) {
@@ -33,7 +33,7 @@ static void runAtomicMinSameAddressTest() {
 // Helper function to run atomicMin tests for adjacent addresses (single kernel)
 template <typename TestType>
 static void runAtomicMinAdjacentAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -49,7 +49,7 @@ static void runAtomicMinAdjacentAddressesTest() {
 // Helper function to run atomicMin tests for scattered addresses (single kernel)
 template <typename TestType>
 static void runAtomicMinScatteredAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -66,7 +66,7 @@ static void runAtomicMinScatteredAddressesTest() {
 // Helper function to run atomicMin tests for same address (multiple kernels)
 template <typename TestType>
 static void runAtomicMinMultiKernelSameAddressTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Same address " << current) {
@@ -79,7 +79,7 @@ static void runAtomicMinMultiKernelSameAddressTest() {
 // Helper function to run atomicMin tests for adjacent addresses (multiple kernels)
 template <typename TestType>
 static void runAtomicMinMultiKernelAdjacentAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -95,7 +95,7 @@ static void runAtomicMinMultiKernelAdjacentAddressesTest() {
 // Helper function to run atomicMin tests for scattered addresses (multiple kernels)
 template <typename TestType>
 static void runAtomicMinMultiKernelScatteredAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
