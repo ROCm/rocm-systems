@@ -127,10 +127,15 @@ void GDABackend::ionic_setup_parent_domain(NicDevice& nic,
 
 void* GDABackend::ionic_dv_dlopen() {
   void* dv_handle{nullptr};
-  dv_handle = dlopen("libionic.so", RTLD_LAZY);
+  /*
+   * RTLD_NODELETE: the library must never be unloaded, even by dlclose;
+   * unloading it crashes the next ibv_open_device (e.g. on rocshmem_init
+   * after rocshmem_finalize).
+   */
+  dv_handle = dlopen("libionic.so", RTLD_LAZY | RTLD_NODELETE);
   if (!dv_handle) {
     // Try hard-coded PATH
-    dv_handle = dlopen("/usr/local/lib/libionic.so", RTLD_LAZY);
+    dv_handle = dlopen("/usr/local/lib/libionic.so", RTLD_LAZY | RTLD_NODELETE);
     if (!dv_handle) {
       LOG_TRACE("Could not open libionic.so. Returning");
     }

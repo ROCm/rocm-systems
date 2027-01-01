@@ -284,10 +284,15 @@ void GDABackend::bnxt_create_qps(int sq_length) {
 
 void* GDABackend::bnxt_dv_dlopen() {
   void* dv_handle{nullptr};
-  dv_handle = dlopen("libbnxt_re.so", RTLD_LAZY);
+  /*
+   * RTLD_NODELETE: the library must never be unloaded, even by dlclose;
+   * unloading it crashes the next ibv_open_device (e.g. on rocshmem_init
+   * after rocshmem_finalize).
+   */
+  dv_handle = dlopen("libbnxt_re.so", RTLD_LAZY | RTLD_NODELETE);
   if (!dv_handle) {
     // Try hard-coded PATH
-    dv_handle = dlopen("/usr/local/lib/libbnxt_re.so", RTLD_LAZY);
+    dv_handle = dlopen("/usr/local/lib/libbnxt_re.so", RTLD_LAZY | RTLD_NODELETE);
     if (!dv_handle) {
       LOG_TRACE("Could not open libbnxt_re.so. Returning");
     }

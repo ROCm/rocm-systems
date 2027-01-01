@@ -67,6 +67,7 @@ target_sources(
     signaling_operations_tester.hpp
     workgroup_primitives.cpp
     empty_tester.cpp
+    reinit_tester.cpp
     wavefront_primitives.cpp
     flood_tester.cpp
     flood_amo_tester.cpp

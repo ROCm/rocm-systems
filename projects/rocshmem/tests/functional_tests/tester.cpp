@@ -98,6 +98,7 @@
 #endif
 
 #include "backend_bc.hpp"
+#include "reinit_tester.hpp"
 extern Backend* backend;
 
 Tester::Tester(TesterArguments args) : args(args) {
@@ -237,6 +238,10 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
   case InitTestType:
     test_name = "Init";
     testers.push_back(new EmptyTester(args));
+    break;
+  case ReinitTestType:
+    test_name = "Reinit";
+    testers.push_back(new ReinitTester(args));
     break;
   case GetTestType:
     test_name = "Blocking Gets";
