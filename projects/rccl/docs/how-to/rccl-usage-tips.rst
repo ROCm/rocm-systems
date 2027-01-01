@@ -664,3 +664,19 @@ To suspend or resume several communicators together, wrap the calls in
    ``ncclCommInitAll``, ``ncclCommSuspend`` and ``ncclCommResume`` need to be
    wrapped around a group API.
 
+
+Testing cuMem staging performance on ROCm
+=========================================
+
+If enabling cuMem slows down collectives, compare identical inputs on the same hosts.
+The following options default to 0. Set them consistently on all ranks before initialization.
+
+* ``RCCL_NET_LEGACY_STAGING=1`` uses legacy allocations for private collective GPU buffers
+  on the built-in IB transport when the proxy shares the process and GPU and the transport
+  advertises GPU pointer support. This prefers peermem even with forced DMA-BUF.
+  If registration fails and DMA-BUF export is available, RCCL retries through HSA.
+* ``RCCL_P2P_LEGACY_STAGING=1`` requests legacy IPC for direct connections between
+  processes on the same host. If IPC allocation fails, RCCL falls back to cuMem.
+
+Neither option disables cuMem for application buffers. Leave both unset to restore
+the default behavior.

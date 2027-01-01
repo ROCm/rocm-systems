@@ -3608,6 +3608,42 @@ TEST_F(NetRecvProxyConnectMicrotest, UnpackDevice_AllocatesHandleForPluginAndExp
   EXPECT_EQ(net_.getDeviceMrCalls, NCCL_NUM_PROTOCOLS);
 }
 
+TEST_F(NetRecvProxyConnectMicrotest, LegacyStagingPrefersPeerMemory) {
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  proxyState_.dmaBufSupport = true;
+  recvNetResources* r = AddRecvConn(0, 1);
+  r->legacyStaging = true;
+  r->useDmaBuf = 1;
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+  EXPECT_EQ(net_.regMrs.size(), (size_t)NCCL_NUM_PROTOCOLS);
+  EXPECT_TRUE(net_.regMrDmaBufs.empty());
+}
+
+TEST_F(NetRecvProxyConnectMicrotest, LegacyStagingRetriesFailedRegistrationWithHsa) {
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  proxyState_.dmaBufSupport = true;
+  vtable_.regMr = [](void*, void*, size_t, int, void**) { return ncclSystemError; };
+  recvNetResources* r = AddRecvConn(0, 1);
+  r->legacyStaging = true;
+  r->useDmaBuf = 1;
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+  EXPECT_EQ(net_.regMrDmaBufs.size(), (size_t)NCCL_NUM_PROTOCOLS);
+  for (int fd : g_exportedFds) EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+}
+
+TEST_F(NetSendProxyConnectMicrotest, LegacyStagingPropagatesErrorWithoutDmaBuf) {
+  vtable_.regMr = [](void*, void*, size_t, int type, void**) {
+    return type == NCCL_PTR_CUDA ? ncclSystemError : ncclSuccess;
+  };
+  sendNetResources* r = AddConn(0, 1);
+  r->legacyStaging = true;
+  r->useDmaBuf = 0;
+  EXPECT_EQ(Connect(), ncclSystemError);
+  EXPECT_TRUE(net_.regMrDmaBufs.empty());
+}
+
 TEST_F(NetRecvProxyConnectMicrotest, HsaDmaBuf_RegistersDeviceBuffersByFd) {
   pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
   proxyState_.dmaBufSupport = true;
@@ -6072,3 +6108,16 @@ TEST_F(NetRecvProgressMicrotest, ConsumedNotificationFails_ReturnsError) {
 }
 
 }  // namespace
+
+TEST(LegacyNetStaging, RequiresPrivateLocalIbDeviceBank) {
+  EXPECT_TRUE(useLegacyNetStaging(true, true, true, true, true, true, true, false, false));
+  EXPECT_FALSE(useLegacyNetStaging(false, true, true, true, true, true, true, false, false));
+  EXPECT_FALSE(useLegacyNetStaging(true, false, true, true, true, true, true, false, false));
+  EXPECT_FALSE(useLegacyNetStaging(true, true, false, true, true, true, true, false, false));
+  EXPECT_FALSE(useLegacyNetStaging(true, true, true, false, true, true, true, false, false));
+  EXPECT_FALSE(useLegacyNetStaging(true, true, true, true, false, true, true, false, false));
+  EXPECT_FALSE(useLegacyNetStaging(true, true, true, true, true, false, true, false, false));
+  EXPECT_FALSE(useLegacyNetStaging(true, true, true, true, true, true, false, false, false));
+  EXPECT_FALSE(useLegacyNetStaging(true, true, true, true, true, true, true, true, false));
+  EXPECT_FALSE(useLegacyNetStaging(true, true, true, true, true, true, true, false, true));
+}

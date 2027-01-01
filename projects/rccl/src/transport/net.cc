@@ -113,6 +113,7 @@ struct sendNetResources {
   int netDev;
   enum ncclTopoGdrMode useGdr;
   int useDmaBuf;
+  bool legacyStaging;
   int maxRecvs;
   uint64_t* gdcSync;
   void* gdrDesc;
@@ -147,6 +148,7 @@ struct recvNetResources {
   int netDev;
   enum ncclTopoGdrMode useGdr;
   int useDmaBuf;
+  bool legacyStaging;
   enum ncclTopoFlushType needFlush;
   int maxRecvs;
   uint64_t* gdcSync;
@@ -197,6 +199,7 @@ static ncclResult_t canConnect(int* ret, struct ncclComm* comm, struct ncclTopoG
 
 NCCL_PARAM(NetSharedBuffers, "NET_SHARED_BUFFERS", -2);
 NCCL_PARAM(NetSharedComms, "NET_SHARED_COMMS", 1);
+RCCL_PARAM(NetLegacyStaging, "NET_LEGACY_STAGING", 0);
 
 #if defined(HIP_CONTIGUOUS_MEMORY)
 RCCL_PARAM(NetContiguousMem, "NET_CONTIGUOUS_MEM", 0);
@@ -1148,6 +1151,28 @@ static ncclResult_t proxySharedInit(struct ncclProxyConnection* connection, stru
   return ncclSuccess;
 }
 
+// A CUDA pointer capability on a different plugin need not mean peermem.
+// Only private device banks can change allocator and registration together.
+static bool useLegacyNetStaging(bool enabled, bool cuMem, bool builtinIb, bool peerMem, bool gdr,
+                                bool sameProcess, bool sameDevice, bool shared, bool p2p) {
+  return enabled && cuMem && builtinIb && peerMem && gdr && sameProcess && sameDevice && !shared && !p2p;
+}
+
+// A legacy GDR allocation can still be exported through HSA when peermem
+// registration fails. The VMM export path is reserved for cuMem allocations.
+static ncclResult_t registerLegacyStaging(ncclNet_t* net, void* comm, void* ptr, size_t size, void** handle,
+                                         bool dmaBuf, bool* registered) {
+  ncclResult_t result = net->regMr(comm, ptr, size, NCCL_PTR_CUDA, handle);
+  *registered = result == ncclSuccess;
+#if defined(__HIP_PLATFORM_AMD__)
+  if (!*registered && dmaBuf && pfn_hsa_amd_portable_export_dmabuf) {
+    INFO(NCCL_NET, "NET: peermem registration failed, retrying legacy staging with DMA-BUF");
+    return ncclSuccess;
+  }
+#endif
+  return result;
+}
+
 static ncclResult_t sendProxySetup(struct ncclProxyConnection* connection, struct ncclProxyState* proxyState,
                                    void* reqBuff, int reqSize, void* respBuff, int respSize, int* done) {
   struct setupReq* req = (struct setupReq*)reqBuff;
@@ -1178,6 +1203,9 @@ static ncclResult_t sendProxySetup(struct ncclProxyConnection* connection, struc
    * cuMem/VMM buffers cannot be registered with ibv_reg_mr (causes "Bad address"
    * and corrupts VMM state), so dmabuf must always be used when cuMem is enabled. */
   bool peermemAvailable = (props.ptrSupport & NCCL_PTR_CUDA);
+  resources->legacyStaging = useLegacyNetStaging(
+    rcclParamNetLegacyStaging(), ncclCuMemEnable(), proxyState->ncclNet == &ncclNetIb, peermemAvailable,
+    resources->useGdr, connection->sameProcess, resources->sameDevice, resources->shared, resources->isP2p);
   bool dmabufAvailable = (props.ptrSupport & NCCL_PTR_DMABUF) && proxyState->dmaBufSupport;
   bool forceDmaBuf = rcclParamForceEnableDMABUF();
   if (forceDmaBuf || ncclCuMemEnable()) {
@@ -1235,6 +1263,9 @@ static ncclResult_t recvProxySetup(struct ncclProxyConnection* connection, struc
    * cuMem/VMM buffers cannot be registered with ibv_reg_mr (causes "Bad address"
    * and corrupts VMM state), so dmabuf must always be used when cuMem is enabled. */
   bool peermemAvailable = (props.ptrSupport & NCCL_PTR_CUDA);
+  resources->legacyStaging = useLegacyNetStaging(
+    rcclParamNetLegacyStaging(), ncclCuMemEnable(), proxyState->ncclNet == &ncclNetIb, peermemAvailable,
+    resources->useGdr, connection->sameProcess, resources->sameDevice, resources->shared, resources->isP2p);
   bool dmabufAvailable = (props.ptrSupport & NCCL_PTR_DMABUF) && proxyState->dmaBufSupport;
   bool forceDmaBuf = rcclParamForceEnableDMABUF();
   if (forceDmaBuf || ncclCuMemEnable()) {
@@ -1437,7 +1468,9 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
     // the LL128 staging buffer lives here (device memory + GDR, like the collective net path),
     // so the bank must be backed for shared connections too.
     if (resources->shared == 0 || proxyState->allocP2pNetLLBuffers) {
-      if (!map->sameProcess || ncclCuMemEnable()) {
+      if (resources->legacyStaging)
+        INFO(NCCL_NET, "NET: using legacy allocation for private collective staging on dev %d", resources->netDev);
+      if (!resources->legacyStaging && (!map->sameProcess || ncclCuMemEnable())) {
         ALIGN_SIZE(map->mems[NCCL_NET_MAP_DEVMEM].size, CUDA_IPC_MIN);
         NCCLCHECK(ncclP2pAllocateShareableBuffer(
           map->mems[NCCL_NET_MAP_DEVMEM].size, 0, &map->mems[NCCL_NET_MAP_DEVMEM].ipcDesc,
@@ -1461,16 +1494,16 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
                                  proxyState->memManager, ncclMemPersist,
                                  resources->useGdr ?
                                    (rcclParamNetContiguousMem() ? hipDeviceMallocContiguous : hipDeviceMallocUncached) :
-                                   hipDeviceMallocDefault));
+                                   hipDeviceMallocDefault, resources->legacyStaging));
 #else
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
                                  proxyState->memManager, ncclMemPersist,
-                                 resources->useGdr ? hipDeviceMallocUncached : hipDeviceMallocDefault));
+                                 resources->useGdr ? hipDeviceMallocUncached : hipDeviceMallocDefault, resources->legacyStaging));
 #endif
 #else
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
                                  proxyState->memManager, ncclMemPersist,
-                                 resources->useGdr ? hipDeviceMallocFinegrained : hipDeviceMallocDefault));
+                                 resources->useGdr ? hipDeviceMallocFinegrained : hipDeviceMallocDefault, resources->legacyStaging));
 #endif
       }
       map->mems[NCCL_NET_MAP_DEVMEM].cpuPtr = map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr;
@@ -1510,8 +1543,14 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
     if (resources->buffers[p]) {
       /* DMA-BUF support */
       int type = NCCL_NET_MAP_DEV_MEM(map, buffs[p]) ? NCCL_PTR_CUDA : NCCL_PTR_HOST;
+      bool registered = false;
+      if (resources->legacyStaging && type == NCCL_PTR_CUDA) {
+        NCCLCHECK(registerLegacyStaging(proxyState->ncclNet, resources->netSendComm, resources->buffers[p],
+                                        resources->buffSizes[p], &resources->mhandles[p], resources->useDmaBuf,
+                                        &registered));
+      }
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
-      if (type == NCCL_PTR_CUDA && resources->useDmaBuf && ncclCuMemEnable()) {
+      if (type == NCCL_PTR_CUDA && !resources->legacyStaging && resources->useDmaBuf && ncclCuMemEnable()) {
         int bank = NCCL_NET_MAP_OFFSET_BANK(map, buffs[p]);
         if (bank == NCCL_NET_MAP_DEVMEM && map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd >= 0) {
           uint64_t offset = (char*)resources->buffers[p] - map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr;
@@ -1532,7 +1571,7 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
       } else // FALL-THROUGH to the HSA DMA-BUF export path
 #endif
 #if defined(__HIP_PLATFORM_AMD__)
-        if (type == NCCL_PTR_CUDA && resources->useDmaBuf && proxyState->dmaBufSupport &&
+        if (type == NCCL_PTR_CUDA && !registered && resources->useDmaBuf && proxyState->dmaBufSupport &&
             pfn_hsa_amd_portable_export_dmabuf) {
         int dmabuf_fd;
         uint64_t offset;
@@ -1547,7 +1586,7 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
         NCCLCHECK(dmaBufRegRes);
       } else // FALL-THROUGH to nv_peermem GDR path
 #endif
-      {
+      if (!registered) {
         NCCLCHECK(proxyState->ncclNet->regMr(resources->netSendComm, resources->buffers[p], resources->buffSizes[p],
                                              NCCL_NET_MAP_DEV_MEM(map, buffs[p]) ? NCCL_PTR_CUDA : NCCL_PTR_HOST,
                                              &resources->mhandles[p]));
@@ -1702,7 +1741,9 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
     // See sendProxyConnect: shared p2p connections need the dedicated device bank backed when
     // NCCL_ALLOC_P2P_NET_LL_BUFFERS is on so the LL128 staging buffer is valid.
     if (resources->shared == 0 || proxyState->allocP2pNetLLBuffers) {
-      if (ncclCuMemEnable()) {
+      if (resources->legacyStaging)
+        INFO(NCCL_NET, "NET: using legacy allocation for private collective staging on dev %d", resources->netDev);
+      if (!resources->legacyStaging && ncclCuMemEnable()) {
         NCCLCHECK(ncclP2pAllocateShareableBuffer(
           map->mems[NCCL_NET_MAP_DEVMEM].size, 0, &map->mems[NCCL_NET_MAP_DEVMEM].ipcDesc,
           (void**)&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, /*peerRank=*/-1, proxyState->memManager));
@@ -1723,16 +1764,16 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
                                  proxyState->memManager, ncclMemPersist,
                                  resources->useGdr ?
                                    (rcclParamNetContiguousMem() ? hipDeviceMallocContiguous : hipDeviceMallocUncached) :
-                                   hipDeviceMallocDefault));
+                                   hipDeviceMallocDefault, resources->legacyStaging));
 #else
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
                                  proxyState->memManager, ncclMemPersist,
-                                 resources->useGdr ? hipDeviceMallocUncached : hipDeviceMallocDefault));
+                                 resources->useGdr ? hipDeviceMallocUncached : hipDeviceMallocDefault, resources->legacyStaging));
 #endif
 #else
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
                                  proxyState->memManager, ncclMemPersist,
-                                 resources->useGdr ? hipDeviceMallocFinegrained : hipDeviceMallocDefault));
+                                 resources->useGdr ? hipDeviceMallocFinegrained : hipDeviceMallocDefault, resources->legacyStaging));
 #endif
       }
       map->mems[NCCL_NET_MAP_DEVMEM].cpuPtr = map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr;
@@ -1765,8 +1806,14 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
     if (resources->buffers[p]) {
       /* DMA-BUF support */
       int type = NCCL_NET_MAP_DEV_MEM(map, buffs[p]) ? NCCL_PTR_CUDA : NCCL_PTR_HOST;
+      bool registered = false;
+      if (resources->legacyStaging && type == NCCL_PTR_CUDA) {
+        NCCLCHECK(registerLegacyStaging(proxyState->ncclNet, resources->netRecvComm, resources->buffers[p],
+                                        resources->buffSizes[p], &resources->mhandles[p], resources->useDmaBuf,
+                                        &registered));
+      }
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
-      if (type == NCCL_PTR_CUDA && resources->useDmaBuf && ncclCuMemEnable()) {
+      if (type == NCCL_PTR_CUDA && !resources->legacyStaging && resources->useDmaBuf && ncclCuMemEnable()) {
         int bank = NCCL_NET_MAP_OFFSET_BANK(map, buffs[p]);
         if (bank == NCCL_NET_MAP_DEVMEM && map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd >= 0) {
           uint64_t offset = (char*)resources->buffers[p] - map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr;
@@ -1787,7 +1834,7 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
       } else // FALL-THROUGH to the HSA DMA-BUF export path
 #endif
 #if defined(__HIP_PLATFORM_AMD__)
-        if (type == NCCL_PTR_CUDA && resources->useDmaBuf && proxyState->dmaBufSupport &&
+        if (type == NCCL_PTR_CUDA && !registered && resources->useDmaBuf && proxyState->dmaBufSupport &&
             pfn_hsa_amd_portable_export_dmabuf) {
         int dmabuf_fd;
         uint64_t offset;
@@ -1802,7 +1849,7 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
         NCCLCHECK(dmaBufRegRes);
       } else // FALL-THROUGH to nv_peermem GDR path
 #endif
-      {
+      if (!registered) {
         NCCLCHECK(proxyState->ncclNet->regMr(resources->netRecvComm, resources->buffers[p], resources->buffSizes[p],
                                              NCCL_NET_MAP_DEV_MEM(map, buffs[p]) ? NCCL_PTR_CUDA : NCCL_PTR_HOST,
                                              &resources->mhandles[p]));
@@ -1879,8 +1926,8 @@ static ncclResult_t sendProxyFree(struct ncclProxyConnection* connection, struct
       (void)close(mems[NCCL_NET_MAP_DEVMEM].dmaBufFd);
       mems[NCCL_NET_MAP_DEVMEM].dmaBufFd = -1;
     }
-    NCCLCHECK(ncclCudaFree(mems[NCCL_NET_MAP_DEVMEM].cpuPtr, proxyState->memManager));
-    if (!resources->map.sameProcess || ncclCuMemEnable()) {
+    NCCLCHECK(ncclCudaFree(mems[NCCL_NET_MAP_DEVMEM].cpuPtr, proxyState->memManager, 1, resources->legacyStaging));
+    if (!resources->legacyStaging && (!resources->map.sameProcess || ncclCuMemEnable())) {
       // cuMem API support
       if (mems[NCCL_NET_MAP_DEVMEM].size) {
         NCCLCHECK(ncclP2pFreeShareableBuffer(&mems[NCCL_NET_MAP_DEVMEM].ipcDesc));
@@ -1935,8 +1982,8 @@ static ncclResult_t recvProxyFree(struct ncclProxyConnection* connection, struct
       (void)close(mems[NCCL_NET_MAP_DEVMEM].dmaBufFd);
       mems[NCCL_NET_MAP_DEVMEM].dmaBufFd = -1;
     }
-    NCCLCHECK(ncclCudaFree(mems[NCCL_NET_MAP_DEVMEM].cpuPtr, proxyState->memManager));
-    if (!resources->map.sameProcess || ncclCuMemEnable()) {
+    NCCLCHECK(ncclCudaFree(mems[NCCL_NET_MAP_DEVMEM].cpuPtr, proxyState->memManager, 1, resources->legacyStaging));
+    if (!resources->legacyStaging && (!resources->map.sameProcess || ncclCuMemEnable())) {
       // cuMem API support
       if (mems[NCCL_NET_MAP_DEVMEM].size) {
         NCCLCHECK(ncclP2pFreeShareableBuffer(&mems[NCCL_NET_MAP_DEVMEM].ipcDesc));

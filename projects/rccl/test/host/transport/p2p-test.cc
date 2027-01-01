@@ -9095,3 +9095,12 @@ TEST_F(P2pMicrotest, CanExportP2pBuffer_CuMemSkipsTheLegacyProbe)
 
     EXPECT_TRUE(rcclCanExportP2pBuffer());
 }
+
+TEST(LegacyP2pStaging, RequiresDirectLocalPeersInDifferentProcesses) {
+  EXPECT_TRUE(useLegacyP2pStaging(true, true, false, true, -1));
+  EXPECT_FALSE(useLegacyP2pStaging(false, true, false, true, -1));
+  EXPECT_FALSE(useLegacyP2pStaging(true, false, false, true, -1));
+  EXPECT_FALSE(useLegacyP2pStaging(true, true, true, true, -1));
+  EXPECT_FALSE(useLegacyP2pStaging(true, true, false, false, -1));
+  EXPECT_FALSE(useLegacyP2pStaging(true, true, false, true, 0));
+}
