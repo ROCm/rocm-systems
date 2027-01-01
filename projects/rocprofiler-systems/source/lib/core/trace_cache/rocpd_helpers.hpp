@@ -99,7 +99,7 @@ parse_memory_operation_name(std::string_view memory_operation_name)
             { "SCRATCH_MEMORY_NONE", { "NONE", "SCRATCH" } },
             { "SCRATCH_MEMORY_ALLOC", { "ALLOC", "SCRATCH" } },
             { "SCRATCH_MEMORY_FREE", { "FREE", "SCRATCH" } },
-            { "SCRATCH_MEMORY_ASYNC_RECLAIM", { "ASYNC_RECLAIM", "SCRATCH" } },
+            { "SCRATCH_MEMORY_ASYNC_RECLAIM", { "RECLAIM", "SCRATCH" } },
         };
 
     auto const item = parsing_map.find(memory_operation_name);

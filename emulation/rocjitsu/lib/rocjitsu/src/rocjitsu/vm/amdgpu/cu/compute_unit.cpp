@@ -531,6 +531,12 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
   req_ = add_port(std::make_unique<simdojo::Port>("req", 1, this, simdojo::PortDirection::OUT,
                                                   simdojo::PortProtocol::MEMORY));
 
+  for (MemoryPipeline *pipeline :
+       std::array<MemoryPipeline *, 4>{&scalar_mem_pipeline_, &global_mem_pipeline_,
+                                       &local_mem_pipeline_, &tensor_dma_pipeline_}) {
+    pipeline->retry_hint_ = &may_have_memory_retries_;
+  }
+
   MemoryPipeline::FaultHandler vm_fault_handler =
       [this](Wavefront &wavefront, VmAccessOutcome outcome, uint64_t issue_pc) {
         handle_memory_access_failure(wavefront, outcome, issue_pc);
@@ -585,7 +591,10 @@ static std::unique_ptr<ComputeUnitCore> create_functional_cu(std::string name,
   struct Synchronous final : Base {
     using Base::Base;
     FunctionalQuantumResult run_quantum() override {
-      return this->run_quantum_with([this] { return ComputeUnitCore::step(); });
+      return this->template run_quantum_with<true>([this] { return ComputeUnitCore::step(); });
+    }
+    FunctionalQuantumResult run_pool_quantum(const typename Base::PoolWork &work) override {
+      return this->run_synchronous_pool_quantum(work);
     }
   };
   return std::make_unique<Synchronous>(std::move(name), config, memory, l2);
@@ -792,18 +801,23 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
   const bool shared_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
   const uint32_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se, shared_ids);
   auto reserve = [&](auto next_id) {
-    std::lock_guard lock(wave_state_mutex_);
-    return place_waves(active_slot_limit_, slot_limit, admission_capacity(), num_vgprs,
-                       waves.size(), [&](uint32_t slot, size_t index) {
-                         auto *wf =
-                             dispatch_wf_at_locked(slot, wg_id, pc, num_sgprs, num_vgprs, wave_size,
-                                                   std::nullopt, launch, next_id());
-                         if (!wf) {
-                           return false;
-                         }
-                         waves[index] = wf;
-                         return true;
-                       });
+    std::unique_lock lock(wave_state_mutex_);
+    const size_t placed =
+        place_waves(active_slot_limit_, slot_limit, admission_capacity(), num_vgprs, waves.size(),
+                    [&](uint32_t slot, size_t index) {
+                      auto *wf = dispatch_wf_at_locked(slot, wg_id, pc, num_sgprs, num_vgprs,
+                                                       wave_size, std::nullopt, launch, next_id());
+                      if (!wf) {
+                        return false;
+                      }
+                      waves[index] = wf;
+                      return true;
+                    });
+    lock.unlock();
+    if (placed && launch == Launch::Immediate) {
+      schedule_work();
+    }
+    return placed;
   };
   if (!shared_ids) {
     return reserve([] { return kNoShaderEngineScratchId; });
@@ -850,10 +864,15 @@ Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint6
       return nullptr;
     }
   }
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-  return dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block,
-                               Launch::Immediate,
-                               shader_engine_scratch_id.value_or(kNoShaderEngineScratchId));
+  std::unique_lock lock(wave_state_mutex_);
+  auto *wave = dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size,
+                                     register_block, Launch::Immediate,
+                                     shader_engine_scratch_id.value_or(kNoShaderEngineScratchId));
+  lock.unlock();
+  if (wave) {
+    schedule_work();
+  }
+  return wave;
 }
 
 Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
@@ -955,11 +974,10 @@ Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id
        << std::hex << pc << std::dec << " wg=" << wg_id << " pid=" << wf->process_id();
   });
 
-  if (launch == Launch::Immediate) {
-    if (wave_reservation_handler_) {
-      wave_reservation_handler_(*wf);
-    }
-    schedule_work();
+  // The caller schedules work after releasing the wave-state lock. A
+  // pooled wakeup takes the CP queue lock, which precedes this lock.
+  if (launch == Launch::Immediate && wave_reservation_handler_) {
+    wave_reservation_handler_(*wf);
   }
   return wf;
 }
@@ -1102,6 +1120,8 @@ void ComputeUnitCore::flush_execution_notifications() {
           return;
         }
       }
+      // Another thread's notices or completions behind a fault may remain.
+      notices_pending_ = any_queued_notices();
     }
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
@@ -1377,11 +1397,11 @@ void ComputeUnitCore::handle_terminal_vm_fault(Wavefront &wf, VmAccessOutcome ou
     abort_dispatch(wf.dispatch_id());
     return;
   }
-  pending_dispatch_failures_.push_back({.queue_id = wf.queue_id(),
-                                        .process_id = wf.process_id(),
-                                        .dispatch_id = wf.dispatch_id(),
-                                        .vm_outcome = outcome,
-                                        .owner = notice_owner()});
+  queue_notice(pending_dispatch_failures_, {.queue_id = wf.queue_id(),
+                                            .process_id = wf.process_id(),
+                                            .dispatch_id = wf.dispatch_id(),
+                                            .vm_outcome = outcome,
+                                            .owner = notice_owner()});
   // A revoked snapshot's reporter must not run, and VMID 0 physical memory has
   // none. Cancelling the dispatch alone, or publishing a memory-violation status
   // that waits for a VM fault event, would leave the completion waiter hanging.
@@ -1423,8 +1443,8 @@ void ComputeUnitCore::fail_gws_wait(Wavefront &wf, const char *reason) {
                           QueueExceptionDeliveryPolicy::PublishAndCancel);
   }
   if (queue_fault_sink_) {
-    pending_execution_failures_.push_back(
-        {wf.queue_id(), wf.process_id(), std::string(reason), notice_owner()});
+    queue_notice(pending_execution_failures_,
+                 {wf.queue_id(), wf.process_id(), std::string(reason), notice_owner()});
   }
   const InstructionExecutionError prior_error = wf.instruction_execution_error();
   const char *prior_detail = wf.instruction_execution_error_detail();
@@ -1904,7 +1924,7 @@ void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
     // takes in the other order when it dispatches. WaveStateGuard delivers it
     // once the lock is dropped.
     if (notice == Wavefront::CpCompletionNotice::Send) {
-      pending_wg_completions_.push_back({{dispatch_id, wg_id}, notice_owner()});
+      queue_notice(pending_wg_completions_, {{dispatch_id, wg_id}, notice_owner()});
     }
   }
   // The whole workgroup's per-WG LDS region can be reclaimed once the CU has fully
@@ -1928,14 +1948,14 @@ void ComputeUnitCore::abort_workgroup(uint32_t dispatch_id, uint32_t wg_id) {
     }
   }
   if (active_wgs_.erase(wg_key(dispatch_id, wg_id))) {
-    pending_wg_withdrawals_.push_back({{dispatch_id, wg_id}, notice_owner()});
+    queue_notice(pending_wg_withdrawals_, {{dispatch_id, wg_id}, notice_owner()});
   } else {
     std::erase_if(pending_wg_completions_, [&](const auto &completion) {
       if (completion.workgroup.dispatch_id != dispatch_id ||
           completion.workgroup.workgroup_id != wg_id) {
         return false;
       }
-      pending_wg_withdrawals_.push_back(completion);
+      queue_notice(pending_wg_withdrawals_, completion);
       return true;
     });
   }
@@ -1953,11 +1973,11 @@ void ComputeUnitCore::handle_instruction_failure(Wavefront &wf, const std::strin
     if (!exception_claimed && execution_failure_handler_) {
       (void)execution_failure_handler_(wf);
     }
-    pending_dispatch_failures_.push_back({.queue_id = wf.queue_id(),
-                                          .process_id = wf.process_id(),
-                                          .dispatch_id = wf.dispatch_id(),
-                                          .vm_outcome = std::nullopt,
-                                          .owner = notice_owner()});
+    queue_notice(pending_dispatch_failures_, {.queue_id = wf.queue_id(),
+                                              .process_id = wf.process_id(),
+                                              .dispatch_id = wf.dispatch_id(),
+                                              .vm_outcome = std::nullopt,
+                                              .owner = notice_owner()});
     if (auto *sim_engine = engine()) {
       sim_engine->request_exit(failure, /*code=*/1);
     }
@@ -1984,8 +2004,8 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
     if (wg_key_dispatch_id(entry.first) != dispatch_id) {
       return false;
     }
-    pending_wg_withdrawals_.push_back(
-        {{dispatch_id, static_cast<uint32_t>(entry.first)}, notice_owner()});
+    queue_notice(pending_wg_withdrawals_,
+                 {{dispatch_id, static_cast<uint32_t>(entry.first)}, notice_owner()});
     return true;
   });
   std::erase_if(barrier_wgs_, [dispatch_id](const auto &entry) {
@@ -1995,7 +2015,7 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
     if (completion.workgroup.dispatch_id != dispatch_id) {
       return false;
     }
-    pending_wg_withdrawals_.push_back(completion);
+    queue_notice(pending_wg_withdrawals_, completion);
     return true;
   });
   maybe_reset_lds_alloc();
@@ -2131,6 +2151,13 @@ void ComputeUnitCore::tick_pipelines() {
   if (!tensor_dma_pipeline_.empty()) {
     tensor_dma_pipeline_.tick();
   }
+  // A retry callback can enqueue on a pipeline already visited in this pass.
+  may_have_memory_retries_ = has_memory_retries();
+}
+
+bool ComputeUnitCore::has_memory_retries() const {
+  return !scalar_mem_pipeline_.empty() || !global_mem_pipeline_.empty() ||
+         !local_mem_pipeline_.empty() || !tensor_dma_pipeline_.empty();
 }
 
 // GFX11 ISA 3.3.3. Nullify before debugger probes, memory side effects, and writeback.
@@ -2786,6 +2813,18 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                                 ordered_native_result(event.kind));
         }
       }
+      return;
+    }
+  }
+  // A live built-in tensor transfer needs no lane routing or result tracking.
+  // Use the same event and admission policy as the general classifier.
+  if (!info && inst.amdgpu_memory_addressing() == MemoryAddressing::Tensor &&
+      config_.arch == IsaFamily::Cdna5 && wf.exec() && !wf.instruction_execution_failed()) {
+    if (const auto *event = WaitcheckTarget::tensor_access(inst);
+        event && inst.has_builtin_operands(config_.arch)) {
+      auto &scoreboard = wf.ensure_memory_wait_scoreboard();
+      bind_memory_wait(scoreboard, inst, wf);
+      scoreboard.issue(*event, config_.arch, scoreboard.issue_units(inst, *event, config_.arch));
       return;
     }
   }
@@ -5106,17 +5145,29 @@ template <bool EnableAsync, bool Record>
 ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_size,
                            bool has_accvgprs, uint64_t selected_slots, uint64_t *issued,
                            IssueRecord *records) {
+  // The ordinary synchronous path needs the snapshot hidden by advance().
+  static_assert(EnableAsync || Record);
   // A wave reaching s_endpgm in this loop retires its workgroup; the guard sends
   // the CP its completion after the lock is released. See WaveStateGuard.
   WaveStateGuard wave_state_lock(*this);
-  tick_pipelines();
+  return step_locked<EnableAsync, Record>(wave_state_lock, instruction_snapshot_slot(), admission,
+                                          async_wave_size, has_accvgprs, selected_slots, issued,
+                                          records);
+}
+
+template <bool EnableAsync, bool Record>
+[[gnu::always_inline]] inline bool
+ComputeUnitCore::step_locked(const WaveStateGuard &, InstructionVmSnapshot *&snapshot_slot,
+                             MmaAdmissionCache *admission, uint32_t async_wave_size,
+                             bool has_accvgprs, uint64_t selected_slots, uint64_t *issued,
+                             IssueRecord *records) {
+  assert(may_have_memory_retries_ || !has_memory_retries());
+  if (may_have_memory_retries_) [[unlikely]] {
+    tick_pipelines();
+  }
   update_wf_states();
   statistics_.step();
 
-  // Resolve the calling thread's slot once for all waves in this step.
-  // An out-of-line accessor stops dynamic TLS lookups from sinking into
-  // the loop. Each issue still hides and restores the slot around callbacks.
-  auto &snapshot_slot = instruction_snapshot_slot();
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
     auto *wf = wfs_[slot].get();
     if (!wf) {
@@ -5304,7 +5355,55 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
   return has_runnable_wfs();
 }
 
-bool ComputeUnitCore::step() { return step_impl<false>(); }
+bool ComputeUnitCore::WaveStateGuard::advance(uint32_t &remaining) {
+  // Bound lock ownership even for an unlimited quantum. Completion and fault
+  // notices leave the guard immediately, before the next step or yield test.
+  constexpr uint32_t kLockBatchSteps = 16;
+  const uint32_t limit = std::min(remaining, kLockBatchSteps);
+  if (limit == 0) {
+    return true;
+  }
+  auto &cu = cu_;
+  uint32_t steps = 0;
+  // Keep the batch's snapshot private. A nested step must not borrow it
+  // from the thread while the outer issue or a pipeline callback is active.
+  auto &thread_slot = instruction_snapshot_slot();
+  auto *snapshot_slot = thread_slot;
+  ScopedInstructionVmSnapshot hidden(thread_slot, nullptr);
+  do {
+    if (!cu.step_locked<false>(*this, snapshot_slot, nullptr, 0, false, ~uint64_t{0}, nullptr)) {
+      remaining -= steps;
+      return false;
+    }
+    ++steps;
+  } while (steps != limit && !cu.functional_yield_requested_ &&
+           !cu.has_pending_execution_notifications() && !cu.debug_active());
+  remaining -= steps;
+  return true;
+}
+
+bool ComputeUnitCore::can_suspend_quantum() const {
+  std::lock_guard lock(wave_state_mutex_);
+  // A step and all its callbacks have finished. Leave any pending work,
+  // observer bindings and unpublished GWS progress on the original worker.
+  return wave_state_depth_ == 0 && !debug_active() && uses_registry_decoder_ &&
+         plugin_group_->empty() && !routed_memory_listener_ && !ScopedOperandDelegate::active() &&
+         !external_trap_resolver_ && !external_trap_updater_ && !external_sendmsg_handler_ &&
+         !shader_export_handler_ && !shader_trace_handler_ && !on_barrier_resolved_ &&
+         !has_pending_execution_notifications() && flushing_threads_.empty() &&
+         gws_progress_processes_.empty() && scalar_mem_pipeline_.empty() &&
+         global_mem_pipeline_.empty() && local_mem_pipeline_.empty() &&
+         tensor_dma_pipeline_.empty();
+}
+
+FunctionalQuantumResult ComputeUnitCore::run_synchronous_pool_quantum(const PoolWork &work) {
+  return run_quantum_with<true>([this] { return ComputeUnitCore::step(); }, &work);
+}
+
+bool ComputeUnitCore::step() {
+  uint32_t remaining = 1;
+  return WaveStateGuard(*this).advance(remaining);
+}
 
 MemoryPipeline::WaitCounterTokens ComputeUnitCore::issue_charges(uint32_t slot) const {
   MemoryPipeline::WaitCounterTokens tokens;
@@ -5357,8 +5456,7 @@ bool ComputeUnitCore::issue_cycle_idle() const {
   // no CP completion to deliver on release.
   std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
   // tick_pipelines() retries retained work every cycle.
-  if (!scalar_mem_pipeline_.empty() || !global_mem_pipeline_.empty() ||
-      !local_mem_pipeline_.empty() || !tensor_dma_pipeline_.empty()) {
+  if (has_memory_retries()) {
     return false;
   }
   // GWS waiters are polled and charged their wait budget every cycle, and

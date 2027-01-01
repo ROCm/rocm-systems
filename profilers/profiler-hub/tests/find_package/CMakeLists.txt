@@ -15,3 +15,17 @@ target_link_libraries(profiler-hub_consumer PRIVATE profiler-hub::profiler-hub)
 
 enable_testing()
 add_test(NAME profiler-hub_consumer_smoke COMMAND profiler-hub_consumer)
+
+add_executable(profiler-hub_writer_consumer writer_consumer.cpp)
+target_compile_definitions(
+    profiler-hub_writer_consumer
+    PRIVATE PROFILER_HUB_WRITER_API_VERSION=1
+)
+target_link_libraries(
+    profiler-hub_writer_consumer
+    PRIVATE profiler-hub::profiler-hub
+)
+add_test(
+    NAME profiler-hub_writer_consumer
+    COMMAND profiler-hub_writer_consumer "profiler-hub-writer-smoke.db"
+)

@@ -16,6 +16,7 @@
 #include <cassert>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace rocjitsu {
@@ -495,14 +496,27 @@ util::Result SoC::initialize(util::DiagnosticEmitter emit_error) {
   {
     std::vector<amdgpu::CommandProcessor *> cps;
     cps.reserve(xcds_.size());
+    // Several XCDs can share one engine thread. Number the threads that
+    // can submit to this SoC's pool in order of their first XCD.
+    std::unordered_map<simdojo::PartitionID, uint32_t> pool_partitions;
     for (auto *xcd_ptr : xcds_) {
       if (auto *cp = xcd_ptr->command_processor()) {
         cp->set_gpu_vm(&gpu_vm_, internal_address_space_);
         cps.push_back(cp);
+        if (std::ranges::any_of(cp->compute_units(),
+                                [](const auto *cu) { return !cu->externally_driven(); })) {
+          pool_partitions.try_emplace(cp->partition_id(), pool_partitions.size());
+        }
       } else {
         cps.push_back(nullptr);
       }
     }
+    for_each_cp([&pool_partitions](auto *cp) {
+      auto it = pool_partitions.find(cp->partition_id());
+      if (it != pool_partitions.end()) {
+        cp->set_pool_partition(it->second, static_cast<uint32_t>(pool_partitions.size()));
+      }
+    });
     if (std::ranges::find(cps, nullptr) == cps.end()) {
       for (uint32_t i = 0; i < cps.size(); ++i) {
         cps[i]->set_xcd_topology(i, cps);
