@@ -44,6 +44,7 @@ SCHEDULED_CATALOGUE = [
     ("nightly", "crusoe-rccl-unit-nightly", "crusoe", "unit", 720),
     ("nightly", "crusoe-rccl-gin-unit-nightly", "crusoe", "gin", 720),
     ("nightly", "crusoe-rccl-perf-drop", "crusoe", "drop", 720),
+    ("nightly", "crusoe-vllm-pd-transfer", "crusoe", "vllm-pd", 720),
     ("weekly", "ruby64-rccl-perf-weekly", "ruby", "perf", 2880),
     ("weekly", "oci-rccl-perf-weekly", "oci", "perf", 2880),
     ("weekly", "tensorwave-rccl-perf-weekly", "tw", "perf", 2880),
