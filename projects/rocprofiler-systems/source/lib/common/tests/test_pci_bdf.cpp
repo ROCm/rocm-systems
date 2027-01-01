@@ -38,6 +38,20 @@ TEST(pci_bdf_test, decode_location_id)
     EXPECT_EQ(format_pci_bdf_from_location_id(0x0001, 0x0AFF), "0001:0a:1f.7");
 }
 
+TEST(pci_bdf_test, location_id_packing)
+{
+    EXPECT_EQ(pci_location_id(0x03, 0x00, 0x0), 0x0300U);
+    EXPECT_EQ(pci_location_id(0xC1, 0x00, 0x0), 0xC100U);
+    EXPECT_EQ(pci_location_id(0x0A, 0x1F, 0x7), 0x0AFFU);
+}
+
+// An AMD SMI bus/device/function encoded for an agent decodes back to the same BDF.
+TEST(pci_bdf_test, location_id_round_trips_through_decode)
+{
+    EXPECT_EQ(format_pci_bdf_from_location_id(0x0001, pci_location_id(0x0A, 0x1F, 0x7)),
+              format_pci_bdf(0x0001, 0x0A, 0x1F, 0x7));
+}
+
 // The two producers of the correlation key (AMD SMI decode vs agent location_id decode)
 // must agree for the same physical device.
 TEST(pci_bdf_test, location_id_matches_component_form)

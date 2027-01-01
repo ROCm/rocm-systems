@@ -60,6 +60,9 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed the AI NIC agents in rocpd output. A NIC agent is now named by its network
+  interface, for example `enp229s0`, and carries the vendor AMD SMI reports, instead of
+  `AI NIC`. A NIC that AMD SMI reports no interface for is named by its PCI address.
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a
   hardware counter was requested (for example `-C perf::INSTRUCTIONS`). PAPI
   `perf_event_uncore` events are no longer enumerated at initialization.

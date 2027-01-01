@@ -26,8 +26,10 @@ concept gpu_smi_device =
 
 /** A NIC read through AMD SMI. */
 template <typename Device>
-concept nic_device =
-    indexed_device<Device> && requires(Device& device) { device.get_nic_metrics(); };
+concept nic_device = indexed_device<Device> && requires(Device& device) {
+    device.get_agent_type_index();
+    device.get_nic_metrics();
+};
 
 /** A CPU socket: one reading covers the process and its monitored cores. */
 template <typename Device, typename Enabled>

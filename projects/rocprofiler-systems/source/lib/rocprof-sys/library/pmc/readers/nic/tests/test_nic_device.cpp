@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 #include "library/pmc/readers/nic/device.hpp"
+#include "library/pmc/readers/nic/types.hpp"
 #include "mock_nic_backend.hpp"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <stdexcept>
 
 using namespace rocprofsys::pmc::readers::nic;
@@ -20,6 +22,10 @@ using MockBackend = StrictMock<rocprofsys::backends::amd_smi::testing::mock_nic_
 namespace rocprofsys::pmc::readers::nic::testing
 {
 
+constexpr pci_address   k_pci_address{ .domain = 0x0001, .location_id = 0x8601 };
+constexpr const char*   k_pci_bdf   = "0001:86:00.1";  // k_pci_address, decoded
+constexpr std::uint16_t k_device_id = 0x1760;
+
 /**
  * @brief Test fixture for NIC device tests.
  */
@@ -31,16 +37,25 @@ protected:
 
     void SetUp() override { mock_backend = std::make_shared<MockBackend>(); }
 
+    void expect_pci_address()
+    {
+        EXPECT_CALL(*mock_backend, get_nic_pci_address())
+            .Times(1)
+            .WillOnce(Return(k_pci_address));
+    }
+
     void SetupBaseNicInfo()
     {
         EXPECT_CALL(*mock_backend, get_nic_asic_info())
             .Times(AtLeast(1))
-            .WillRepeatedly(Return(
-                asic_info{ .product_name = "AMD AINIC Test", .vendor_name = "AMD" }));
+            .WillRepeatedly(
+                Return(asic_info{ .vendor_name = "AMD", .device_id = k_device_id }));
 
         EXPECT_CALL(*mock_backend, get_nic_port_info())
             .Times(AtLeast(1))
             .WillRepeatedly(Return(port_info{ "enp226s0" }));
+
+        expect_pci_address();
 
         EXPECT_CALL(*mock_backend, get_nic_rdma_info())
             .Times(AtLeast(1))
@@ -94,12 +109,14 @@ protected:
     {
         EXPECT_CALL(*mock_backend, get_nic_asic_info())
             .Times(AtLeast(1))
-            .WillRepeatedly(Return(
-                asic_info{ .product_name = "Generic NIC", .vendor_name = "Unknown" }));
+            .WillRepeatedly(
+                Return(asic_info{ .vendor_name = "Unknown", .device_id = k_device_id }));
 
         EXPECT_CALL(*mock_backend, get_nic_port_info())
             .Times(AtLeast(1))
             .WillRepeatedly(Return(port_info{ "eth0" }));
+
+        expect_pci_address();
 
         EXPECT_CALL(*mock_backend, get_nic_rdma_info())
             .Times(AtLeast(1))
@@ -116,8 +133,28 @@ TEST_F(NicDeviceTest, DeviceIsSupported_WhenRdmaAvailable)
     EXPECT_TRUE(dev.is_supported());
     EXPECT_EQ(dev.get_index(), test_index);
     EXPECT_EQ(dev.get_name(), "enp226s0");
-    EXPECT_EQ(dev.get_product_name(), "AMD AINIC Test");
+    EXPECT_EQ(dev.get_display_name(), "enp226s0");
+    EXPECT_EQ(dev.get_device_id(), k_device_id);
     EXPECT_EQ(dev.get_vendor_name(), "AMD");
+    EXPECT_EQ(dev.get_pci_address().domain, k_pci_address.domain);
+    EXPECT_EQ(dev.get_pci_address().location_id, k_pci_address.location_id);
+}
+
+TEST_F(NicDeviceTest, DeviceIsNotSupported_WhenPciAddressThrows)
+{
+    EXPECT_CALL(*mock_backend, get_nic_asic_info())
+        .Times(1)
+        .WillOnce(Return(asic_info{ .vendor_name = "AMD", .device_id = k_device_id }));
+    EXPECT_CALL(*mock_backend, get_nic_port_info())
+        .Times(1)
+        .WillOnce(Return(port_info{ "enp226s0" }));
+    EXPECT_CALL(*mock_backend, get_nic_pci_address())
+        .Times(1)
+        .WillOnce(Throw(std::runtime_error("amdsmi_get_nic_bus_info failed")));
+
+    const device<MockBackend> dev(mock_backend, test_index);
+
+    EXPECT_FALSE(dev.is_supported());
 }
 
 TEST_F(NicDeviceTest, DeviceIsNotSupported_WhenNoRdma)
@@ -171,12 +208,14 @@ TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenNoRdmaPorts)
 {
     EXPECT_CALL(*mock_backend, get_nic_asic_info())
         .Times(AtLeast(1))
-        .WillRepeatedly(Return(
-            asic_info{ .product_name = "Test NIC", .vendor_name = "Test Vendor" }));
+        .WillRepeatedly(
+            Return(asic_info{ .vendor_name = "Test Vendor", .device_id = k_device_id }));
 
     EXPECT_CALL(*mock_backend, get_nic_port_info())
         .Times(AtLeast(1))
         .WillRepeatedly(Return(port_info{ "enp226s0" }));
+
+    expect_pci_address();
 
     EXPECT_CALL(*mock_backend, get_nic_rdma_info())
         .Times(AtLeast(1))
@@ -194,11 +233,12 @@ TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenNoRdmaPorts)
 TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenStatisticsQueryThrows)
 {
     EXPECT_CALL(*mock_backend, get_nic_asic_info())
-        .WillOnce(
-            Return(asic_info{ .product_name = "AMD AINIC Test", .vendor_name = "AMD" }));
+        .WillOnce(Return(asic_info{ .vendor_name = "AMD", .device_id = k_device_id }));
 
     EXPECT_CALL(*mock_backend, get_nic_port_info())
         .WillOnce(Return(port_info{ "enp226s0" }));
+
+    expect_pci_address();
 
     EXPECT_CALL(*mock_backend, get_nic_rdma_info()).WillOnce(Return(rdma_info{ 1 }));
 
@@ -295,6 +335,8 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenAsicInfoThrows)
     EXPECT_CALL(*mock_backend, get_nic_port_info())
         .WillOnce(Return(port_info{ "enp226s0" }));
 
+    expect_pci_address();
+
     EXPECT_CALL(*mock_backend, get_nic_rdma_info()).WillOnce(Return(rdma_info{ 1 }));
 
     EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
@@ -305,7 +347,7 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenAsicInfoThrows)
     const device<MockBackend> dev(mock_backend, test_index);
 
     EXPECT_TRUE(dev.is_supported());
-    EXPECT_TRUE(dev.get_product_name().empty());
+    EXPECT_EQ(dev.get_device_id(), 0);
     EXPECT_TRUE(dev.get_vendor_name().empty());
     EXPECT_EQ(dev.get_name(), "enp226s0");
 }
@@ -313,11 +355,12 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenAsicInfoThrows)
 TEST_F(NicDeviceTest, DeviceInitializes_WhenPortInfoThrows)
 {
     EXPECT_CALL(*mock_backend, get_nic_asic_info())
-        .WillOnce(
-            Return(asic_info{ .product_name = "AMD AINIC Test", .vendor_name = "AMD" }));
+        .WillOnce(Return(asic_info{ .vendor_name = "AMD", .device_id = k_device_id }));
 
     EXPECT_CALL(*mock_backend, get_nic_port_info())
         .WillOnce(Throw(std::runtime_error("get_nic_port_info failed")));
+
+    expect_pci_address();
 
     EXPECT_CALL(*mock_backend, get_nic_rdma_info()).WillOnce(Return(rdma_info{ 1 }));
 
@@ -330,7 +373,9 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenPortInfoThrows)
 
     EXPECT_TRUE(dev.is_supported());
     EXPECT_TRUE(dev.get_name().empty());
-    EXPECT_EQ(dev.get_product_name(), "AMD AINIC Test");
+    // Without a netdev the PCI address names the NIC, so its agent is never nameless.
+    EXPECT_EQ(dev.get_display_name(), k_pci_bdf);
+    EXPECT_EQ(dev.get_device_id(), k_device_id);
     EXPECT_EQ(dev.get_vendor_name(), "AMD");
 }
 

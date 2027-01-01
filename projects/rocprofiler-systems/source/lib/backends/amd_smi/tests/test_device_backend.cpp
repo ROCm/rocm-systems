@@ -514,17 +514,20 @@ TEST_F(DeviceBackendTest, get_edge_temperature_throws_on_backend_error)
 
 // ── NIC methods ──────────────────────────────────────────────────────────────
 
-TEST_F(DeviceBackendTest, get_nic_asic_info_maps_product_and_vendor_names)
+// The product name is deliberately left behind: AMD SMI fills it from the PCI VPD
+// node, which only root can read, so a profiled run would carry "N/A".
+TEST_F(DeviceBackendTest, get_nic_asic_info_maps_the_vendor_name_and_device_id)
 {
-    const testing::mock_nic_asic_info_t raw{ .product_name = "CX7",
-                                             .vendor_name  = "Mellanox" };
+    const testing::mock_nic_asic_info_t raw{ .product_name = "N/A",
+                                             .vendor_name  = "Broadcom",
+                                             .device_id    = 0x1760 };
     EXPECT_CALL(*testing::g_mock_backend, get_nic_asic_info(k_handle, NotNull()))
         .WillOnce(DoAll(SetArgPointee<1>(raw), Return(k_ok)));
 
     const DeviceSut sut{ m_session, k_handle };
     const auto      info = sut.get_nic_asic_info();
-    EXPECT_EQ(info.product_name, "CX7");
-    EXPECT_EQ(info.vendor_name, "Mellanox");
+    EXPECT_EQ(info.vendor_name, "Broadcom");
+    EXPECT_EQ(info.device_id, 0x1760);
 }
 
 TEST_F(DeviceBackendTest, get_nic_asic_info_throws_on_backend_error)
@@ -534,6 +537,37 @@ TEST_F(DeviceBackendTest, get_nic_asic_info_throws_on_backend_error)
 
     const DeviceSut sut{ m_session, k_handle };
     EXPECT_THROW(static_cast<void>(sut.get_nic_asic_info()), std::runtime_error);
+}
+
+TEST_F(DeviceBackendTest, get_nic_pci_address_encodes_domain_and_location_id)
+{
+    // 0001:86:00.1, so location_id = (0x86 << 8) | (0x00 << 3) | 0x1.
+    constexpr std::uint64_t k_nic_bus_number  = 0x86;
+    constexpr std::uint32_t k_nic_location_id = 0x8601;
+
+    testing::mock_nic_bus_info_t raw{};
+    raw.bdf.domain_number   = 1;
+    raw.bdf.bus_number      = k_nic_bus_number;
+    raw.bdf.device_number   = 0;
+    raw.bdf.function_number = 1;
+    EXPECT_CALL(*testing::g_mock_backend, get_nic_bus_info(k_handle, NotNull()))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<1>(raw), Return(k_ok)));
+
+    const DeviceSut sut{ m_session, k_handle };
+    const auto      address = sut.get_nic_pci_address();
+    EXPECT_EQ(address.domain, 1U);
+    EXPECT_EQ(address.location_id, k_nic_location_id);
+}
+
+TEST_F(DeviceBackendTest, get_nic_pci_address_throws_on_backend_error)
+{
+    EXPECT_CALL(*testing::g_mock_backend, get_nic_bus_info(k_handle, NotNull()))
+        .Times(1)
+        .WillOnce(Return(k_err));
+
+    const DeviceSut sut{ m_session, k_handle };
+    EXPECT_THROW(static_cast<void>(sut.get_nic_pci_address()), std::runtime_error);
 }
 
 TEST_F(DeviceBackendTest, get_nic_port_info_returns_empty_when_no_ports)

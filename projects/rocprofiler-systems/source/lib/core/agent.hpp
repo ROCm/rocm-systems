@@ -32,12 +32,12 @@ to_string(agent_type type)
 
 struct agent
 {
-    agent_type    type;
-    std::uint64_t handle;
-    std::uint64_t device_id;
-    std::uint32_t node_id;
-    std::int32_t  logical_node_id;
-    std::int32_t  logical_node_type_id;
+    agent_type    type;  ///< no default: every agent must say what it is
+    std::uint64_t handle               = 0;
+    std::uint64_t device_id            = 0;
+    std::uint32_t node_id              = 0;
+    std::int32_t  logical_node_id      = 0;
+    std::int32_t  logical_node_type_id = 0;
     std::string   name;
     std::string   model_name;
     std::string   vendor_name;

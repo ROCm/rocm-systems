@@ -59,9 +59,9 @@ public:
         }
         m_enabled    = traits_t::template get_enabled_metrics<Settings>();
         auto entries = traits_t::template enumerate_devices<Settings>(m_provider);
-        for(std::size_t position = 0; position < entries.size(); ++position)
+        for(auto& entry : entries)
         {
-            add_nic(std::move(entries[position]), position, out);
+            add_nic(std::move(entry), out);
         }
         LOG_INFO("Enabled {} NIC devices for AMD SMI sampling", m_nics.size());
         if(m_nics.empty())
@@ -116,10 +116,10 @@ private:
     };
 
     /** Builds and registers the schema of one NIC; a NIC without columns is skipped.
-     * `position` is the agent type index the traits gave the NIC; the tracks are named
-     * after the AMD SMI index. */
-    void add_nic(traits_t::device_entry entry, std::size_t position,
-                 collection::sink_interface& out)
+     * The schema names the NIC by its agent, not by its place in `entries`: an
+     * enumeration that finds a different set of NICs would renumber the places, while
+     * the agent a NIC keeps is the same one its earlier tracks were named after. */
+    void add_nic(traits_t::device_entry entry, collection::sink_interface& out)
     {
         nic_stream stream{ .entry = std::move(entry), .samples = {}, .metrics = {} };
         enabled_t  effective{};
@@ -127,8 +127,9 @@ private:
         const auto smi_index = stream.entry.device->get_index();
 
         collection::counter_schema description{
-            .agent       = agent_type::nic,
-            .agent_index = static_cast<std::uint32_t>(position),
+            .agent = agent_type::nic,
+            .agent_index =
+                static_cast<std::uint32_t>(stream.entry.device->get_agent_type_index()),
             .target_arch = "NIC",
             .event_category =
                 std::string{ category_info(ROCPROFSYS_CATEGORY_AMD_SMI_AINIC).name },

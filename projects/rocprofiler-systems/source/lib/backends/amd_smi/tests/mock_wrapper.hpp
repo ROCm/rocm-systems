@@ -106,8 +106,14 @@ struct mock_proc_info_t
 
 struct mock_nic_asic_info_t
 {
-    const char* product_name = "";
-    const char* vendor_name  = "";
+    const char*   product_name = "";
+    const char*   vendor_name  = "";
+    std::uint16_t device_id    = 0;
+};
+
+struct mock_nic_bus_info_t
+{
+    mock_bdf_t bdf = {};
 };
 
 struct mock_nic_port_t
@@ -182,6 +188,8 @@ struct gmock_backend_api
                 (std::uint64_t handle, std::uint32_t* count, mock_proc_info_t* list));
     MOCK_METHOD(mock_status_t, get_nic_asic_info,
                 (std::uint64_t handle, mock_nic_asic_info_t* out));
+    MOCK_METHOD(mock_status_t, get_nic_bus_info,
+                (std::uint64_t handle, mock_nic_bus_info_t* out));
     MOCK_METHOD(mock_status_t, get_nic_port_info,
                 (std::uint64_t handle, mock_nic_port_info_t* out));
     MOCK_METHOD(mock_status_t, get_nic_rdma_dev_info,
@@ -211,6 +219,7 @@ struct mock_backend
     using proc_info_t             = mock_proc_info_t;
     using processor_type          = std::uint32_t;
     using nic_asic_info_t         = mock_nic_asic_info_t;
+    using nic_bus_info_t          = mock_nic_bus_info_t;
     using nic_port_info_t         = mock_nic_port_info_t;
     using nic_rdma_devices_info_t = mock_nic_rdma_devices_info_t;
     using nic_stat_t              = mock_nic_stat_t;
@@ -299,6 +308,11 @@ struct mock_backend
     status_t get_nic_asic_info(processor_handle handle, nic_asic_info_t* out) const
     {
         return g_mock_backend->get_nic_asic_info(handle, out);
+    }
+
+    status_t get_nic_bus_info(processor_handle handle, nic_bus_info_t* out) const
+    {
+        return g_mock_backend->get_nic_bus_info(handle, out);
     }
 
     status_t get_nic_port_info(processor_handle handle, nic_port_info_t* out) const
