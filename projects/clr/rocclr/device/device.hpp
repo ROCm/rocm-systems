@@ -1565,7 +1565,73 @@ class MemObjMap : public AllStatic {
   //!< Remove an entry of mem object from the container
   static void RemoveMemObj(const void* k);
 
-  //!< Find the mem object based on the input pointer, outputs the offset
+  //!< Erase the MemObjMap_ entry at the exact base-address key k only if it still
+  //!< maps to object m. Returns true if an entry was erased. A retained pointer
+  //!< attribute query can drop the last reference, so ~Memory may run on the query
+  //!< thread after the free path returned and the key may already have been
+  //!< re-reserved by a different object; unconditional removal would then erase
+  //!< the new object's entry (#18131).
+  static bool RemoveMemObjIf(const void* k, const amd::Memory* m);
+
+  //!< RAII handle for a retained mem object lookup result. The object is retained
+  //!< while AllocatedLock_ is held, so a concurrent removal + release cannot destroy
+  //!< it underneath the caller; the reference is dropped when the handle is reset or
+  //!< destroyed. The destructor, move-assignment and reset() are defined out-of-line
+  //!< in device.cpp, where amd::Memory is a complete type.
+  //!<
+  //!< INVARIANT (#18131): a handle only ever holds an object whose reference count
+  //!< was incremented from a value > 0 under AllocatedLock_, via
+  //!< ReferenceCountedObject::tryRetain(). Because tryRetain() refuses to bump a
+  //!< count that has already reached 0, a lookup racing the free path either keeps
+  //!< a live object alive or returns an empty handle - it can never resurrect an
+  //!< object that is being destroyed. NOTE: tryRetain() alone is NOT sufficient to
+  //!< make a stale map entry safe - ReferenceCountedObject::release() stores 1
+  //!< before delete this, so a concurrent lookup could pass a range check against
+  //!< freed storage. Free paths MUST therefore remove their entry from the map
+  //!< (RemoveMemObj / RemoveVirtualMemObj) before dropping the reference that can
+  //!< bring the count to zero, so no lookup can observe the entry afterwards.
+  class FindMemObjRef {
+   public:
+    FindMemObjRef() = default;
+    FindMemObjRef(FindMemObjRef&& other) noexcept : mem_(other.mem_) { other.mem_ = nullptr; }
+    FindMemObjRef& operator=(FindMemObjRef&& other) noexcept;
+    FindMemObjRef(const FindMemObjRef&) = delete;
+    FindMemObjRef& operator=(const FindMemObjRef&) = delete;
+
+    ~FindMemObjRef();
+
+    amd::Memory* get() const { return mem_; }
+    explicit operator bool() const { return mem_ != nullptr; }
+    amd::Memory* operator->() const { return mem_; }
+
+    //!< Drop the retained reference, if any.
+    void reset();
+
+    //!< Adopt a reference to mem that the caller has already retained (count > 0)
+    //!< itself. The handle takes ownership of that reference and will release()
+    //!< it. The caller must have retained it with tryRetain() (or from an
+    //!< initial count of 1) so this never adopts an object being destroyed.
+    void set(amd::Memory* mem) { mem_ = mem; }
+
+   private:
+    friend class MemObjMap;
+    amd::Memory* mem_ = nullptr;
+  };
+
+  //!< Retained variant of FindMemObj: the returned handle keeps the object alive
+  //!< until it is destroyed, so the pointer may be used after a concurrent free.
+  //!< @note The object is retained via ReferenceCountedObject::tryRetain() while
+  //!< AllocatedLock_ is held; if the free path has already dropped its reference
+  //!< (count reached zero) tryRetain() fails and an empty handle is returned
+  //!< instead of resurrecting the object. Safe use additionally requires free
+  //!< paths to remove their map entry before the final release() - see the
+  //!< FindMemObjRef invariant note above.
+  static FindMemObjRef FindMemObjRetained(const void* k, size_t* offset = nullptr,
+                                          Device* dev = nullptr);
+
+  //!< Find the mem object based on the input pointer, outputs the offset.
+  //!< @note The returned pointer is not retained; a concurrent hipFree may destroy
+  //!< it. Use FindMemObjRetained when the pointer may outlive the lookup.
   static amd::Memory* FindMemObj(const void* k, size_t* offset = nullptr, Device* dev = nullptr);
   //!< Find any registered mem object whose range overlaps [ptr, ptr + size).
   static amd::Memory* FindOverlap(const void* ptr, size_t size);
@@ -1596,8 +1662,15 @@ class MemObjMap : public AllStatic {
 
   //!< Same as RemoveMemObj but for virtual addressing
   static void RemoveVirtualMemObj(const void* k);
+  //!< Same as RemoveMemObjIf but for VirtualMemObjMap_: erase the entry at the
+  //!< exact base-address key k only if it still maps to object m. Same
+  //!< query-thread-drops-last-ref ABA protection as RemoveMemObjIf (#18131).
+  static bool RemoveVirtualMemObjIf(const void* k, const amd::Memory* m);
   //!< Same as FindMemObj but for virtual addressing
   static amd::Memory* FindVirtualMemObj(const void* k);
+  //!< Retained variant of FindVirtualMemObj: the returned handle keeps the
+  //!< object alive until it is destroyed (#18131).
+  static FindMemObjRef FindVirtualMemObjRetained(const void* k);
 
   //!< Same as AddMemObj but for virtual ipc handle to MemObj mapping
   static void AddIpcHandleMemObj(const IpcMemHandle& k, amd::Memory* v);
@@ -2583,6 +2656,12 @@ class Device : public RuntimeObject {
 
   void SetActiveWait(bool state) { activeWait_ = state; }
 
+  //! Returns the arena memory object covering ptr, with its offset, if any.
+  //! @note The returned object is NOT retained (the arena object lives until
+  //! device teardown). Callers that cannot guarantee the object's lifetime
+  //! (e.g. pointer attribute queries racing a concurrent free, #18131) must
+  //! retain it themselves - see hip::getMemoryObjectRetained. On failure
+  //! returns nullptr.
   virtual amd::Memory* GetArenaMemObj(const void* ptr, size_t& offset, size_t size = 0) {
     return nullptr;
   }

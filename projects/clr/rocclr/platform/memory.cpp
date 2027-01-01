@@ -449,16 +449,23 @@ Memory::~Memory() {
   }
   hostMemRef_.deallocateMemory(context_());
   if (parent_ == nullptr && (getMemFlags() & CL_MEM_VA_RANGE_AMD)) {
-    // The mapping may manually be removed prior to objects destruction
-    if (amd::MemObjMap::FindVirtualMemObj(getSvmPtr())) {
-      amd::MemObjMap::RemoveVirtualMemObj(getSvmPtr());
-    }
+    // The mapping may manually be removed prior to objects destruction. The
+    // removal must be atomic-under-AllocatedLock_ and identity-checked: a pointer
+    // attribute query (FindVirtualMemObjRetained / FindMemObjRetained, #18131) can
+    // drop the last reference here, so this destructor may run on the query thread
+    // after hipMemAddressFree already returned and the VA range was re-reserved by
+    // a new object. A find-then-remove pair, or an unconditional erase, could
+    // erase the NEW reservation's entry by then (ABA). RemoveVirtualMemObjIf /
+    // RemoveMemObjIf erase the entry only while it still maps to this object.
+    amd::MemObjMap::RemoveVirtualMemObjIf(getSvmPtr(), this);
     // If runtime executes graph mempool with VM, then VA can be mapped in space
     // for graph validation logic during execution. And the reason it's not unmaped
-    // in graph itself because the app can have a graph without a free node
-    if (amd::MemObjMap::FindMemObj(getSvmPtr())) {
-      amd::MemObjMap::RemoveMemObj(getSvmPtr());
-    }
+    // in graph itself because the app can have a graph without a free node.
+    // The graph path inserts the VA base object itself at the alloc pointer
+    // (hip_graph_internal.hpp GraphMemAllocNode::ReserveAddress / CreateCommand),
+    // so the identity check matches; a sub-object's entry, if ever present at this
+    // exact key, belongs to a different object and is left untouched.
+    amd::MemObjMap::RemoveMemObjIf(getSvmPtr(), this);
   }
 }
 
