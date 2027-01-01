@@ -1054,6 +1054,13 @@ TEST(rocrtstFunc, PcSampling_StochasticSessionLifecycle) {
     RunCustomTestEpilog(&pcs);
 }
 
+TEST(rocrtstFunc, PcSampling_CrossMethodCreateBusy) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestCrossMethodCreateBusy();
+    RunCustomTestEpilog(&pcs);
+}
+
 TEST(rocrtstFunc, Memory_Alignment_Test) {
     MemoryAlignmentTest ma;
     if (!RunCustomTestProlog(&ma)) return;

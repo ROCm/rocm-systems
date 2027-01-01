@@ -44,6 +44,10 @@ class PcSamplingTest : public TestBase {
   // Same lifecycle, for the stochastic sampling method.
   void TestStochasticSessionLifecycle();
 
+  // On an agent advertising both methods, a second-method create must return
+  // HSA_STATUS_ERROR_RESOURCE_BUSY while the first session exists, and succeed after it is gone.
+  void TestCrossMethodCreateBusy();
+
  private:
   // Finds the first GPU agent advertising `method` and runs a full
   // create/start/dispatch/flush/stop/destroy session against it.
