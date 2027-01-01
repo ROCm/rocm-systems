@@ -13,11 +13,16 @@ function(rocprofiler_sdk_get_gfx_architectures _VAR)
 
     set(CMAKE_MESSAGE_INDENT "[${PROJECT_NAME}]${ARG_PREFIX} ")
 
+    # No fixed /opt/rocm here: with ROCm installed under another prefix, ROCM_PATH
+    # unset and a different ROCm at /opt/rocm, a fixed hint runs that other
+    # install's rocminfo and takes its GPU targets. The package's own prefix
+    # (rocprofiler-sdk_ROOT_DIR / rocm_version_DIR) and ROCM_PATH cover it; a
+    # caller with a non-standard prefix can still pass -Drocminfo_EXECUTABLE.
     find_program(
         rocminfo_EXECUTABLE
         NAMES rocminfo
-        HINTS ${rocprofiler-sdk_ROOT_DIR} ${rocm_version_DIR} ${ROCM_PATH} /opt/rocm
-        PATHS ${rocprofiler-sdk_ROOT_DIR} ${rocm_version_DIR} ${ROCM_PATH} /opt/rocm
+        HINTS ${rocprofiler-sdk_ROOT_DIR} ${rocm_version_DIR} ${ROCM_PATH}
+        PATHS ${rocprofiler-sdk_ROOT_DIR} ${rocm_version_DIR} ${ROCM_PATH}
         PATH_SUFFIXES bin)
 
     if(rocminfo_EXECUTABLE)
