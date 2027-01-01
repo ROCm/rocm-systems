@@ -340,6 +340,12 @@ do_test_runner_guards() {
     && python3 -m unittest discover -s tests -t . -v )
 }
 
+# Windows HIP source-staging tests (cmake/scripts/stage_windows.py). CPU-only.
+do_windows_staging_guards() {
+  echo "==> HIP source-staging guards (CPU-only Python unittest)"
+  python3 "$RCCL_ROOT/cmake/scripts/test_stage_windows.py" -v
+}
+
 # All CPU-only guards. They run here rather than as ctest cases because nothing
 # in RCCL CI runs `ctest`. Collected with `|| rc=1` rather than run back to back
 # so that under `set -e` an early failure still leaves the later guards running
@@ -347,6 +353,7 @@ do_test_runner_guards() {
 # do_host_tests above.
 do_guards() {
   local rc=0
+  do_windows_staging_guards || rc=1
   do_makefile_depflags || rc=1
   do_gin_allgather_prerequisites || rc=1
   do_device_table_guards || rc=1
