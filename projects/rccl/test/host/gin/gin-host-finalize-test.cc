@@ -62,6 +62,7 @@ static int g_peerGinCommCount = 2;
 static int g_lastSentGinCommCount = -1;
 
 int64_t ncclParamGinType() { return NCCL_GIN_TYPE_NONE; }
+bool ncclTopoCrossNicIsAuto() { return false; }
 
 ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm*, int* localGinDevs, int* localGinCount) {
   for (int i = 0; i < g_localGinDevCount; i++) localGinDevs[i] = i;

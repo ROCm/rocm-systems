@@ -657,6 +657,13 @@ ncclResult_t ncclGinDevCommSetup(struct ncclComm* comm, struct ncclDevCommRequir
   }
 
   WARN("GIN: DevComm setup failed on all available backends");
+  // [RCCL] Full-mesh GIN on a rail-only fabric fails here; name the likely cause (AICOMRCCL-4084).
+  if (ginState->ginConnectionType == NCCL_GIN_CONNECTION_FULL && ncclTopoCrossNicIsAuto() && comm->nNodes > 1 &&
+      comm->contiguousRanksPerHost != INT_MAX) {
+    WARN("GIN: full-mesh GIN setup failed with NCCL_CROSS_NIC unset (auto). If this fabric is rail-only "
+         "(each NIC reaches only the same-index NIC on other nodes), set NCCL_CROSS_NIC=0 to use rail-connected "
+         "GIN/RMA; set NCCL_CROSS_NIC=1 to keep full-mesh and silence this hint.");
+  }
   return ncclInternalError;
 }
 

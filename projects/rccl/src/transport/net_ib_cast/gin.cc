@@ -198,8 +198,9 @@ out:
     INFO(NCCL_NET, "NET/IB/GIN: allgather aborted on rank %d/%d at step %d/%d", cComm->rank, cComm->nranks, step,
          cComm->nranks - 1);
   } else if (status != ncclSuccess) {
-    WARN("NET/IB/GIN: allgather failed (res=%d) on rank %d/%d at step %d/%d", status, cComm->rank, cComm->nranks, step,
-         cComm->nranks - 1);
+    WARN("NET/IB/GIN: allgather failed (res=%d) on rank %d/%d at step %d/%d (ring: send to rank %d, recv from rank %d)",
+         status, cComm->rank, cComm->nranks, step, cComm->nranks - 1, (cComm->rank + 1) % cComm->nranks,
+         (cComm->rank - 1 + cComm->nranks) % cComm->nranks);
   }
 
   if (rMhandle) netIbCast.deregMr(cComm->recvComm, rMhandle);
