@@ -403,7 +403,7 @@ struct RunWorkBatch {
     int tid = threadIdx.x;
     int tn = blockDim.x;
 
-    if (RedOpArg<RedOp>::ArgUsed) {
+    if constexpr (RedOpArg<RedOp>::ArgUsed) {
       int nWorks = ncclShmem.nWorks;
       for (int w = tid; w < nWorks; w += tn) {
         struct ncclDevWorkColl* work = (ncclDevWorkColl*)(ncclShmem.workStorage + w * ncclShmem.workSize);

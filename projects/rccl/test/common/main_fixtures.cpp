@@ -6,6 +6,7 @@
 
  #include <gtest/gtest.h>
  #include "EnvVars.hpp"
+ #include "CoverageFinalize.hpp"
  
  int main(int argc, char **argv)
  {
@@ -40,6 +41,6 @@
      }
      printf("[ TIMING   ] Total time: %10.2f minutes\n", totalTimeMsec / (60 * 1000.0));
    }
-   return retCode;
+   return FinalizeTestCoverage(retCode);
  }
  
