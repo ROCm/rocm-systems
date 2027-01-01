@@ -62,6 +62,7 @@ enable GIN plugins.
 | `NCCL_P2P_DISABLE` | `0` | Set to `1` to force inter-GPU traffic over the network (useful for single-node GIN testing) |
 | `NCCL_IB_MERGE_NICS` | `1` | No effect on GIN: every backend keeps using physical devices and never receives a fused vNIC. Fusion applies to the regular transport only, so it does not need to be disabled |
 | `RCCL_IB_WRITE_ONLY` | `-1` | IB-CAST GIN PROXY only. `-1` auto (write-only if a READ or FETCH_ADD probe failed), `0` force native verbs, `1` force WRITE_WITH_IMM emulation of Get/Signal. See [ib-cast-write-only-protocol](../../docs/contrib/GIN/ib-cast-write-only-protocol.md). |
+| `RCCL_GIN_GDA_WRITE_ONLY` | `-1` | rocSHMEM GDA only, experimental. `-1` auto (write-only if the FETCH_ADD probe failed on a rank's NIC), `0` RDMA atomics, `1` write-only. Write-only signals keep one slot per sender: the sender RDMA-writes its running total, and a read sums the slots. Indexed signals only; a VA signal traps the kernel. One rank needing it makes the whole communicator write-only. |
 
 ### Example: AlltoAll with SDMA backend (8 GPUs, single node)
 

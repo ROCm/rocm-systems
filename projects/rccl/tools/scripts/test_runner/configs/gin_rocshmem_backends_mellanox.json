@@ -235,6 +235,52 @@
         "NCCL_GIN_TYPE": "6"
       }
     },
+    "gin_devmpi_gda_write_only": {
+      "extends": "default",
+      "description": "GDA with RCCL_GIN_GDA_WRITE_ONLY=1 on NICs whose FETCH_ADD probe passes: per-sender signal slots, reset offsets and the per-peer lock. Signal cases only; VA signals trap in this mode. The 4-rank cases put three senders on each signal.",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_GIN_TYPE": "6",
+        "RCCL_GIN_GDA_WRITE_ONLY": "1"
+      },
+      "tests": [
+        { "name": "WO_Put_BasicAndOffsets",   "description": "Put with signal, write-only",                 "test_filter": "GinMPIDeviceTests.Put_BasicAndOffsets" },
+        { "name": "WO_PutValue_Inline",       "description": "Inline put-value with signal, write-only",    "test_filter": "GinMPIDeviceTests.PutValue_Inline" },
+        { "name": "WO_Signal_NoPayload",      "description": "Signal-only, write-only",                     "test_filter": "GinMPIDeviceTests.Signal_NoPayload" },
+        { "name": "WO_Signal_HighIdNoOverflow", "description": "High signal id, write-only slot layout",    "test_filter": "GinMPIDeviceTests.Signal_HighIdNoOverflow" },
+        { "name": "WO_SignalAdd_AndShadow",   "description": "Signal add and shadow waits, write-only",     "test_filter": "GinMPIDeviceTests.SignalAdd_AndShadow" },
+        { "name": "WO_Signal_WaitRead_Low32Bits", "description": "32-bit signal reads over summed slots",   "test_filter": "GinMPIDeviceTests.Signal_WaitRead_Low32Bits" },
+        { "name": "WO_SignalReset",           "description": "Reset records the slot sum as the offset",   "test_filter": "GinMPIDeviceTests.SignalReset_*" },
+        { "name": "WO_WaitCounterAndSignal",  "description": "Counter and signal together, write-only",    "test_filter": "GinMPIDeviceTests.WaitCounterAndSignal" },
+        { "name": "WO_Barrier_TwoRanks",      "description": "GIN barrier, write-only",                     "test_filter": "GinMPIDeviceTests.Barrier_TwoRanks" },
+        { "name": "WO_Timeout_WaitSignal",    "description": "Indexed waitSignal timeout, write-only",      "test_filter": "GinMPIDeviceTests.Timeout_WaitSignal" },
+        {
+          "name": "WO_MultiContext", "description": "Per-context slots, totals and locks (4 contexts), write-only", "test_filter": "GinMPIDeviceTests.*MultiContext*:-GinMPIDeviceTests.VASignal_*",
+          "env_variables": { "NCCL_GIN_NCONTEXTS": "4" }
+        },
+        {
+          "name": "WO_Barrier_FourRanks", "description": "Every rank signals every other, write-only (2 ranks/node)", "test_filter": "GinMPIDeviceTests.Barrier_FourRanks",
+          "num_ranks": 4, "num_gpus": 2
+        },
+        {
+          "name": "WO_Barrier_WorldMultiIndex", "description": "World GIN barrier, 4 indices, three senders per signal (2 ranks/node)", "test_filter": "GinMPIDeviceTests.Barrier_WorldMultiIndex",
+          "num_ranks": 4, "num_gpus": 2
+        },
+        {
+          "name": "WO_Alltoall", "description": "Alltoall references, each rank receives from three (2 ranks/node)", "test_filter": "GinMPIDeviceTests.Alltoall_PureReference:GinMPIDeviceTests.Alltoall_WorldGinBarrierReference",
+          "num_ranks": 4, "num_gpus": 2
+        }
+      ]
+    },
     "gin_devmpi_sdma": {
       "extends": "gin_devmpi_common",
       "description": "SDMA is a single-node backend: every GinMPIDeviceTests case runs on a single node (num_nodes=1). Cross-node cases (Put_CrossNode/Alltoall_CrossNode/ReduceScatter_Symmetric*) self-skip.",
@@ -396,6 +442,12 @@
       "name": "GIN Device MPI Tests - GDA",
       "description": "Every GinMPIDeviceTests case, one mpirun per test, on the GDA backend",
       "config": "gin_devmpi_gda",
+      "enabled": true
+    },
+    {
+      "name": "GIN Device MPI Tests - GDA write-only signals",
+      "description": "GinMPIDeviceTests signal cases on the GDA backend with RCCL_GIN_GDA_WRITE_ONLY=1, 2 and 4 ranks over 2 nodes",
+      "config": "gin_devmpi_gda_write_only",
       "enabled": true
     },
     {

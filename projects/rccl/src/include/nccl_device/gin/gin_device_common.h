@@ -198,6 +198,15 @@ struct ncclGinApi_GetSignalPtr {
   NCCL_DEVICE_INLINE static ncclGinOffsetPtr call(ncclGinCtx, int peer, ncclGinSignal_t signalId);
 };
 
+// RCCL: the raw value at a signal GetSignalPtr returned (sig.offset not subtracted). One 64-bit word on
+// every backend but rocSHMEM GDA with write-only signals, where it is the sum of one slot per sender.
+template <ncclNetDeviceType backend>
+struct ncclGinApi_LoadSignal {
+  NCCL_DEVICE_INLINE static uint64_t call(ncclGinCtx, ncclGinOffsetPtr sig, cuda::memory_order ord) {
+    return cuda::atomic_ref<uint64_t>{*sig.ptr}.load(ord);
+  }
+};
+
 template <ncclNetDeviceType backend>
 struct ncclGinApi_GetCounterPtr {
   NCCL_DEVICE_INLINE static ncclGinOffsetPtr call(ncclGinCtx, int peer, ncclGinCounter_t counterId);

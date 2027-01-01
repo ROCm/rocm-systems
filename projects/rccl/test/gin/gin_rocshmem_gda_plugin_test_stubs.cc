@@ -15,6 +15,8 @@
 #include "debug.h"
 #include "param.h"
 #include "common_cast.h"  // ncclIbDev / IbCastDevs / MAX_IB_DEVS / MAXNAMESIZE
+#include "capability_cast.h"  // IbCastCapProbeDevices
+#include <cstdlib>
 #include <dlfcn.h>
 #include <hip/hip_runtime.h>
 #include <set>
@@ -27,6 +29,9 @@ struct State {
   int bootstrapRank = 0;
   bool createQpsFail = false;
   bool regMrFail = false;
+  int nicAtomicSupported = 1;
+  bool peersWantWriteOnly = false;
+  int capProbeCalls = 0;
   std::vector<RegMrCall> regMrCalls;
   std::set<void*> liveMrs;
   int destroyQpsCalls = 0;
@@ -49,6 +54,8 @@ void SetBootstrapLayout(int nranks, int rank) {
 }
 void SetCreateQpsFail(bool fail) { g.createQpsFail = fail; }
 void SetRegMrFail(bool fail) { g.regMrFail = fail; }
+void SetNicAtomicSupported(int supported) { g.nicAtomicSupported = supported; }
+void SetPeersWantWriteOnly(bool want) { g.peersWantWriteOnly = want; }
 
 uint32_t PeerRkey(int pe) { return 0x5100u + static_cast<uint32_t>(pe); }
 uintptr_t PeerAddr(int pe) { return 0x7f0000000000ULL + static_cast<uintptr_t>(pe) * 0x10000000ULL; }
@@ -57,6 +64,7 @@ void** FakeGpuQps() { return reinterpret_cast<void**>(&g_gpuQpsToken); }
 const std::vector<RegMrCall>& GetRegMrCalls() { return g.regMrCalls; }
 int GetLiveMrCount() { return static_cast<int>(g.liveMrs.size()); }
 int GetDestroyQpsCalls() { return g.destroyQpsCalls; }
+int GetCapProbeCalls() { return g.capProbeCalls; }
 bool IsLiveHipAllocation(const void* ptr) { return g.liveHipAllocs.count(ptr) == 1; }
 int GetLiveHipAllocationCount() { return static_cast<int>(g.liveHipAllocs.size()); }
 
@@ -106,6 +114,13 @@ ncclResult_t ncclParamRegistry::add(std::string /*key*/, ncclParamInfo_t /*info*
 extern "C" const char* ncclParamEnvPluginGet(const char* /*key*/, bool /*envInit*/) { return nullptr; }
 extern "C" bool ncclParamIsCacheDisabled(const char* /*key*/) { return false; }
 
+// Behind RCCL_PARAM (RCCL_GIN_GDA_WRITE_ONLY). Never caches, so each test's ScopedEnv takes effect.
+int64_t ncclLoadParam(char const* env, int64_t deftVal, int64_t, int64_t*, int8_t* noCache) {
+  const char* value = env == nullptr ? nullptr : getenv(env);
+  if (noCache) *noCache = 1;
+  return value == nullptr || *value == '\0' ? deftVal : strtoll(value, nullptr, 0);
+}
+
 // IB-CAST device table + enumeration. Real definitions live in
 // transport/net_ib_cast/, which this target does not link. The plugin's NIC
 // enumeration intersects rocshmem_gin_list_devices() names with IbCastDevs[],
@@ -118,11 +133,22 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t, ncclProfilerCallback_t) {
   if (IbCastNDevs > MAX_IB_DEVS) IbCastNDevs = MAX_IB_DEVS;
   for (int i = 0; i < IbCastNDevs; i++) {
     snprintf(IbCastDevs[i].devName, MAXNAMESIZE, "nic%d", i);
+    IbCastDevs[i].atomicSupported = -1;  // not probed yet, as init.cc seeds it
   }
   return ncclSuccess;
 }
 
 ncclResult_t IbCastFinalizeDevices(void) { return ncclSuccess; }
+
+// capability.cc: probes each device not probed yet; the FETCH_ADD result comes from SetNicAtomicSupported.
+ncclResult_t IbCastCapProbeDevices() {
+  ++Stubs::g.capProbeCalls;
+  for (int i = 0; i < IbCastNDevs; i++) {
+    int8_t& atomic = IbCastDevs[i].atomicSupported;
+    if (atomic < 0) atomic = static_cast<int8_t>(Stubs::g.nicAtomicSupported);
+  }
+  return ncclSuccess;
+}
 
 ncclResult_t IbCastGetPhysProperties(int dev, ncclNetProperties_t* props) {
   if (dev < 0 || dev >= IbCastNDevs) return ncclInvalidUsage;
@@ -158,7 +184,9 @@ ncclResult_t bootstrapAllGather(void* commState, void* allData, int size) {
   (void)commState;
   for (int pe = 0; pe < Stubs::g.bootstrapNranks; ++pe) {
     if (pe == Stubs::g.bootstrapRank) continue;
-    if (size == static_cast<int>(sizeof(uint32_t))) {
+    if (size == static_cast<int>(sizeof(uint8_t))) {
+      static_cast<uint8_t*>(allData)[pe] = Stubs::g.peersWantWriteOnly ? 1 : 0;  // createContext's write-only vote
+    } else if (size == static_cast<int>(sizeof(uint32_t))) {
       static_cast<uint32_t*>(allData)[pe] = Stubs::PeerRkey(pe);
     } else if (size == static_cast<int>(sizeof(uintptr_t))) {
       static_cast<uintptr_t*>(allData)[pe] = Stubs::PeerAddr(pe);

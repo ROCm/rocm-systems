@@ -1238,6 +1238,30 @@ internal slot.
           ``ncclInvalidUsage``. Host windows are unaffected.
         | Default: ``-1``
 
+    * - | ``RCCL_GIN_GDA_WRITE_ONLY``
+        | Selects write-only signals for the rocSHMEM GDA GIN backend
+          (``NCCL_GIN_TYPE=6``). A signal is normally an RDMA FETCH_ADD into the
+          peer's signal; a NIC that cannot complete one never delivers it. With
+          write-only signals, each signal has one slot per sending rank: the
+          sender RDMA-writes its running total into its slot, and reading or
+          waiting on the signal adds up the slots. Indexed signals work this way;
+          a VA signal (a cell in a registered window) has no slot per sender and
+          traps the kernel. RCCL-specific. Experimental. Has no effect on other
+          GIN backends.
+      - | ``-1``: Auto. Use write-only signals if the loopback FETCH_ADD probe
+          failed on the NIC a rank uses (default). A probe that could not run
+          counts as passed. The probe targets host memory, so a NIC that
+          completes FETCH_ADD there but not into GPU memory keeps RDMA atomics
+          and its signals still hang; set ``1`` for it.
+        | ``0``: Use RDMA atomics, unless another rank needs write-only signals.
+        | ``1``: Always use write-only signals.
+        | One rank needing write-only signals makes them write-only on the whole
+          communicator. RCCL then logs ``signals are write-only`` at ``WARN``.
+        | Each indexed signal allocates ``nRanks`` 8-byte slots (plus matching
+          sender-side tracking), so a world barrier with one signal per rank
+          uses ``O(nRanks^2)`` signal memory per rank.
+        | Default: ``-1``
+
     * - | ``NCCL_GIN_ALLGATHER_ENABLE``
         | GIN-SDMA AllGather on a single node. Compiled only in the
           ``--rocshmem-gin`` build.

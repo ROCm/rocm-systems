@@ -68,6 +68,10 @@ struct GdaHarness {
 // span, shared QPs, and per-context signal_raddrs slices offset by
 // contextId * kNSignals. dContexts holds the GPU-context array; host.ctx is
 // always contexts[0] so existing single-context kernels keep working.
+//
+// writeOnly mirrors createContext with RCCL_GIN_GDA_WRITE_ONLY: each context's
+// stripe holds kNSignals * kNRanks slots (see slot()), and each context gets
+// this rank's per-(peer, signal) totals, per-peer locks and per-signal reset sums.
 class GdaEnv {
 public:
   static constexpr int kNRanks = 2;
@@ -76,6 +80,8 @@ public:
   static constexpr uint32_t kNCounters = 2;
 
   int nContexts;
+  bool writeOnly;
+  int rank = 0;  // this rank in every context; set before build()
   DeviceBuffer<rocshmem::QueuePair> qp;
   DeviceBuffer<rocshmem::QueuePair*> qps;
   DeviceBuffer<uint64_t> signals;
@@ -88,13 +94,22 @@ public:
   DeviceBuffer<uint8_t> src;
   DeviceBuffer<ncclGinRocshmemGdaGPUContext> dContexts;
   DeviceBuffer<GdaHarness> dHarness;
+  DeviceBuffer<uint64_t> signalSent;
+  DeviceBuffer<uint32_t> signalLocks;
+  DeviceBuffer<uint64_t> signalBase;
   GdaHarness host{};
 
-  explicit GdaEnv(size_t bytes, int nContexts_ = 1)
+  // Write-only layout: the slot `sender` writes for signal `id` of context `c`.
+  static size_t slot(int c, uint32_t id, int sender) {
+    return (static_cast<size_t>(c) * kNSignals + id) * kNRanks + static_cast<size_t>(sender);
+  }
+
+  explicit GdaEnv(size_t bytes, int nContexts_ = 1, bool writeOnly_ = false)
       : nContexts(nContexts_),
+        writeOnly(writeOnly_),
         qp(kNRanks),
         qps(kNRanks),
-        signals(static_cast<size_t>(kNSignals) * static_cast<size_t>(nContexts_)),
+        signals(static_cast<size_t>(kNSignals) * (writeOnly_ ? kNRanks : 1) * static_cast<size_t>(nContexts_)),
         counters(static_cast<size_t>(kNCounters) * static_cast<size_t>(nContexts_)),
         // One peer-rkey array for the whole signal MR (mirrors createContext).
         signalRkeys(kNRanks),
@@ -104,9 +119,13 @@ public:
         dst(bytes ? bytes : 1),
         src(bytes ? bytes : 1),
         dContexts(nContexts_),
-        dHarness(1) {}
+        dHarness(1),
+        signalSent(static_cast<size_t>(kNRanks) * kNSignals * static_cast<size_t>(nContexts_)),
+        signalLocks(static_cast<size_t>(kNRanks) * static_cast<size_t>(nContexts_)),
+        signalBase(static_cast<size_t>(kNSignals) * static_cast<size_t>(nContexts_)) {}
 
   void build() {
+    const size_t stripe = static_cast<size_t>(kNSignals) * (writeOnly ? kNRanks : 1);
     qp.zero();
     std::vector<rocshmem::QueuePair*> qpRow(kNRanks);
     for (int i = 0; i < kNRanks; ++i) qpRow[i] = qp.ptr + i;
@@ -116,11 +135,14 @@ public:
     counters.zero();
     signalRkeys.zero();
     dstRkeys.zero();
+    signalSent.zero();
+    signalLocks.zero();
+    signalBase.zero();
 
     std::vector<uintptr_t> sraddr(static_cast<size_t>(kNRanks) * static_cast<size_t>(nContexts), 0);
     for (int c = 0; c < nContexts; ++c) {
       sraddr[static_cast<size_t>(c) * kNRanks + kPeer] =
-          reinterpret_cast<uintptr_t>(signals.ptr + static_cast<size_t>(c) * kNSignals);
+          reinterpret_cast<uintptr_t>(signals.ptr + static_cast<size_t>(c) * stripe);
     }
     signalRaddrs.copyFrom(sraddr);
 
@@ -132,14 +154,20 @@ public:
     for (int c = 0; c < nContexts; ++c) {
       hostCtxs[static_cast<size_t>(c)] = {};
       hostCtxs[static_cast<size_t>(c)].qps = qps.ptr;
-      hostCtxs[static_cast<size_t>(c)].signals = signals.ptr + static_cast<size_t>(c) * kNSignals;
+      hostCtxs[static_cast<size_t>(c)].signals = signals.ptr + static_cast<size_t>(c) * stripe;
       hostCtxs[static_cast<size_t>(c)].counters = counters.ptr + static_cast<size_t>(c) * kNCounters;
       hostCtxs[static_cast<size_t>(c)].signal_rkeys = signalRkeys.ptr;
       hostCtxs[static_cast<size_t>(c)].signal_raddrs = signalRaddrs.ptr + static_cast<size_t>(c) * kNRanks;
       hostCtxs[static_cast<size_t>(c)].nSignals = kNSignals;
       hostCtxs[static_cast<size_t>(c)].nCounters = kNCounters;
       hostCtxs[static_cast<size_t>(c)].nRanks = kNRanks;
-      hostCtxs[static_cast<size_t>(c)].rank = 0;
+      hostCtxs[static_cast<size_t>(c)].rank = rank;
+      if (writeOnly) {
+        hostCtxs[static_cast<size_t>(c)].writeOnly = 1;
+        hostCtxs[static_cast<size_t>(c)].signalSent = signalSent.ptr + static_cast<size_t>(c) * kNRanks * kNSignals;
+        hostCtxs[static_cast<size_t>(c)].signalLocks = signalLocks.ptr + static_cast<size_t>(c) * kNRanks;
+        hostCtxs[static_cast<size_t>(c)].signalBase = signalBase.ptr + static_cast<size_t>(c) * kNSignals;
+      }
     }
     dContexts.copyFrom(hostCtxs.data(), static_cast<size_t>(nContexts));
 
@@ -1167,6 +1195,160 @@ TEST_F(GinRocshmemGdaTemplateTest, Put_GpuModeDataLandsAtRemote) {
 
 TEST_F(GinRocshmemGdaTemplateTest, Put_CtaModeDataLandsAtRemote) {
   expectModeDataLands(NCCL_GIN_RESOURCE_SHARING_CTA);
+}
+
+// G29: write-only signals (RCCL_GIN_GDA_WRITE_ONLY). Put and PutValue post no
+// atomic: they RDMA-write this rank's running total for (peer, signal) into this
+// rank's slot of the signal on the peer. GPU sharing takes the per-peer lock,
+// THREAD does not; both must lay the total out the same way.
+constexpr int kWoContext = 1;
+constexpr uint32_t kWoSignal = 2;
+
+__global__ void kernelWriteOnlySignals(GdaHarness* h, ncclGinRocshmemGdaGPUContext* contexts, uint8_t mode,
+                                       bool putValue) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = contexts;
+  ginCtx.contextId = kWoContext;
+  ginCtx.nRanks = 2;
+  ginCtx.resourceSharingMode = mode;
+  ncclGinSignalDescriptor sig{};
+  sig.type = NCCL_GIN_SIGNAL_TYPE_INDEXED;
+  sig.indexedSignal.signalId = kWoSignal;
+  // Add 5, then Inc (99 normalizes to 1): the slot ends at the running total, 6.
+  const ncclGinSignalOp_t ops[] = {ncclGinSignalAdd, ncclGinSignalInc};
+  const uint64_t args[] = {5, 99};
+  for (int i = 0; i < 2; ++i) {
+    if (putValue) {
+      ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(
+          ginCtx, ncclCoopThread{}, 1, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0, 0xC0DE0000u + i, sig,
+          ops[i], args[i], false, nullptr, cuda::thread_scope_system, cuda::thread_scope_system);
+    } else {
+      ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(
+          ginCtx, ncclCoopThread{}, 1, true, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0,
+          reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, 32, sig, ops[i], args[i], false, 0, false, nullptr,
+          cuda::thread_scope_system, cuda::thread_scope_system);
+    }
+  }
+}
+
+TEST_F(GinRocshmemGdaTemplateTest, WriteOnly_PutsWriteSenderTotalIntoItsSlot) {
+  // Rank 0 and rank 1 both signal peer 1 (whose signals map back at the local stripes), so the slot must follow
+  // the sender's rank, not the peer and not slot 0.
+  for (const int rank : {0, 1}) {
+    for (const uint8_t mode : {static_cast<uint8_t>(NCCL_GIN_RESOURCE_SHARING_GPU),
+                               static_cast<uint8_t>(NCCL_GIN_RESOURCE_SHARING_THREAD)}) {
+      for (const bool putValue : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << "rank=" << rank << " mode=" << static_cast<int>(mode)
+                                          << " putValue=" << putValue);
+        GdaEnv env(32, /*nContexts=*/2, /*writeOnly=*/true);
+        env.rank = rank;
+        env.src.zero();
+        env.build();
+        resetSignalCount();
+        kernelWriteOnlySignals<<<1, 1>>>(env.dHarness.ptr, env.dContexts.ptr, mode, putValue);
+        syncAndCheck();
+        EXPECT_EQ(readSignalCount(), 0ULL) << "a write-only signal must not post an RDMA atomic";
+
+        std::vector<uint64_t> wantSlots(env.signals.count, 0);
+        wantSlots[GdaEnv::slot(kWoContext, kWoSignal, /*sender=*/rank)] = 6;
+        EXPECT_EQ(env.signals.copyTo(), wantSlots)
+            << "only this rank's slot of the signal, in the context-1 stripe, takes the total";
+        std::vector<uint64_t> wantSent(env.signalSent.count, 0);
+        wantSent[(static_cast<size_t>(kWoContext) * GdaEnv::kNRanks + GdaEnv::kPeer) * GdaEnv::kNSignals +
+                 kWoSignal] = 6;
+        EXPECT_EQ(env.signalSent.copyTo(), wantSent) << "the running total is kept per context, peer and signal";
+        EXPECT_EQ(env.signalLocks.copyTo(), std::vector<uint32_t>(env.signalLocks.count, 0))
+            << "every per-peer lock must be released";
+      }
+    }
+  }
+}
+
+// G30: with write-only signals a read adds up the signal's slots (GetSignalPtr
+// strides by kNRanks), and a reset records that sum as the offset instead of
+// zeroing slots that the senders keep counting from.
+__global__ void kernelWriteOnlyReadAndReset(ncclGinRocshmemGdaGPUContext* contexts, uint64_t* out) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = contexts;
+  ginCtx.contextId = kWoContext;
+  ncclGinOffsetPtr sig = ncclGinApi_GetSignalPtr<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(ginCtx, kWoSignal);
+  out[0] = ncclGinApi_LoadSignal<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(ginCtx, sig, cuda::memory_order_acquire);
+  out[1] = sig.offset;
+  ncclGinApi_ResetSignal<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(
+      ginCtx, ncclGinSignalDescriptor{NCCL_GIN_SIGNAL_TYPE_INDEXED, {.indexedSignal = {.signalId = kWoSignal}}});
+  sig = ncclGinApi_GetSignalPtr<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(ginCtx, kWoSignal);
+  out[2] = ncclGinApi_LoadSignal<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(ginCtx, sig, cuda::memory_order_relaxed);
+  out[3] = sig.offset;
+  ginCtx.contextId = 0;
+  out[4] = ncclGinApi_GetSignalPtr<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(ginCtx, kWoSignal).offset;
+}
+
+TEST_F(GinRocshmemGdaTemplateTest, WriteOnly_ReadSumsSlotsAndResetRecordsOffset) {
+  GdaEnv env(1, /*nContexts=*/2, /*writeOnly=*/true);
+  env.build();
+  // The signal under test sums to 7; its neighbours and the same signal in context 0 hold other values, so a
+  // wrong stride or stripe reads a different sum.
+  std::vector<uint64_t> slots(env.signals.count, 0);
+  slots[GdaEnv::slot(kWoContext, kWoSignal, 0)] = 3;
+  slots[GdaEnv::slot(kWoContext, kWoSignal, 1)] = 4;
+  slots[GdaEnv::slot(kWoContext, kWoSignal - 1, 0)] = 100;
+  slots[GdaEnv::slot(kWoContext, kWoSignal - 1, 1)] = 100;
+  slots[GdaEnv::slot(kWoContext, kWoSignal + 1, 0)] = 1000;
+  slots[GdaEnv::slot(0, kWoSignal, 0)] = 50;
+  slots[GdaEnv::slot(0, kWoSignal, 1)] = 50;
+  env.signals.copyFrom(slots);
+
+  DeviceBuffer<uint64_t> out(5);
+  out.zero();
+  kernelWriteOnlyReadAndReset<<<1, 1>>>(env.dContexts.ptr, out.ptr);
+  syncAndCheck();
+  const auto got = out.copyTo();
+  EXPECT_EQ(got[0], 7ULL) << "a read adds up the signal's slots";
+  EXPECT_EQ(got[1], 0ULL) << "no offset before the first reset";
+  EXPECT_EQ(got[2], 7ULL) << "a reset leaves the slots counting";
+  EXPECT_EQ(got[3], 7ULL) << "a reset records the sum as the offset";
+  EXPECT_EQ(got[4], 0ULL) << "a reset on context 1 must not move context 0's offset";
+  EXPECT_EQ(env.signals.copyTo(), slots) << "a reset must not write any slot";
+  std::vector<uint64_t> wantBase(env.signalBase.count, 0);
+  wantBase[static_cast<size_t>(kWoContext) * GdaEnv::kNSignals + kWoSignal] = 7;
+  EXPECT_EQ(env.signalBase.copyTo(), wantBase);
+}
+
+// G31: many lanes and wavefronts signalling one peer at once under GPU sharing.
+// Each total is taken and posted under the per-peer lock; a lost update leaves
+// the total or the slot short.
+constexpr int kWoBlocks = 4;
+constexpr int kWoThreads = 256;
+
+__global__ void kernelWriteOnlyConcurrentInc(GdaHarness* h) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = 2;
+  ginCtx.resourceSharingMode = NCCL_GIN_RESOURCE_SHARING_GPU;
+  ncclGinSignalDescriptor sig{};
+  sig.type = NCCL_GIN_SIGNAL_TYPE_INDEXED;
+  sig.indexedSignal.signalId = threadIdx.x % GdaEnv::kNSignals;
+  ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(
+      ginCtx, ncclCoopThread{}, 1, /*hasWins=*/false, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0,
+      reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, 0, sig, ncclGinSignalInc, 0, false, 0, false, nullptr,
+      cuda::thread_scope_system, cuda::thread_scope_system);
+}
+
+TEST_F(GinRocshmemGdaTemplateTest, WriteOnly_ConcurrentSignalsKeepEveryIncrement) {
+  GdaEnv env(1, /*nContexts=*/1, /*writeOnly=*/true);
+  env.build();
+  kernelWriteOnlyConcurrentInc<<<kWoBlocks, kWoThreads>>>(env.dHarness.ptr);
+  syncAndCheck();
+  constexpr uint64_t kPerSignal = kWoBlocks * kWoThreads / GdaEnv::kNSignals;
+  const auto slots = env.signals.copyTo();
+  const auto sent = env.signalSent.copyTo();
+  for (uint32_t id = 0; id < GdaEnv::kNSignals; ++id) {
+    SCOPED_TRACE(::testing::Message() << "signal=" << id);
+    EXPECT_EQ(slots[GdaEnv::slot(0, id, 0)], kPerSignal) << "the last total written must count every increment";
+    EXPECT_EQ(slots[GdaEnv::slot(0, id, 1)], 0ULL);
+    EXPECT_EQ(sent[static_cast<size_t>(GdaEnv::kPeer) * GdaEnv::kNSignals + id], kPerSignal);
+  }
+  EXPECT_EQ(env.signalLocks.copyTo(), std::vector<uint32_t>(env.signalLocks.count, 0));
 }
 
 }  // namespace RcclUnitTesting
