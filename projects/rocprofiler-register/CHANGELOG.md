@@ -1,5 +1,11 @@
 # Changelog for rocprofiler-register
 
+## Unreleased (tentatively, rocprofiler-register 0.7.1)
+
+### Resolved issues
+
+  - Disable eager loading (i.e. `ROCPROFILER_REGISTER_FORCE_LOAD=1`) when `ROCPROFILER_REGISTER_LIBRARY` environment variable is set to non-empty string.
+
 ## rocprofiler-register 0.7.0
 
 ### Added

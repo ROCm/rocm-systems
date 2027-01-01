@@ -90,12 +90,8 @@ run_threads(unsigned long n)
 namespace
 {
 constexpr auto logging_environment_names = std::array{
-    "GLOG_minloglevel",
-    "GLOG_logtostderr",
-    "GLOG_alsologtostderr",
-    "GLOG_stderrthreshold",
-    "GOOGLE_LOG_DIR",
-    "GLOG_log_dir",
+    "GLOG_minloglevel",     "GLOG_logtostderr", "GLOG_alsologtostderr",
+    "GLOG_stderrthreshold", "GOOGLE_LOG_DIR",   "GLOG_log_dir",
     "GLOG_vmodule",
 };
 
@@ -135,7 +131,7 @@ logging_environment_matches(const environment_snapshot_t& expected)
 }  // namespace
 
 auto logging_environment = snapshot_logging_environment();
-auto run_n = run_threads(4);
+auto run_n               = run_threads(4);
 
 int
 main()
