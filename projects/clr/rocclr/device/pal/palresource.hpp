@@ -169,6 +169,7 @@ class Resource {
     VkInterop,           //!< resource is a Vulkan memory object
     VaRange,             //!< reousrce is a virtual address range
     IpcMemory,           //!< reousrce is a IPC memory object
+    RemoteGpuOnly,       //!< resource in nonlocal memory the CPU never maps
     ImageExternalBuffer  //!< resource is an image view of an external buffer
   };
 

@@ -464,6 +464,14 @@ void Resource::memTypeToHeap(Pal::GpuMemoryCreateInfo* createInfo) {
       createInfo->heaps[0] = Pal::GpuHeapGartUswc;
       desc_.cardMemory_ = false;
       break;
+    case RemoteGpuOnly:
+      // Same placement as RemoteUSWC, but PAL is told no CPU mapping will ever be made. Without
+      // that every preferred heap is CPU visible, PAL infers the allocation is too, and the kernel
+      // refuses a lockable system memory allocation above 4GB-16MB.
+      createInfo->heaps[0] = Pal::GpuHeapGartUswc;
+      createInfo->flags.cpuInvisible = 1;
+      desc_.cardMemory_ = false;
+      break;
     case Remote:
       createInfo->heaps[0] = Pal::GpuHeapGartCacheable;
       desc_.cardMemory_ = false;
@@ -2351,7 +2359,8 @@ bool ResourceCache::addGpuMemory(Resource::Descriptor* desc, GpuMemoryReference*
 
   // Make sure current allocation isn't bigger than cache
   if (((desc->type_ == Resource::Local) || (desc->type_ == Resource::Persistent) ||
-       (desc->type_ == Resource::Remote) || (desc->type_ == Resource::RemoteUSWC)) &&
+       (desc->type_ == Resource::Remote) || (desc->type_ == Resource::RemoteUSWC) ||
+       (desc->type_ == Resource::RemoteGpuOnly)) &&
       (size < cacheSizeLimit_ && !(desc->SVMRes_ && desc->reserved_va_))) {
     // Validate the cache size limit. Loop until we have enough space
     while ((cacheSize_ + size) > cacheSizeLimit_) {
