@@ -768,14 +768,16 @@ PUBLIC_API hsa_status_t rocprofiler_iterate_info(
           const std::string& name = node->opts["name"];
           const std::string& descr = node->opts["descr"];
           const std::string& expr = node->opts["expr"];
-          info.metric.name = strdup(name.c_str());
-          info.metric.description = strdup(descr.c_str());
-          info.metric.expr = expr.empty() ? NULL : strdup(expr.c_str());
+          // The strings live in the metrics dictionary, so they outlive the
+          // callback and the caller doesn't have to free them.
+          info.metric.name = name.c_str();
+          info.metric.description = descr.c_str();
+          info.metric.expr = expr.empty() ? NULL : expr.c_str();
           info.metric.instances = 1;
 
           if (expr.empty()) {
             // Getting the block name
-            const std::string block_name = node->opts["block"];
+            const std::string& block_name = node->opts["block"];
 
             // Querying profile
             rocprofiler::profile_t profile = {};
@@ -822,8 +824,8 @@ PUBLIC_API hsa_status_t rocprofiler_iterate_info(
         break;
       }
       case ROCPROFILER_INFO_KIND_TRACE: {
-        info.trace.name = strdup("TT");
-        info.trace.description = strdup("Thread Trace");
+        info.trace.name = "TT";
+        info.trace.description = "Thread Trace";
         info.trace.parameter_count = 5;
         status = callback(info, data);
         if (status != HSA_STATUS_SUCCESS) break;
