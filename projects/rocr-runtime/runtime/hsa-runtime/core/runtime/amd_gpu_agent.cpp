@@ -4787,6 +4787,14 @@ hsa_status_t GpuAgent::PcSamplingCreate(pcs::PcsRuntime::PcSamplingSession& sess
   // sampling session.
   HSAKMT_STATUS retkmt = HSAKMT_CALL(hsaKmtPcSamplingCreate(node_id(), &sampleInfo, &thunkId));
   if (retkmt != HSAKMT_STATUS_SUCCESS) {
+    // PcSamplingCreateFromId above already allocated this method's resources and set
+    // pcs_data->session; nothing was created on the thunk side, so undo that state here
+    // instead of leaving the session pointer dangling and the method permanently blocked.
+    hsa_ven_amd_pcs_method_kind_t sampling_method = session.method();
+    pcs_data_t* pcs_data = (sampling_method == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1)
+        ? &pcs_hosttrap_data_
+        : &pcs_stochastic_data_;
+    ReleasePcSamplingResources(pcs_data, sampling_method);
     return (retkmt == HSAKMT_STATUS_KERNEL_ALREADY_OPENED) ? (hsa_status_t)HSA_STATUS_ERROR_RESOURCE_BUSY
             : HSA_STATUS_ERROR;
   }
@@ -4894,6 +4902,9 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
       system_deallocator()(pcs_data->staging_buffer);
       pcs_data->staging_buffer = nullptr;
     }
+    // Clear the session pointer on any early return so a later create for this
+    // method is not blocked by the gate above forever.
+    pcs_data->session = nullptr;
   });
 
   // PM4 fallback requires PCSampling queue and per-XCC resources
@@ -5266,33 +5277,18 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& session) {
-  if (PcSamplingStop(session) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
-
-  HSAKMT_STATUS retKmt = HSAKMT_CALL(hsaKmtPcSamplingDestroy(node_id(), session.ThunkId()));
-  hsa_ven_amd_pcs_method_kind_t sampling_method = session.method();
-
-  pcs_data_t* pcs_data = nullptr;
-
-  if (sampling_method == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1) {
-    pcs_data = &pcs_hosttrap_data_;
-  } else if (sampling_method == HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1) {
-    pcs_data = &pcs_stochastic_data_;
-  } else {
-    // Unsupported sampling method
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
+void GpuAgent::ReleasePcSamplingResources(pcs_data_t* pcs_data,
+                                          hsa_ven_amd_pcs_method_kind_t sampling_method) {
   // Session is made inactive
   pcs_data->session = nullptr;
 
   pcs_sampling_data_t* hosttrap_buffers =
       (sampling_method == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1)
-          ? nullptr  // Clear hosttrap (being destroyed)
+          ? nullptr  // Clear hosttrap (being released)
           : pcs_hosttrap_data_.device_data_base;  // Preserve if still active
   pcs_sampling_data_t* stochastic_buffers =
       (sampling_method == HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1)
-          ? nullptr  // Clear stochastic (being destroyed)
+          ? nullptr  // Clear stochastic (being released)
           : pcs_stochastic_data_.device_data_base;  // Preserve if still active
 
   uint32_t per_xcc_size = 0;
@@ -5307,7 +5303,8 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
 
   hsa_status_t tma_status = UpdateTrapHandlerWithPCS(hosttrap_buffers, stochastic_buffers, per_xcc_size);
   if (tma_status != HSA_STATUS_SUCCESS) {
-    debug_print("Warning: UpdateTrapHandlerWithPCS failed in PcSamplingDestroy (status=%d)\n", tma_status);
+    debug_print("Warning: UpdateTrapHandlerWithPCS failed while releasing PCS resources (status=%d)\n",
+                tma_status);
   }
 
   // Destroy per-XCC signals, PM4 resources, and free xcc_data array
@@ -5349,6 +5346,26 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
     system_deallocator()(pcs_data->staging_buffer);
     pcs_data->staging_buffer = nullptr;
   }
+}
+
+hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& session) {
+  if (PcSamplingStop(session) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
+
+  HSAKMT_STATUS retKmt = HSAKMT_CALL(hsaKmtPcSamplingDestroy(node_id(), session.ThunkId()));
+  hsa_ven_amd_pcs_method_kind_t sampling_method = session.method();
+
+  pcs_data_t* pcs_data = nullptr;
+
+  if (sampling_method == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1) {
+    pcs_data = &pcs_hosttrap_data_;
+  } else if (sampling_method == HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1) {
+    pcs_data = &pcs_stochastic_data_;
+  } else {
+    // Unsupported sampling method
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  ReleasePcSamplingResources(pcs_data, sampling_method);
 
   return (retKmt == HSAKMT_STATUS_SUCCESS) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR;
 }
