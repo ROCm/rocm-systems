@@ -72,6 +72,7 @@
 #include "core/util/utils.h"
 
 #include "executable.hpp"
+#include "codeobj_debug_event.hpp"
 
 #include "AMDHSAKernelDescriptor.h"
 
@@ -113,6 +114,11 @@ void _loader_debug_state() {
 namespace amd {
 namespace hsa {
 namespace loader {
+
+// Process-lifetime: runtime shutdown/reinit must not recycle IDs of already reported events.
+static std::atomic<uint64_t> next_debug_load_id{0};
+static std::atomic<uint64_t> next_debug_sequence{0};
+static std::atomic<bool> debug_session_active{true};
 
 class LoaderOptions {
 public:
@@ -322,12 +328,15 @@ static bool CodeObjectIsaIsGfx125Family(const std::string& codeIsa) {
 
 Loader* Loader::Create(Context* context)
 {
+  debug_session_active = true;
   return new AmdHsaCodeLoader(context);
 }
 
 void Loader::Destroy(Loader *loader)
 {
   // Loader resets the link_map, but the executables and loaded code objects are not deleted.
+  // This invalidates the external debug session rather than generating clean per-object unloads.
+  debug_session_active = false;
   _amdgpu_r_debug.r_map = nullptr;
   _amdgpu_r_debug.r_state = r_debug::RT_CONSISTENT;
   r_debug_tail() = nullptr;
@@ -384,7 +393,12 @@ static void AddCodeObjectInfoIntoDebugMap(link_map* map) {
   r_debug_tail() = map;
 }
 
-static void RemoveCodeObjectInfoFromDebugMap(link_map* map) {
+static void RemoveCodeObjectInfoFromDebugMap(LoadedCodeObjectImpl* lco) {
+  link_map* map = &(lco->r_debug_info);
+  if (debug_session_active && lco->debug_state.load_id != 0) {
+    AnnounceCodeObjectUnload(lco->debug_state, NextCodeObjectDebugSequence(next_debug_sequence),
+                             &_amdgpu_codeobj_debug_event);
+  }
   if (r_debug_tail() == map) {
       r_debug_tail() = map->l_prev;
   }
@@ -399,6 +413,7 @@ static void RemoveCodeObjectInfoFromDebugMap(link_map* map) {
       map->l_next->l_prev = map->l_prev;
   }
 
+  lco->debug_state = {};  // Unlinked: prevents a second unload from the owning destructor.
   free(const_cast<char*>(map->l_name));
   memset(map, 0, sizeof(link_map));
 }
@@ -421,6 +436,12 @@ hsa_status_t AmdHsaCodeLoader::FreezeExecutable(Executable *executable, const ch
   atomic::Store(&_amdgpu_r_debug.r_state, r_debug::RT_CONSISTENT, std::memory_order_release);
   _loader_debug_state();
 
+  for (const auto& lco : reinterpret_cast<ExecutableImpl*>(executable)->loaded_code_objects) {
+    if (debug_session_active && lco->debug_state.load_id != 0) {
+      AnnounceCodeObjectPublish(lco->debug_state, NextCodeObjectDebugSequence(next_debug_sequence),
+                                &_amdgpu_codeobj_debug_event);
+    }
+  }
   return HSA_STATUS_SUCCESS;
 }
 
@@ -432,7 +453,7 @@ void AmdHsaCodeLoader::DestroyExecutable(Executable *executable) {
   _loader_debug_state();
   atomic::Fence(std::memory_order_acq_rel);
   for (const auto &lco : reinterpret_cast<ExecutableImpl*>(executable)->loaded_code_objects) {
-    RemoveCodeObjectInfoFromDebugMap(&(lco->r_debug_info));
+    RemoveCodeObjectInfoFromDebugMap(lco.get());
   }
   atomic::Store(&_amdgpu_r_debug.r_state, r_debug::RT_CONSISTENT, std::memory_order_release);
   _loader_debug_state();
@@ -1079,6 +1100,13 @@ ExecutableImpl::ExecutableImpl(
 }
 
 ExecutableImpl::~ExecutableImpl() {
+  // Frozen objects are unlisted and announced by DestroyExecutable before this runs.
+  for (const auto& lco : loaded_code_objects) {
+    if (debug_session_active && lco->debug_state.load_id != 0) {
+      AnnounceCodeObjectUnload(lco->debug_state, NextCodeObjectDebugSequence(next_debug_sequence),
+                               &_amdgpu_codeobj_debug_event);
+    }
+  }
   for (const auto& o : objects) {
     o->Destroy();
   }
@@ -1673,12 +1701,44 @@ hsa_status_t ExecutableImpl::LoadCodeObject(hsa_agent_t agent, hsa_code_object_t
     }
   }
 
-  loaded_code_objects.back()->r_debug_info.l_addr = (decltype(link_map::l_addr))loaded_code_objects.back()->getDelta();
+  const bool has_load_range = loaded_code_objects.back()->LoadedSegments().size() == 1;
+  loaded_code_objects.back()->r_debug_info.l_addr =
+      has_load_range ? loaded_code_objects.back()->getDelta() : 0;
   loaded_code_objects.back()->r_debug_info.l_name = strdup(uri.c_str());
+  if (loaded_code_objects.back()->r_debug_info.l_name == nullptr) {
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
   loaded_code_objects.back()->r_debug_info.l_prev = nullptr;
   loaded_code_objects.back()->r_debug_info.l_next = nullptr;
 
-  if (nullptr != loaded_code_object) { *loaded_code_object = LoadedCodeObject::Handle(loaded_code_objects.back().get()); }
+  const auto& lco = loaded_code_objects.back();
+  CodeObjectDebugInfo info = {agent.handle,
+                              Executable::Handle(this).handle,
+                              LoadedCodeObject::Handle(lco.get()).handle,
+                              lco->r_debug_info.l_name,
+                              lco->getElfSize(),
+                              has_load_range,
+                              0,
+                              0,
+                              0};
+  if (info.has_load_range) {
+    info.load_delta = lco->getDelta();
+    info.load_base = lco->getLoadBase();
+    info.load_size = lco->getLoadSize();
+  }
+  if (nullptr != loaded_code_object) {
+    *loaded_code_object = LoadedCodeObject::Handle(lco.get());
+  }
+  const uint64_t load_id = NextCodeObjectDebugId(next_debug_load_id);
+  if (load_id == 0) {
+    AnnounceCodeObjectGap(NextCodeObjectDebugSequence(next_debug_sequence),
+                          &_amdgpu_codeobj_debug_event);
+    return HSA_STATUS_SUCCESS;
+  }
+  InitCodeObjectDebugState(&lco->debug_state, info, load_id,
+                           NextCodeObjectDebugSequence(next_debug_sequence));
+  lco->r_debug_info.l_ld = reinterpret_cast<decltype(lco->r_debug_info.l_ld)>(&lco->debug_state);
+  AnnounceCodeObjectLoad(lco->debug_state, lco->ElfData(), &_amdgpu_codeobj_debug_event);
   return HSA_STATUS_SUCCESS;
 }
 
