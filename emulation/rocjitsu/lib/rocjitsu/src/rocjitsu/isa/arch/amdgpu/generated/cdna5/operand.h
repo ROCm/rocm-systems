@@ -45,6 +45,8 @@ public:
   static bool full_execution_backend_complete();
   bool execution_backend_available() const override;
   bool supports_bulk_access() const override;
+  // Direct tuple handlers use the encoded operand even when it is bound.
+  std::optional<uint32_t> encoded_vgpr_offset(const amdgpu::Wavefront &wf) const;
 
 private:
   friend class amdgpu::RegisterAccess;
@@ -137,6 +139,7 @@ private:
   bool has_literal64_ = false;
   bool packed_16bit_source_ = false;
   bool packed_16bit_dst_ = false;
+  uint32_t source_index(const amdgpu::Wavefront &wf, uint32_t offset) const;
   std::optional<uint32_t> resolved_vgpr_offset_exec(const amdgpu::Wavefront &wf) const;
 };
 

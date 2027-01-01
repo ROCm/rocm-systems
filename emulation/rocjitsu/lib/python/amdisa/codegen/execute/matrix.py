@@ -137,13 +137,13 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         L.append(f'  auto &cu = wf.cu();')
         L.append(f'  uint32_t vb = wf.vgpr_alloc().base;')
         if ctx.profile.uses_vgpr_msb_indexing:
-            append_required_vgpr_offset(L, 'dst_off', d, uses_vgpr_msb_indexing=True)
+            append_required_vgpr_offset(L, 'dst_off', d)
             L.append('  uint32_t dst = vb + *dst_off;')
-            append_required_vgpr_offset(L, 's0b_off', s0, uses_vgpr_msb_indexing=True)
+            append_required_vgpr_offset(L, 's0b_off', s0)
             L.append('  uint32_t s0b = vb + *s0b_off;')
-            append_required_vgpr_offset(L, 's1b_off', s1, uses_vgpr_msb_indexing=True)
+            append_required_vgpr_offset(L, 's1b_off', s1)
             L.append('  uint32_t s1b = vb + *s1b_off;')
-            append_required_vgpr_offset(L, 'index_off', s2, uses_vgpr_msb_indexing=True)
+            append_required_vgpr_offset(L, 'index_off', s2)
             L.append(f'  uint32_t idx = vb + *index_off;')
         else:
             if 'acc_cd' in ctx.enc_field_names:
@@ -321,12 +321,18 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         L.append('    return;')
         L.append('  }')
     swmmac_index_entries = 32 if is_swmmac and K >= 128 and in_bits <= 8 else 16
+    # A narrow result can fit while the wider tied input needs the v0 fallback.
+    wider_tied = (
+        ctx.profile.uses_vgpr_msb_indexing
+        and name in ctx.profile.tied_destination_def_widths
+    )
     if ctx.profile.uses_vgpr_msb_indexing:
-        append_required_vgpr_offset(L, 'dst_off', d, uses_vgpr_msb_indexing=True)
+        result = f'{d}_result' if wider_tied else d
+        append_required_vgpr_offset(L, 'dst_off', result)
         L.append('  uint32_t dst = vb + *dst_off;')
-        append_required_vgpr_offset(L, 'src0_base_off', s0, uses_vgpr_msb_indexing=True)
+        append_required_vgpr_offset(L, 'src0_base_off', s0)
         L.append('  uint32_t src0_base = vb + *src0_base_off;')
-        append_required_vgpr_offset(L, 'src1_base_off', s1, uses_vgpr_msb_indexing=True)
+        append_required_vgpr_offset(L, 'src1_base_off', s1)
         L.append('  uint32_t src1_base = vb + *src1_base_off;')
         src0_base_expr = 'src0_base'
         src1_base_expr = 'src1_base'
@@ -334,7 +340,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             if uses_fixed_wave_swmmac_layout and not uses_arith_sparse_integer:
                 L.append(f'  uint32_t const_acc = amdgpu::ACC_FROM_VGPR;')
                 L.append(f'  uint32_t s2 = dst;')
-            append_required_vgpr_offset(L, 'index_off', s2, uses_vgpr_msb_indexing=True)
+            append_required_vgpr_offset(L, 'index_off', s2)
             L.append(f'  uint32_t index_base = vb + *index_off;')
             if not uses_arith_sparse_integer:
                 L.append(f'  uint32_t index_key = {swmmac_index_key_expr};')
@@ -343,10 +349,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         else:
             const_acc_type = 'uint64_t' if is_gfx1251_f64_wmma else 'uint32_t'
             L.append(f'  {const_acc_type} const_acc;')
-            L.append(
-                f'  auto src2_off = Isa::resolved_vgpr_offset(wf, {s2}.opr_type_, '
-                f'{s2}.encoding_value_, {s2}.vgpr_msb_role());'
-            )
+            L.append(f'  auto src2_off = {s2}.encoded_vgpr_offset(wf);')
             L.append(f'  uint32_t s2 = dst;')
             L.append(f'  if (src2_off) {{')
             L.append(f'    const_acc = amdgpu::ACC_FROM_VGPR;')
@@ -652,6 +655,10 @@ def gen_mfma(ctx: ExecuteContext) -> str:
                     '  }',
                 ]
             )
+        tied_source = ''
+        if wider_tied:
+            append_required_vgpr_offset(L, 'accumulator_off', d)
+            tied_source = ', vb + *accumulator_off'
         outputs = 8 if result_type == 'F32' else 4
         accumulators = 8 if result_type in ('F32', 'BF16F32') else 4
         indices = 2 if K == 128 else 1
@@ -663,7 +670,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             f'  amdgpu::arith::exec_sparse_matrix<8, 16, {outputs}, {indices}, 32, {accumulators}>('
         )
         L.append(
-            f'      wf, {func}, {flags}, (inst_.opsel & 1u) ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 : 0, dst, {src0_base_expr}, {src1_base_expr}, {index_base_expr});'
+            f'      wf, {func}, {flags}, (inst_.opsel & 1u) ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 : 0, dst, {src0_base_expr}, {src1_base_expr}, {index_base_expr}{tied_source});'
         )
         return '\n'.join(L)
 

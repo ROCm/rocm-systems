@@ -2885,6 +2885,9 @@ class VCvtScalef32SrPk8Fp4F32Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Fp4F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -2895,6 +2898,9 @@ class VCvtScalef32SrPk8Fp8F32Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Fp8F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -2905,6 +2911,9 @@ class VCvtScalef32SrPk8Bf8F32Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Bf8F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -2916,6 +2925,7 @@ public:
   VCvtScalePk8F16Fp4Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -2928,6 +2938,7 @@ public:
   VCvtScalePk8Bf16Fp4Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -2940,6 +2951,7 @@ public:
   VCvtScalePk8F32Fp4Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -2952,6 +2964,7 @@ public:
   VCvtScalePk8F16Fp8Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f8(inst_.opsel);
   }
   Operand vdst;
@@ -2964,6 +2977,7 @@ public:
   VCvtScalePk8Bf16Fp8Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f8(inst_.opsel);
   }
   Operand vdst;
@@ -2976,6 +2990,7 @@ public:
   VCvtScalePk8F32Fp8Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f8(inst_.opsel);
   }
   Operand vdst;
@@ -2988,6 +3003,7 @@ public:
   VCvtScalePk8F16Bf8Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f8(inst_.opsel);
   }
   Operand vdst;
@@ -3000,6 +3016,7 @@ public:
   VCvtScalePk8Bf16Bf8Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f8(inst_.opsel);
   }
   Operand vdst;
@@ -3012,6 +3029,7 @@ public:
   VCvtScalePk8F32Bf8Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f8(inst_.opsel);
   }
   Operand vdst;
@@ -3023,6 +3041,9 @@ class VCvtScalef32Pk8Fp4F32Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Fp4F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3032,6 +3053,9 @@ class VCvtScalef32Pk8Fp4F16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Fp4F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3041,6 +3065,9 @@ class VCvtScalef32Pk8Fp8Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Fp8Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3050,6 +3077,9 @@ class VCvtScalef32Pk8Bf8Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Bf8Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3059,6 +3089,9 @@ class VCvtScalef32Pk8Fp4Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Fp4Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3068,6 +3101,9 @@ class VCvtScalef32SrPk8Fp4F16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Fp4F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3078,6 +3114,9 @@ class VCvtScalef32SrPk8Fp4Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Fp4Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3088,6 +3127,9 @@ class VCvtScalef32SrPk8Fp8F16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Fp8F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3098,6 +3140,9 @@ class VCvtScalef32SrPk8Fp8Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Fp8Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3108,6 +3153,9 @@ class VCvtScalef32SrPk8Bf8F16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Bf8F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3118,6 +3166,9 @@ class VCvtScalef32SrPk8Bf8Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk8Bf8Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3128,6 +3179,9 @@ class VCvtScalef32Pk8Fp8F32Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Fp8F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3137,6 +3191,9 @@ class VCvtScalef32Pk8Fp8F16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Fp8F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3146,6 +3203,9 @@ class VCvtScalef32Pk8Bf8F32Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Bf8F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3155,6 +3215,9 @@ class VCvtScalef32Pk8Bf8F16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk8Bf8F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3165,6 +3228,7 @@ public:
   VCvtScalePk16F16Fp6Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -3177,6 +3241,7 @@ public:
   VCvtScalePk16Bf16Fp6Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -3189,6 +3254,7 @@ public:
   VCvtScalePk16F32Fp6Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -3201,6 +3267,7 @@ public:
   VCvtScalePk16F16Bf6Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -3213,6 +3280,7 @@ public:
   VCvtScalePk16Bf16Bf6Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -3225,6 +3293,7 @@ public:
   VCvtScalePk16F32Bf6Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
     modifiers.cvt_scale = amdgpu::CvtScaleSelection::f4_f6(inst_.opsel);
   }
   Operand vdst;
@@ -3236,6 +3305,9 @@ class VCvtScalef32Pk16Fp6F32Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk16Fp6F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3245,6 +3317,9 @@ class VCvtScalef32Pk16Bf6F32Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk16Bf6F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3254,6 +3329,9 @@ class VCvtScalef32Pk16Fp6F16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk16Fp6F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3263,6 +3341,9 @@ class VCvtScalef32Pk16Bf6F16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk16Bf6F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3272,6 +3353,9 @@ class VCvtScalef32Pk16Fp6Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk16Fp6Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3281,6 +3365,9 @@ class VCvtScalef32Pk16Bf6Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32Pk16Bf6Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3290,6 +3377,9 @@ class VCvtScalef32SrPk16Fp6F32Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk16Fp6F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3300,6 +3390,9 @@ class VCvtScalef32SrPk16Bf6F32Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk16Bf6F32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3310,6 +3403,9 @@ class VCvtScalef32SrPk16Fp6F16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk16Fp6F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3320,6 +3416,9 @@ class VCvtScalef32SrPk16Bf6F16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk16Bf6F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3330,6 +3429,9 @@ class VCvtScalef32SrPk16Fp6Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk16Fp6Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -3340,6 +3442,9 @@ class VCvtScalef32SrPk16Bf6Bf16Vop3 : public Vop3 {
 public:
   VCvtScalef32SrPk16Bf6Bf16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.encoded_src0 = true;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;

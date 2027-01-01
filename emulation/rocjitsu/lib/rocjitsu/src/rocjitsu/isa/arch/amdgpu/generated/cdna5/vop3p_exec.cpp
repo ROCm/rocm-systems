@@ -869,24 +869,21 @@ void VPkMin3U16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x128F8f6f4Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -894,8 +891,7 @@ void VWmmaF3216x16x128F8f6f4Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1213,24 +1209,21 @@ RJ_NOINLINE void VFmaMixhiBf16Vop3p::execute_modifier_impl(amdgpu::Wavefront &wf
 void VWmmaF3216x16x4F32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1238,8 +1231,7 @@ void VWmmaF3216x16x4F32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1260,24 +1252,21 @@ void VWmmaF3216x16x4F32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1285,8 +1274,7 @@ void VWmmaF3216x16x32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1307,24 +1295,21 @@ void VWmmaF3216x16x32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1332,8 +1317,7 @@ void VWmmaF1616x16x32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1360,24 +1344,21 @@ void VWmmaF1616x16x32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1385,8 +1366,7 @@ void VWmmaF3216x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1407,24 +1387,21 @@ void VWmmaF3216x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaBf1616x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1432,8 +1409,7 @@ void VWmmaBf1616x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1460,24 +1436,21 @@ void VWmmaBf1616x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaBf16f3216x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1485,8 +1458,7 @@ void VWmmaBf16f3216x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1510,32 +1482,28 @@ void VWmmaBf16f3216x16x32Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF3216x16x64F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1557,32 +1525,28 @@ void VSwmmacF3216x16x64F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF3216x16x64Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1604,32 +1568,28 @@ void VSwmmacF3216x16x64Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF1616x16x64F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1651,32 +1611,28 @@ void VSwmmacF1616x16x64F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacBf1616x16x64Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1698,32 +1654,28 @@ void VSwmmacBf1616x16x64Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacBf16f3216x16x64Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst_result.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1735,34 +1687,37 @@ void VSwmmacBf16f3216x16x64Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
+  auto accumulator_off = vdst.encoded_vgpr_offset(wf);
+  if (!accumulator_off) {
+    wf.report_instruction_execution_error(
+        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+    return;
+  }
   amdgpu::arith::exec_sparse_matrix<8, 16, 4, 1, 32, 8>(
       wf, rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32,
       cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0),
       (inst_.opsel & 1u) ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 : 0, dst, src0_base, src1_base,
-      index_base);
+      index_base, vb + *accumulator_off);
 }
 
 void VWmmaF3216x16x64Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1770,8 +1725,7 @@ void VWmmaF3216x16x64Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1792,24 +1746,21 @@ void VWmmaF3216x16x64Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x64Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1817,8 +1768,7 @@ void VWmmaF3216x16x64Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1839,24 +1789,21 @@ void VWmmaF3216x16x64Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x64Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1864,8 +1811,7 @@ void VWmmaF3216x16x64Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1886,24 +1832,21 @@ void VWmmaF3216x16x64Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x64Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1911,8 +1854,7 @@ void VWmmaF3216x16x64Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1933,24 +1875,21 @@ void VWmmaF3216x16x64Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x64Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -1958,8 +1897,7 @@ void VWmmaF1616x16x64Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -1986,24 +1924,21 @@ void VWmmaF1616x16x64Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x64Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2011,8 +1946,7 @@ void VWmmaF1616x16x64Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2039,24 +1973,21 @@ void VWmmaF1616x16x64Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x64Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2064,8 +1995,7 @@ void VWmmaF1616x16x64Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2092,24 +2022,21 @@ void VWmmaF1616x16x64Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x64Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2117,8 +2044,7 @@ void VWmmaF1616x16x64Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2145,24 +2071,21 @@ void VWmmaF1616x16x64Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaI3216x16x64Iu8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2170,8 +2093,7 @@ void VWmmaI3216x16x64Iu8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2192,32 +2114,28 @@ void VWmmaI3216x16x64Iu8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF3216x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2234,32 +2152,28 @@ void VSwmmacF3216x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF3216x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2276,32 +2190,28 @@ void VSwmmacF3216x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF3216x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2318,32 +2228,28 @@ void VSwmmacF3216x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF3216x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2360,32 +2266,28 @@ void VSwmmacF3216x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF1616x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2402,32 +2304,28 @@ void VSwmmacF1616x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF1616x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2444,32 +2342,28 @@ void VSwmmacF1616x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF1616x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2486,32 +2380,28 @@ void VSwmmacF1616x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacF1616x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2528,32 +2418,28 @@ void VSwmmacF1616x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VSwmmacI3216x16x128Iu8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src1_base = vb + *src1_base_off;
-  auto index_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto index_off = src2.encoded_vgpr_offset(wf);
   if (!index_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2573,24 +2459,21 @@ void VSwmmacI3216x16x128Iu8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2598,8 +2481,7 @@ void VWmmaF3216x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2620,24 +2502,21 @@ void VWmmaF3216x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2645,8 +2524,7 @@ void VWmmaF3216x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2667,24 +2545,21 @@ void VWmmaF3216x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2692,8 +2567,7 @@ void VWmmaF3216x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2714,24 +2588,21 @@ void VWmmaF3216x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3216x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2739,8 +2610,7 @@ void VWmmaF3216x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2761,24 +2631,21 @@ void VWmmaF3216x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2786,8 +2653,7 @@ void VWmmaF1616x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2814,24 +2680,21 @@ void VWmmaF1616x16x128Fp8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2839,8 +2702,7 @@ void VWmmaF1616x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2867,24 +2729,21 @@ void VWmmaF1616x16x128Fp8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2892,8 +2751,7 @@ void VWmmaF1616x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2920,24 +2778,21 @@ void VWmmaF1616x16x128Bf8Fp8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF1616x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2945,8 +2800,7 @@ void VWmmaF1616x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -2973,24 +2827,21 @@ void VWmmaF1616x16x128Bf8Bf8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 void VWmmaF3232x16x128F4Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   auto &cu = wf.cu();
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -2998,8 +2849,7 @@ void VWmmaF3232x16x128F4Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -3084,24 +2934,21 @@ void VWmmaF6416x16x4F64Vop3p::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t dst = vb + *dst_off;
-  auto src0_base_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_base_off = src0.encoded_vgpr_offset(wf);
   if (!src0_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
   uint32_t src0_base = vb + *src0_base_off;
-  auto src1_base_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_base_off = src1.encoded_vgpr_offset(wf);
   if (!src1_base_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -3109,8 +2956,7 @@ void VWmmaF6416x16x4F64Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint32_t src1_base = vb + *src1_base_off;
   uint64_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -3150,22 +2996,19 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   uint32_t vb = wf.vgpr_alloc().base;
-  auto dst_off =
-      Isa::resolved_vgpr_offset(wf, vdst.opr_type_, vdst.encoding_value_, vdst.vgpr_msb_role());
+  auto dst_off = vdst.encoded_vgpr_offset(wf);
   if (!dst_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  auto src0_off =
-      Isa::resolved_vgpr_offset(wf, src0.opr_type_, src0.encoding_value_, src0.vgpr_msb_role());
+  auto src0_off = src0.encoded_vgpr_offset(wf);
   if (!src0_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  auto src1_off =
-      Isa::resolved_vgpr_offset(wf, src1.opr_type_, src1.encoding_value_, src1.vgpr_msb_role());
+  auto src1_off = src1.encoded_vgpr_offset(wf);
   if (!src1_off) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -3175,8 +3018,7 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t src0_base = vb + *src0_off;
   uint32_t src1_base = vb + *src1_off;
   uint32_t const_acc;
-  auto src2_off =
-      Isa::resolved_vgpr_offset(wf, src2.opr_type_, src2.encoding_value_, src2.vgpr_msb_role());
+  auto src2_off = src2.encoded_vgpr_offset(wf);
   uint32_t s2 = dst;
   if (src2_off) {
     const_acc = amdgpu::ACC_FROM_VGPR;
@@ -3227,7 +3069,7 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
       }();
       return neutral.data();
     }
-    if (auto reg = operand.decoded_whole_vgpr()) {
+    if (auto reg = operand.decoded_whole_vgpr(); reg && *reg < wf.num_vgprs()) {
       return amdgpu::RegisterAccess(wf).try_bulk_read_vgpr(vb + *reg);
     }
     return nullptr;

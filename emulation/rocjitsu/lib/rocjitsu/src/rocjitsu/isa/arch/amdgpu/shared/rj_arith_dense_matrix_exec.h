@@ -136,7 +136,8 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
 template <uint32_t A, uint32_t B, uint32_t D, uint32_t Index, uint32_t Lanes, uint32_t C = D>
 inline void exec_sparse_matrix(Wavefront &wave, auto function, uint64_t flags, uint64_t controls,
                                uint32_t destination, uint32_t source_a, uint32_t source_b,
-                               uint32_t source_index) {
+                               uint32_t source_index,
+                               std::optional<uint32_t> wider_accumulator = std::nullopt) {
   static_assert(Lanes == 32 || Lanes == 64);
   if (wave.instruction_execution_failed()) {
     return;
@@ -152,7 +153,7 @@ inline void exec_sparse_matrix(Wavefront &wave, auto function, uint64_t flags, u
   auto ar = registers.read_vgpr_region(source_a, A, all_lanes);
   auto br = registers.read_vgpr_region(source_b, B, all_lanes);
   auto ir = registers.read_vgpr_region(source_index, Index, all_lanes);
-  auto cr = registers.read_vgpr_region(destination, C, all_lanes);
+  auto cr = registers.read_vgpr_region(wider_accumulator.value_or(destination), C, all_lanes);
   std::array<const uint32_t *, A> a{};
   std::array<const uint32_t *, B> b{};
   std::array<const uint32_t *, Index> index{};

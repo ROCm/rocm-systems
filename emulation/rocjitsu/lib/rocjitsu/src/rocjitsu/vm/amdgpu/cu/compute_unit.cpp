@@ -2586,8 +2586,10 @@ void ComputeUnitCore::report_static_isa_diagnostics(const Instruction &inst, Wav
     if (!dst) {
       return;
     }
+    RegisterModifiers modifiers;
+    inst.amdgpu_register_modifiers(modifiers);
     for (int i = 0; i < inst.num_src_operands(); ++i) {
-      const auto src = regs.source_register(*inst.src_operand(i));
+      const auto src = regs.source_register(inst, *inst.src_operand(i), modifiers);
       if (src && src->cls == RegClass::VGPR && src->index < dst->index + dst->width &&
           dst->index < src->index + src->width) {
         report_undefined_behavior(wf, "packed scale destination overlaps a source VGPR");

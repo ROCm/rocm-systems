@@ -92,7 +92,7 @@ template <typename Op> inline Op e32_word_operand(const Op &op) {
   const IsaExecutionBackend backend{.operand_backend = Op::full_execution_backend()};
   ScopedIsaExecutionBackend scope(&backend);
   Op word(32, Kind::OPR_VGPR, op.encoding_value() & 0x7f);
-  word.set_vgpr_msb_role(op.vgpr_msb_role());
+  word.copy_vgpr_role(op);
   return word;
 }
 

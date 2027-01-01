@@ -372,6 +372,17 @@ public:
 
   /// @brief Assign the GFX12 VGPR high-bank role for this operand.
   void set_vgpr_msb_role(amdgpu::VgprMsbRole role) { vgpr_msb_role_ = role; }
+  // Memory operands also have bank roles. Only VALU sources substitute
+  // the whole tuple when a register exceeds the allocation.
+  void set_valu_source_role(amdgpu::VgprMsbRole role) {
+    vgpr_msb_role_ = role;
+    valu_source_ = true;
+  }
+  void copy_vgpr_role(const Operand &other) {
+    vgpr_msb_role_ = other.vgpr_msb_role_;
+    valu_source_ = other.valu_source_;
+    vopd_source_ = other.vopd_source_;
+  }
   void set_vopd_source() { vopd_source_ = true; }
   [[nodiscard]] bool is_vopd_source() const { return vopd_source_; }
 
@@ -618,6 +629,7 @@ protected:
   ScalarEncoding scalar_encoding_ : 2 = ScalarEncoding::None;
   bool whole_vgpr_ : 1 = false;
   bool biased_vgpr_selector_ : 1 = false;
+  bool valu_source_ : 1 = false;
 
 private:
   // Bulk operand access backend for RegisterAccess.

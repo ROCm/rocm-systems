@@ -105,6 +105,17 @@ std::optional<uint64_t> RegisterAccess::vector_control_value(RegisterRef reg, un
   return std::nullopt;
 }
 
+std::optional<RegisterRef>
+RegisterAccess::source_register(const Instruction &inst, const Operand &op,
+                                const RegisterModifiers &modifiers) const {
+  if (modifiers.encoded_src0 && &op == inst.src_operand(0) && op.delegate() &&
+      inst.has_builtin_operands(cu_->arch()) && op.execution_backend_available()) {
+    return encoded_vector_source(op);
+  }
+  return source_register(op,
+                         &op == modifiers.wordwise_source0 || &op == modifiers.wordwise_source1);
+}
+
 std::optional<RegisterRef> RegisterAccess::source_register(const Operand &op, bool wordwise) const {
   if (!op.reads_value() || op.size_bits() == 0) {
     return std::nullopt;
@@ -1409,7 +1420,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
         op.vgpr_msb_role() != VgprMsbRole::None && op.decoded_vgpr() &&
         wf.cu().arch() == IsaFamily::Cdna5 && inst.has_builtin_operands(IsaFamily::Cdna5) &&
         bindings_allow_matrix_reads(inst)) {
-      return registers.encoded_matrix_source(op);
+      return registers.encoded_vector_source(op);
     }
     // MMA execution applies GPR_IDX only to ordinary VGPRs, never its
     // separate accumulator bank. Keep that bank's decoded identity intact.
@@ -1439,9 +1450,8 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
         !modifiers.flat_scalar_address) {
       return registers.block_data_register(op, 0, false);
     }
-    auto reg = write ? registers.destination_register(op)
-                     : registers.source_register(op, &op == modifiers.wordwise_source0 ||
-                                                         &op == modifiers.wordwise_source1);
+    auto reg =
+        write ? registers.destination_register(op) : registers.source_register(inst, op, modifiers);
     if (!reg) {
       if (auto special = op.to_special_reg_class()) {
         reg =
