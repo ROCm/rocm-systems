@@ -2214,10 +2214,16 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
   const bool sdmaRectWouldSerialize =
       !dwordAlignedRect && hostDeviceRect && ((sizeIn[1] * sizeIn[2]) > kSdmaRectRowSerializeLimit);
 
+  // SDMA records no packet, so a captured copy has to stay on the rect kernel below.
+  const bool preferBlit =
+      (copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT) ||
+      (gpu().command() != nullptr && gpu().command()->getPktCapturingState());
+
   // Fall into the ROC path for rejected transfers
   if (dev().info().pcie_atomics_ && !sdmaRectWouldSerialize &&
-      (setup_.disableCopyBufferRect_ || srcMemory.isHostMemDirectAccess() ||
-       dstMemory.isHostMemDirectAccess())) {
+      (setup_.disableCopyBufferRect_ ||
+       (!preferBlit &&
+        (srcMemory.isHostMemDirectAccess() || dstMemory.isHostMemDirectAccess())))) {
     result = DmaBlitManager::copyBufferRect(srcMemory, dstMemory, srcRectIn, dstRectIn, sizeIn,
                                             entire, copyMetadata);
 

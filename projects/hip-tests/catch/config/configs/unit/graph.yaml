@@ -105,6 +105,9 @@ graph:
       targets: [amd_windows, amd_wsl]
       reason: "AIRUNTIME-2744 - disabled due to defect EXSWHTEC-245; gfx1201 (amd_wsl) self-skips because texture/image is not supported on this device; needs to be re-triaged. amd_windows re-disabled (AIRUNTIME-2892): test passes but the full suite exceeds the 120min CI timeout with these tests enabled; improve test runtimes or raise the TheRock total timeout."
     tags: [node, image]
+  Unit_hipGraphAddMemcpyNode_Positive_ManagedMemory2D:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphClone_Negative:
     <<: *level_default
     tags: [lifecycle]
