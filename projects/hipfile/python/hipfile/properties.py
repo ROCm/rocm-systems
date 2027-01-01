@@ -33,7 +33,7 @@ def driver_get_properties() -> dict[str, int]:
 
 
 def get_version() -> tuple[int, int, int]:
-    """Return the hipFile driver version.
+    """Return the hipFile library version.
 
     Returns
     -------

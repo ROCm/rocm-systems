@@ -33,7 +33,7 @@ find_path(HIPFILE_INCLUDE_DIR hipfile.h
     HINTS
         "${CMAKE_CURRENT_SOURCE_DIR}/../include"
         ${_ROCM_INCLUDE_HINTS}
-    PATH "Path to directory containing hipfile.h"
+    DOC "Path to directory containing hipfile.h"
 )
 if(NOT HIPFILE_INCLUDE_DIR)
     message(FATAL_ERROR
