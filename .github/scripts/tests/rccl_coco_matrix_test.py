@@ -44,6 +44,7 @@ class ScheduledRunsTest(unittest.TestCase):
                 "tensorwave-rccl-perf-weekly",
                 "crusoe-rccl-perf-weekly",
                 "ruby64-rccl-tls-weekly",
+                "ruby64-sglang-pd-muse",
             },
         )
 
@@ -114,6 +115,22 @@ class ScheduledRunnerPairingTest(unittest.TestCase):
             self.assertEqual(entry["group"], f"rccl-coco-{mode}-{cluster}-{kind}")
             self.assertEqual(entry["timeout"], timeout)
             self.assertTrue(entry["shared_scratch"].startswith("/"), entry["job"])
+
+    def test_ruby_serving_weeklies_carry_group_and_timeout(self):
+        expected = {
+            "ruby64-sglang-pd-muse": ("rccl-coco-weekly-ruby-sglang", 360),
+        }
+        serving = {
+            job
+            for mode, job, cluster, kind, _timeout in matrix.SCHEDULED_CATALOGUE
+            if (mode, cluster) == ("weekly", "ruby") and kind in {"vllm", "sglang"}
+        }
+        legs = {
+            entry["job"]: (entry["group"], entry["timeout"])
+            for entry in self._emitted("weekly")
+            if entry["job"] in serving
+        }
+        self.assertEqual(legs, expected)
 
 
 class PrClustersTest(unittest.TestCase):
