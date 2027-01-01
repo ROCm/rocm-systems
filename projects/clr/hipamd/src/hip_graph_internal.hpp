@@ -2433,8 +2433,32 @@ class GraphKernelNode : public GraphNode {
   }
 
   virtual bool GraphCaptureEnabled() override {
-    // Disable capture for cooperative kernels
-    return !coopKernel_;
+    // Disable capture for cooperative kernels, and for kernels with a stop event, which needs a
+    // command to bind to.
+    return !coopKernel_ && kernelEvents_.stopEvent_ == nullptr;
+  }
+
+  hipError_t EnqueueCommands(hip::Stream* stream) override {
+    if (kernelEvents_.stopEvent_ == nullptr) {
+      return GraphNode::EnqueueCommands(stream);
+    }
+    // A disabled node runs as a marker, which still records the stop event.
+    if (!isEnabled_) {
+      for (auto& command : commands_) {
+        command->release();
+      }
+      commands_.assign(1, new amd::Marker(*stream, !kMarkerDisableFlush, eventWaitList_));
+    }
+    auto* const stop = reinterpret_cast<hip::Event*>(kernelEvents_.stopEvent_);
+    for (auto& command : commands_) {
+      command->setCommandEntryScope((stop->flags() & hipEventDisableSystemFence)
+                                        ? amd::Device::kCacheStateIgnore
+                                        : amd::Device::kCacheStateSystem);
+      command->enqueue();
+      stop->BindCommand(*command);
+      command->release();
+    }
+    return hipSuccess;
   }
 };
 

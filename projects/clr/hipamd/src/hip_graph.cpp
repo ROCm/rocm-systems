@@ -370,6 +370,12 @@ hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFu
   // {0,0,0} tells the kernel node that no cluster dimensions were given, so it resolves the
   // kernel's own requirement (__cluster_dims__ or a runtime cluster attribute) instead.
   const dim3 nodeClusterDim = clusterDimsSpecified ? clusterDim : dim3(0, 0, 0);
+  // Without this, an unregistered pointer is later treated as a hipFunction_t and crashes.
+  hipFunction_t func = nullptr;
+  if (PlatformState::Instance().StatCO().GetFunc(&func, hostFunction,
+                                                 hip::Stream::DeviceId(stream)) != hipSuccess) {
+    return hipErrorInvalidDeviceFunction;
+  }
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
   hipKernelNodeParams nodeParams;
   nodeParams.func = const_cast<void*>(hostFunction);
@@ -474,6 +480,14 @@ hipError_t capturehipExtLaunchKernel(hipStream_t& stream, const void*& hostFunct
                                      hipEvent_t& startEvent, hipEvent_t& stopEvent, int& flags) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
           "[hipGraph] Current capture node ExtLaunchKernel on stream : %p", stream);
+  if (!hip::isValid(stream)) {
+    return hipErrorContextIsDestroyed;
+  }
+  hipFunction_t func = nullptr;
+  if (PlatformState::Instance().StatCO().GetFunc(&func, hostFunction,
+                                                 hip::Stream::DeviceId(stream)) != hipSuccess) {
+    return hipErrorInvalidDeviceFunction;
+  }
   return ihipExtLaunchKernel(
       stream, reinterpret_cast<hipFunction_t>(const_cast<void*>(hostFunction)), gridDim.x,
       gridDim.y, gridDim.z, 0, 0, 0, blockDim.x, blockDim.y, blockDim.z, sharedMemBytes, args,
