@@ -7,8 +7,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <shared_mutex>
+#include <span>
 #include <utility>
 
 namespace rocjitsu::amdgpu {

@@ -5,6 +5,8 @@
 #include "cpu_levels.h"
 #include "rj_array/rj_array.h"
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <gtest/gtest.h>
 #include <random>

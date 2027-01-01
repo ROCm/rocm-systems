@@ -27,6 +27,8 @@
 #include <atomic>
 #include <cassert>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -3162,7 +3164,8 @@ private:
   }
 
   // All lock owners must outlive the host fault guard.
-  struct BackingReadLocks {
+  class BackingReadLocks {
+  public:
     BackingStripeLock::RowLease lease;
     std::unique_lock<BackingLock> first;
     std::unique_lock<BackingLock> last;

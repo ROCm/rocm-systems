@@ -1028,14 +1028,12 @@ public:
                                               Mtype instruction_mtype, Mtype expected_mtype) const;
   static constexpr size_t kMaxReadRows = 64;
   static constexpr size_t kMaxContiguousBytes = 256;
-  /// Attempt one bounded run of complete rows from ordinary local memory.
-  /// Returns the number of rows copied in order. The remaining destination
-  /// bytes stay untouched and the caller retains exact element-level fallback.
-  /// The caller supplies simulator-owned storage disjoint from guest memory.
-  [[nodiscard]] size_t try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
-                                     std::span<std::byte> dst) const;
-  /// Copy a prefix in ordinary contiguous read spans. Returns the destination
-  /// byte offset reached, skipping the untouched gap after each completed row.
+  /// Attempt up to kMaxReadRows rows of ordinary local memory. Supply one
+  /// dst_pitch per row, including the final gap. Submit adjacent rows as one
+  /// long row. Use try_read_contiguous for a single row of at most
+  /// kMaxContiguousBytes. Rows up to that size each complete as a unit; a
+  /// wider row can stop partway through. Returns the destination byte offset
+  /// reached, skipping the untouched gap after each completed row.
   /// Recheck the grant before each span. A refused or faulting span stays untouched.
   /// The destination must be simulator-owned and disjoint from guest memory.
   [[nodiscard]] size_t try_read_strided(const VmStridedRead &read, std::span<std::byte> dst) const;

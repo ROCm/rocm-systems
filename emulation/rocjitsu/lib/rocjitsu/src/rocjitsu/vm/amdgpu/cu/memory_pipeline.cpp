@@ -40,10 +40,12 @@
 #include <bit>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>

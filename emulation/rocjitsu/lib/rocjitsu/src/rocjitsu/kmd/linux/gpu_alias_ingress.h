@@ -289,7 +289,8 @@ private:
   void finish_batch(const std::shared_ptr<Batch> &batch) noexcept;
   // Worker-private slots rarely contend. The releasing permit keeps the gate
   // alive through unlock(), including the lock's final waiter check.
-  struct alignas(64) LocalSlot {
+  class alignas(64) LocalSlot {
+  public:
     mutable HostParkingLock mutex;
     // Only an owned slot has an active key. The permit keeps this owner
     // through release, including on another thread after the cache exits.
