@@ -23,6 +23,7 @@
 
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
+#include "algorithms/dda/device/CollCommon_ll128_wire.h"
 
 namespace dda::common {
 
@@ -60,55 +61,40 @@ __launch_bounds__(512) __global__
                              DdaKernelParams params) {
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
-  const int tid = threadIdx.x;
-  const int nthreads = blockDim.x;
-  const int lane = tid % kDdaLL128Warp;
-  const int warp = tid / kDdaLL128Warp;
-  const int nwarps = nthreads / kDdaLL128Warp;
-  const bool flagLane = ddaLL128IsFlagLane(lane);
-
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
-  // ddaBankSize() floors the bank to a multiple of 128B, so it is always a whole
-  // number of 8B words and the slot stride below is a whole number of slices.
-  const size_t slotWords = ddaLL128ArSlotWords(bankSize, nRanks);
-  const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
+  // One staging area: ddaBankSize() floors the bank to a multiple of 128B, so the slot stride is whole slices.
+  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
+  const int lane = wire.lane;
+  const bool flagLane = wire.flagLane;
 
   // Slices stride by warp across the whole grid. The bound has to be the slice
   // count, not the warp count: the grid is capped at ddaFabricMaxBlocks, so a
   // large message has more slices than warps and each warp must take several.
-  const size_t gwarp = (size_t)blockIdx.x * (size_t)nwarps + (size_t)warp;
-  const size_t wstride = (size_t)gridDim.x * (size_t)nwarps;
+  const size_t gwarp = wire.sliceFirst(blockIdx.x);
+  const size_t wstride = wire.sliceStride(gridDim.x);
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* gatherBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords;
+  const uint64_t* gatherBase = wire.slot(peerScratch, selfRank, 0);
 
   // Phase 1: pack each slice once, then push it to every peer's slot[selfRank].
   for (size_t s = gwarp; s < slicesTotal; s += wstride) {
     const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = bytes - dataByte;
-    const int eltInSlice =
-      rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int eltInSlice = ddaLL128SliceBytes(bytes, s);
     uint64_t regs[kDdaLL128WordsPerThread] = {};
     ddaLL128LoadRegs<int8_t, kDdaLL128LineElems, kAligned>(regs, srcBytes + dataByte, eltInSlice, lane, flagLane);
 
 #pragma unroll
     for (int r = 1; r < nRanks; ++r) {
       const int peer = (selfRank + r) % nRanks;
-      uint64_t* scatterSlot = reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords +
-        (uint64_t)selfRank * (uint64_t)slotWords;
-      ddaLL128StoreWire(
-        scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
+      uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+      wire.push(scatterSlot, s, regs);
     }
   }
 
   // Phase 2: poll every peer's slot for the same slices and fold them in.
   for (size_t s = gwarp; s < slicesTotal; s += wstride) {
     const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = bytes - dataByte;
-    const int eltInSlice =
-      rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int eltInSlice = ddaLL128SliceBytes(bytes, s);
 
     // Fold every rank's payload in rank order, so each rank rounds the same
     // partial sums and all get the same result. Our own payload is packed from
@@ -119,10 +105,9 @@ __launch_bounds__(512) __global__
       if (peer == selfRank) {
         ddaLL128LoadRegs<int8_t, kDdaLL128LineElems, kAligned>(vr, srcBytes + dataByte, eltInSlice, lane, flagLane);
       } else {
-        const uint64_t* gatherSlot = gatherBase + (uint64_t)peer * (uint64_t)slotWords;
-        if (!ddaLL128PollWire(gatherSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, vr, flag, lane,
-                              params)) {
-          ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+        const uint64_t* gatherSlot = gatherBase + (uint64_t)peer * (uint64_t)wire.slotWords;
+        if (!wire.pollReread(gatherSlot, s, vr, params)) {
+          wire.commit();
           return;
         }
       }
@@ -141,7 +126,7 @@ __launch_bounds__(512) __global__
 
   ddaLL128WaitStores();
 
-  ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+  wire.commit();
 }
 
 } // namespace dda::common

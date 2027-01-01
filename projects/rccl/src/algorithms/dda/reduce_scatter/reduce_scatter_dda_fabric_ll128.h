@@ -25,6 +25,7 @@
 
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
+#include "algorithms/dda/device/CollCommon_ll128_wire.h"
 #include "device/uniform.h"
 
 namespace dda::common {
@@ -66,47 +67,6 @@ __host__ __device__ __forceinline__ constexpr int ddaLL128RsBatchPeers(int peer,
   return peer;
 }
 
-// Wait until every valid flag in the batch is current; vr then holds the landed payload. Returns false on abort.
-// Every line is read, and all the batch's loads issue before its first flag check.
-template <int kBatch>
-__device__ __forceinline__ bool ddaLL128RsWaitBatch(const uint64_t* const (&lines)[kBatch], const bool (&valid)[kBatch],
-                                                    int laneWord, uint64_t flag, bool flagLane, DdaKernelParams params,
-                                                    uint64_t (&vr)[kBatch][kDdaLL128WordsPerThread]) {
-  int spins = 0;
-  while (true) {
-#pragma unroll
-    for (int k = 0; k < kBatch; ++k) {
-#pragma unroll
-      for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
-        ddaLL128LoadAtomic16B(lines[k] + laneWord + u * kDdaLL128Warp, vr[k][u], vr[k][u + 1]);
-      }
-    }
-    bool stale = false;
-#pragma unroll
-    for (int k = 0; k < kBatch; ++k) {
-#pragma unroll
-      for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
-        stale |= valid[k] && flagLane && vr[k][u + 1] != flag;
-      }
-    }
-    if (!__any(stale)) {
-#if !RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
-#pragma unroll
-      for (int k = 0; k < kBatch; ++k) {
-#pragma unroll
-        for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
-          ddaLL128LoadAtomic16B(lines[k] + laneWord + u * kDdaLL128Warp, vr[k][u], vr[k][u + 1]);
-        }
-      }
-#endif
-      return true;
-    }
-    if (params.abortSpinTick(spins)) {
-      return false;
-    }
-  }
-}
-
 // LL128 reduce-scatter kernel. One warp owns one slice of a shard at a time, so
 // the launcher sizes the grid on the shard's slices, not the message's.
 //
@@ -137,39 +97,29 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
                                    DdaKernelParams params) {
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
-  const int tid = threadIdx.x;
-  const int lane = tid % kDdaLL128Warp;
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
   // Wave32: a warp is one wave, so its index is wave-uniform and slice and scratch line addresses stay scalar.
-  const int warp = __builtin_amdgcn_readfirstlane(tid / kDdaLL128Warp);
-#else
-  const int warp = tid / kDdaLL128Warp;
-#endif
-  const int nwarps = blockDim.x / kDdaLL128Warp;
-  const bool flagLane = ddaLL128IsFlagLane(lane);
-
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
-  // ddaBankSize() floors the bank to a multiple of 128B, so it is always a whole
-  // number of 8B words and the slot stride below is a whole number of slices.
-  const size_t slotWords = ddaLL128RsSlotWords(bankSize, nRanks);
-  const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
+  // One staging area: ddaBankSize() floors the bank to a multiple of 128B, so the slot stride is whole slices.
+  const auto wire =
+    ddaLL128CtxInit<kDdaLL128WarpUniformArch>(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
+  const int lane = wire.lane;
+  const bool flagLane = wire.flagLane;
+  const uint64_t flag = wire.flag;
+  const size_t slotWords = wire.slotWords;
 
   // Slices stride by warp across the whole grid. The bound has to be the slice
   // count, not the warp count: the grid is capped at ddaFabricMaxBlocks, so a
   // large shard has more slices than warps and each warp must take several.
-  const size_t gwarp = (size_t)blockIdx.x * (size_t)nwarps + (size_t)warp;
-  const size_t wstride = (size_t)gridDim.x * (size_t)nwarps;
+  const size_t gwarp = wire.sliceFirst(blockIdx.x);
+  const size_t wstride = wire.sliceStride(gridDim.x);
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* gatherBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords;
+  const uint64_t* gatherBase = wire.slot(peerScratch, selfRank, 0);
 
   // Phase 1: send each peer the shard that peer owns.
   for (size_t s = gwarp; s < slicesTotal; s += wstride) {
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = shardBytes - sliceByte;
-    const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     const size_t sliceWire = s * (size_t)kDdaLL128WireWordsPerSlice;
 
     // 8 peers per batch fits the register budget of the 512-thread launch bound.
@@ -197,8 +147,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
           // peer is wave-uniform; readfirstlane makes that explicit so the scratch base is a scalar load.
           const int peer = __builtin_amdgcn_readfirstlane((selfRank + r) % nRanks);
           // A scalar slot base keeps the lane offset a 32-bit vector offset.
-          uint64_t* scatterSlot = wave::uniform(reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords +
-            (uint64_t)selfRank * (uint64_t)slotWords + sliceWire);
+          uint64_t* scatterSlot = wave::uniform(wire.slot(peerScratch, peer, selfRank) + sliceWire);
           ddaLL128StoreWire(scatterSlot + 2 * lane, regs[i], flag, flagLane);
         }
       }
@@ -206,7 +155,6 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
   }
 
   // Phase 2: fold every copy of my shard into recvbuff, peers selfRank + 1, selfRank + 2, ... in poll batches.
-  const int laneWord = 2 * lane;
   // A fixed-rank instance polls at most its peers in one batch.
   constexpr int kPollBatch =
     NRANKS_CT && NRANKS_CT - 1 < kDdaLL128RsPollBatch<T> ? NRANKS_CT - 1 : kDdaLL128RsPollBatch<T>;
@@ -215,8 +163,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
   bool aborted = false;
   for (size_t s = gwarp; s < slicesTotal; s += wstride) {
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = shardBytes - sliceByte;
-    const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     const size_t sliceWire = s * (size_t)kDdaLL128WireWordsPerSlice;
 
     // Seed with my own shard; peers are folded on top.
@@ -237,7 +184,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
         lines[k] = gatherBase + (uint64_t)peers[k] * (uint64_t)slotWords + sliceWire;
       }
       uint64_t vr[kPollBatch][kDdaLL128WordsPerThread];
-      if (!ddaLL128RsWaitBatch(lines, valid, laneWord, flag, flagLane, params, vr)) {
+      if (!wire.pollPeers(lines, valid, vr, params)) {
         aborted = true;
         break;
       }
@@ -272,7 +219,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads) __global__
 
   ddaLL128WaitStores();
 
-  ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+  wire.commit();
 }
 
 } // namespace dda::common

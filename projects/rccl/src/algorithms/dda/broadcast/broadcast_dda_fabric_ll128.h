@@ -27,6 +27,7 @@
 
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
+#include "algorithms/dda/device/CollCommon_ll128_wire.h"
 
 namespace dda::common {
 
@@ -77,16 +78,18 @@ __launch_bounds__(512)
 
   const int tid = threadIdx.x;
   const int nthreads = blockDim.x;
-  const int lane = tid % kWarp;
-  const int warp = tid / kWarp;
-  const int nwarps = nthreads / kWarp;
-  const bool flagLane = ddaLL128IsFlagLane<kLine>(lane);
   const int flatBlockId = blockIdx.x * gridDim.y + blockIdx.y;
   const int total = gridDim.x * gridDim.y;
-
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
-  const size_t bankWords = (size_t)(flag32 & 1u) * (bankSize / sizeof(uint64_t));
+  // The bank holds the token region and the data slices, not per-sender slots.
+  const auto wire =
+    ddaLL128CtxInit<kDdaLL128WarpPerLane, kLine, kWarp>(epochDev, epochLen, bankSize, nRanks, 1, flatBlockId, total);
+  const int lane = wire.lane;
+  const int warp = wire.warp;
+  const int nwarps = wire.nwarps;
+  const bool flagLane = wire.flagLane;
+  const uint32_t flag32 = wire.flag32;
+  const uint64_t flag = wire.flag;
+  const size_t bankWords = wire.bankWords;
   const size_t dataWords = bankWords + ddaLL128BcTokenWords(nRanks, kLine, kSliceWords);
   const size_t slices = ddaLL128SlicesL<kLine, kWarp>(bytes);
   const size_t nGroups = (slices + nwarps - 1) / nwarps;
@@ -104,12 +107,10 @@ __launch_bounds__(512)
     for (size_t g = blockIdx.y; g < nGroups; g += gridDim.y) {
       const size_t s = g * nwarps + warp;
       if (s >= slices) continue;
-      const size_t rem = bytes - s * kSliceBytes;
       uint64_t regs[kDdaLL128WordsPerThread] = {};
-      ddaLL128LoadRegsBatched<int8_t, kLine, kAligned, kWarp>(regs, src + s * kSliceBytes,
-                                                      rem < kSliceBytes ? (int)rem : kSliceBytes, lane, flagLane);
-      uint64_t* wire = reinterpret_cast<uint64_t*>(peerScratch[peer]) + dataWords + s * kSliceWords + 2 * lane;
-      ddaLL128StoreWire<kWarp>(wire, regs, flag, flagLane);
+      ddaLL128LoadRegsBatched<int8_t, kLine, kAligned, kWarp>(
+        regs, src + s * kSliceBytes, ddaLL128SliceBytes<kLine, kWarp>(bytes, s), lane, flagLane);
+      wire.push(reinterpret_cast<uint64_t*>(peerScratch[peer]) + dataWords, s, regs);
     }
 
     if (sendbuff != recvbuff) {
@@ -135,21 +136,16 @@ __launch_bounds__(512)
     for (size_t g = flatBlockId; g < nGroups; g += total) {
       const size_t s = g * nwarps + warp;
       if (s >= slices) continue;
-      uint64_t* wire = selfBase + dataWords + s * kSliceWords + 2 * lane;
+      uint64_t* line = wire.line(selfBase + dataWords, s);
       uint64_t vr[kDdaLL128WordsPerThread];
-#if RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
-      const bool landed = ddaLL128PollWireBatched<kLine, kWarp>(wire, vr, flag, lane, params);
-#else
-      const bool landed = ddaLL128PollWire<kLine, kWarp>(wire, vr, flag, lane, params);
-#endif
+      const bool landed = ddaLL128PollWireArch<kLine, kWarp>(line, vr, flag, lane, params);
       if (!landed) {
         aborted = true;
         break;
       }
-      const size_t rem = bytes - s * kSliceBytes;
-      ddaLL128StoreRegs<int8_t, kLine, kAligned, kWarp>(dst + s * kSliceBytes, vr,
-                                                       rem < kSliceBytes ? (int)rem : kSliceBytes, lane, flagLane);
-      ddaLL128ClearWire<kWarp>(wire);
+      ddaLL128StoreRegs<int8_t, kLine, kAligned, kWarp>(
+        dst + s * kSliceBytes, vr, ddaLL128SliceBytes<kLine, kWarp>(bytes, s), lane, flagLane);
+      ddaLL128ClearWire<kWarp>(line);
     }
 
     if (!aborted && flatBlockId == 0) {
@@ -165,7 +161,7 @@ __launch_bounds__(512)
 
   ddaLL128WaitStores();
   __syncthreads();
-  ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag32);
+  wire.commit();
 }
 
 } // namespace dda::common

@@ -21,6 +21,7 @@
 
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
+#include "algorithms/dda/device/CollCommon_ll128_wire.h"
 
 namespace dda::common {
 
@@ -45,33 +46,25 @@ __launch_bounds__(1024)
   const auto peerOf = [=](int x) { return (selfRank + x + 1) % nRanks; };
   const int tid = threadIdx.x;
   const int nthreads = blockDim.x;
-  const int lane = tid % kDdaLL128Warp;
-  const int warp = tid / kDdaLL128Warp;
-  const int nwarps = nthreads / kDdaLL128Warp;
-  const bool flagLane = ddaLL128IsFlagLane(lane);
-
   const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
   const int total = (int)(gridDim.x * gridDim.y);
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1u);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
-  const size_t slotWords = ddaLL128A2ASlotWords(bankSize, nRanks);
-  const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
+  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 1, flatBlockId, total);
+  const int lane = wire.lane;
+  const bool flagLane = wire.flagLane;
 
-  const size_t gwarp = (size_t)blockIdx.y * (size_t)nwarps + (size_t)warp;
-  const size_t wstride = (size_t)gridDim.y * (size_t)nwarps;
+  const size_t gwarp = wire.sliceFirst(blockIdx.y);
+  const size_t wstride = wire.sliceStride(gridDim.y);
 
   for (const int x : peerCols) {
     const int peer = peerOf(x);
     const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff) + (size_t)peer * perChunkBytes;
-    uint64_t* scatterSlot =
-      reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
+    uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
     for (size_t s = gwarp; s < slicesTotal; s += wstride) {
       const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-      const size_t rem = perChunkBytes - dataByte;
-      const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+      const int eltInSlice = ddaLL128SliceBytes(perChunkBytes, s);
       uint64_t regs[kDdaLL128WordsPerThread];
       ddaLL128LoadRegsBatched<int8_t>(regs, srcBytes + dataByte, eltInSlice, lane, flagLane);
-      ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
+      wire.push(scatterSlot, s, regs);
     }
   }
 
@@ -82,21 +75,13 @@ __launch_bounds__(1024)
   bool aborted = false;
   for (const int x : peerCols) {
     const int peer = peerOf(x);
-    const uint64_t* gatherSlot =
-      reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords + (uint64_t)peer * (uint64_t)slotWords;
+    const uint64_t* gatherSlot = wire.slot(peerScratch, selfRank, peer);
     int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff) + (size_t)peer * perChunkBytes;
     for (size_t s = gwarp; s < slicesTotal; s += wstride) {
       const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-      const size_t rem = perChunkBytes - dataByte;
-      const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+      const int eltInSlice = ddaLL128SliceBytes(perChunkBytes, s);
       uint64_t vr[kDdaLL128WordsPerThread];
-      const uint64_t* wire = gatherSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane;
-#if RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
-      const bool landed = ddaLL128PollWireBatched(wire, vr, flag, lane, params);
-#else
-      // Plain 16B loads can see a line's flag before its payload; only this poll reads it again.
-      const bool landed = ddaLL128PollWire(wire, vr, flag, lane, params);
-#endif
+      const bool landed = wire.poll(gatherSlot, s, vr, params);
       if (!landed) {
         aborted = true; // the epoch update below still runs
         break;
@@ -108,7 +93,7 @@ __launch_bounds__(1024)
     }
   }
   ddaLL128WaitStores();
-  ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag32);
+  wire.commit();
 }
 
 } // namespace dda::common

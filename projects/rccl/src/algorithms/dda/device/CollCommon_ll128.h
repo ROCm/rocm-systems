@@ -470,6 +470,61 @@ __device__ __forceinline__ bool ddaLL128PollWireBatched(const uint64_t* wire, ui
   return true;
 }
 
+// The poll this build should use: the batched one where cooperative loads land the payload with its flag, else the
+// re-reading one.
+template <int kLineElems = kDdaLL128LineElems, int kWarp = kDdaLL128Warp>
+__device__ __forceinline__ bool ddaLL128PollWireArch(const uint64_t* wire, uint64_t (&vr)[kDdaLL128WordsPerThread],
+                                                     uint64_t flag, int wid, DdaKernelParams params) {
+#if RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
+  return ddaLL128PollWireBatched<kLineElems, kWarp>(wire, vr, flag, wid, params);
+#else
+  return ddaLL128PollWire<kLineElems, kWarp>(wire, vr, flag, wid, params);
+#endif
+}
+
+// Polls a batch of peers' slices together: waits until every valid flag in the batch is current; vr then holds the
+// landed payload. Returns false on abort. Every line is read, and all the batch's loads issue before its first flag
+// check.
+template <int kBatch>
+__device__ __forceinline__ bool ddaLL128PollWirePeers(const uint64_t* const (&lines)[kBatch],
+                                                      const bool (&valid)[kBatch], int laneWord, uint64_t flag,
+                                                      bool flagLane, DdaKernelParams params,
+                                                      uint64_t (&vr)[kBatch][kDdaLL128WordsPerThread]) {
+  int spins = 0;
+  while (true) {
+#pragma unroll
+    for (int k = 0; k < kBatch; ++k) {
+#pragma unroll
+      for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
+        ddaLL128LoadAtomic16B(lines[k] + laneWord + u * kDdaLL128Warp, vr[k][u], vr[k][u + 1]);
+      }
+    }
+    bool stale = false;
+#pragma unroll
+    for (int k = 0; k < kBatch; ++k) {
+#pragma unroll
+      for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
+        stale |= valid[k] && flagLane && vr[k][u + 1] != flag;
+      }
+    }
+    if (!__any(stale)) {
+#if !RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
+#pragma unroll
+      for (int k = 0; k < kBatch; ++k) {
+#pragma unroll
+        for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) {
+          ddaLL128LoadAtomic16B(lines[k] + laneWord + u * kDdaLL128Warp, vr[k][u], vr[k][u + 1]);
+        }
+      }
+#endif
+      return true;
+    }
+    if (params.abortSpinTick(spins)) {
+      return false;
+    }
+  }
+}
+
 // Zero this lane's share of a consumed slice (the words ddaLL128PollWire read).
 template <int kWarp = kDdaLL128Warp>
 __device__ __forceinline__ void ddaLL128ClearWire(uint64_t* wire) {
