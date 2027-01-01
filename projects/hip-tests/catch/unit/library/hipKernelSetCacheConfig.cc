@@ -34,6 +34,7 @@ HIP_TEST_CASE(Unit_hipKernelSetCacheConfig_Positive) {
   for (const auto& carveout : carveouts) {
     HIP_CHECK(hipKernelSetCacheConfig(kernel, carveout, device));
   }
+  HIP_CHECK(hipLibraryUnload(library));
 }
 
 HIP_TEST_CASE(Unit_hipKernelSetCacheConfig_Negative) {
