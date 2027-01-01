@@ -24,8 +24,7 @@ void
 check_version(std::string_view library_name, const version& built, const version& loaded);
 
 /**
- * @brief Compare the profiler-hub version this build was configured against with the
- * version of the profiler-hub library loaded at runtime.
+ * @brief Check that the loaded profiler-hub supports the pinned writer API.
  *
  * @throws std::runtime_error on a mismatch.
  */
