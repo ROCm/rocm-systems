@@ -2122,6 +2122,11 @@ Values accepted
 ^^^^^^^^^^^^^^^
 0 to 8. Default value is undefined.
 
+On AMD GPUs, RCCL accepts 0 to 16 and the default is 0 (off). Only gfx1250 launches clusters; other architectures
+ignore the setting. A grid that is not a multiple of the cluster size, or that cannot be fully resident, runs without
+clusters. Graph-captured launches use clusters too; older ROCm releases may drop the cluster dimension when a graph is
+captured.
+
 .. _NCCL_MAX_CTAS:
 
 NCCL_MAX_CTAS
