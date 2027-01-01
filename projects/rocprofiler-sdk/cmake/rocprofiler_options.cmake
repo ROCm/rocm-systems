@@ -40,6 +40,12 @@ rocprofiler_add_option(ROCPROFILER_BUILD_SAMPLES "Enable building the code sampl
                        ${ROCPROFILER_BUILD_CI})
 
 rocprofiler_add_option(ROCPROFILER_BUILD_BENCHMARK "Enable building the benchmarks" OFF)
+set(_RCOT_BUILD_DEFAULT OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    set(_RCOT_BUILD_DEFAULT ON)
+endif()
+rocprofiler_add_option(ROCPROFILER_BUILD_CODEOBJ_READER
+                       "Enable the code-object reader library" ${_RCOT_BUILD_DEFAULT})
 rocprofiler_add_option(
     ROCPROFILER_BUILD_CI_STRICT_TIMESTAMPS
     "Disable adjusting for clock skew b/t CPU and GPU timestamps" OFF ADVANCED)
