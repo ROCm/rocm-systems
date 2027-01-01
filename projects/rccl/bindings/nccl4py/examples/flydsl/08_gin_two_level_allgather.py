@@ -37,8 +37,14 @@ NCCL_DEBUG=INFO). For 32 GPUs, as 8 hosts of 4 or 4 hosts of 8, that is
 11 queues, where 07 fills every engine of an MI450 GPU (12 or 16), so this
 leaves engines for armed puts.
 
+With few ranks every peer has an SDMA queue of its own anyway, and step 2
+only adds a wait. ``--steps 1`` then puts each chunk straight to every other
+rank and waits once. It is the same kernel with all ranks as one host over
+the world communicator, so there is no rail and nothing to forward. The
+default (``auto``) does that up to ``ONE_STEP_RANKS`` ranks over SDMA.
+
 Checks, per size: every sub-slot against the sender's pattern, and every
-signal counter of both device communicators against what the host expects.
+signal counter of each device communicator against what the host expects.
 
 One node, as two hosts of 4 (no NCCL_HOSTID, so both levels stay on SDMA)::
 
@@ -80,9 +86,13 @@ CROSS = {"proxy": nccl.NcclGinType(BACKENDS["proxy"]), "sdma": SDMA}
 PUT_THREADS = 32
 # From this many hosts, each CTA takes at least 1 MiB of a contribution over 1 MiB.
 MANY_HOSTS = 4
+# Up to this many ranks over SDMA, --steps auto puts to every rank directly.
+ONE_STEP_RANKS = 8
 # Kernel parameter block, int64 each. BASES: per CTA, the rail signal count
 # before this launch, then the host one. TIMES: per CTA, end tick, then start.
-(P_RDC, P_RNET, P_HDC, P_HNET, P_COOP, P_RWIN, P_HWIN, P_BASES, P_TIMES, NPARAMS) = range(10)
+# NH and H: hosts and this rank's host, 1 and 0 with one step.
+(P_RDC, P_RNET, P_HDC, P_HNET, P_COOP, P_RWIN, P_HWIN, P_BASES, P_TIMES, P_NH, P_H,
+ NPARAMS) = range(12)
 
 
 def ctas_for(size, hosts, cap):
@@ -91,6 +101,13 @@ def ctas_for(size, hosts, cap):
     if hosts >= MANY_HOSTS and size > MIB:
         cap = min(cap, size // MIB)
     return blocks_for(size, cap)
+
+
+def steps_for(steps, nranks, cross):
+    """The step count for ``--steps``: 1 or 2 as given, else by rank count and backend."""
+    if steps != "auto":
+        return int(steps)
+    return 1 if cross == "sdma" and nranks <= ONE_STEP_RANKS else 2
 
 
 @flyc.kernel
@@ -115,7 +132,7 @@ def k_two_level_allgather(p_lo: fx.Int32, p_hi: fx.Int32, chunk_lo: fx.Int32,
     rbase = _load_u64(bases, bi)
     hbase = _load_u64(bases, fx.Int32(MAX_BLOCKS) + bi)
     rail, host = _world(rdc), _world(hdc)
-    nh, h, _ = rail
+    nh, h = fx.Int32(_load_u64(p, P_NH)), fx.Int32(_load_u64(p, P_H))
     nl, l, _ = host
     chunk = fx.Uint64(ops.recombine(chunk_lo, chunk_hi))
     size = chunk * _u64(nblocks)
@@ -159,47 +176,59 @@ def launch_two_level_allgather(p0: fx.Int32, p1: fx.Int32, c0: fx.Int32, c1: fx.
 
 
 class TwoLevelRank:
-    """World communicator, its rail and host splits, one window over both, two devcomms."""
+    """World communicator, its rail and host splits, one window over both, two devcomms. With
+    one step, the world communicator is the host one and there is no rail."""
 
     calibrate_clock = GinRank.calibrate_clock
 
-    def __init__(self, rank, nranks, local, uid, out_bytes, cross, max_blocks):
+    def __init__(self, rank, nranks, local, uid, out_bytes, cross, max_blocks, steps=2):
         cross_type = CROSS[cross]
         # Before any communicator, so every rank stops here and none waits on a peer.
         for gin_type in dict.fromkeys((cross_type, SDMA)):
             rccl_fly.check_gin_backend(gin_type)
+        if steps == 1:
+            local = nranks
         self.rank, self.nranks, self.local = rank, nranks, local
         self.hosts = nranks // local
         self.h, self.l = divmod(rank, local)
         self.device = torch.device("cuda", rank % torch.cuda.device_count())
         torch.cuda.set_device(self.device)
         self.world = nccl.Communicator.init(nranks=nranks, rank=rank, unique_id=uid)
-        self.host = self.world.split(color=self.h, key=self.l)
-        self.rail = self.world.split(color=self.l, key=self.h)
+        if steps == 1:
+            self.host, self.rail = self.world, None
+        else:
+            self.host = self.world.split(color=self.h, key=self.l)
+            self.rail = self.world.split(color=self.l, key=self.h)
         self.types = {}
-        for comm, want, name in ((self.host, SDMA, "host"), (self.rail, cross_type, "rail")):
+        levels = [(self.host, SDMA, "host")]
+        if self.rail:
+            levels.append((self.rail, cross_type, "rail"))
+        for comm, want, name in levels:
             self.types[name] = sorted(t.name for t in comm.properties.available_gin_types)
             if not comm.device_api_support or want not in comm.properties.available_gin_types:
                 types = self.types[name]
-                for c in (self.rail, self.host, self.world):
-                    c.destroy()
+                self._destroy_comms()
                 hint = (" (SDMA across hosts needs an MI450 fabric pod and"
                         " RCCL_GIN_ANVIL_FABRIC_POD=1 RCCL_GIN_ANVIL_FABRIC_MEM=1)"
-                        if name == "rail" and want == SDMA else "")
+                        if (name == "rail" or steps == 1) and want == SDMA else "")
                 raise GinUnavailable(f"rank {rank}: {name} communicator has GIN {types}, "
                                      f"needs {want.name}{hint}")
 
         self.buf = nccl.torch.empty(out_bytes, dtype=torch.uint8, device=self.device)
         zero_(self.buf)
         self.hwin = self.host.register_window(self.buf)
-        self.rwin = self.rail.register_window(self.buf)
+        self.rwin = self.rail.register_window(self.buf) if self.rail else None
         # The host devcomm first, so the rail one plans its remote queues beside the local ones.
-        self.signals = dict(host=max_blocks * local, rail=max_blocks * self.hosts)
+        self.signals = dict(host=max_blocks * local)
         self.hdev = self.host.create_dev_comm(requirements=gin_reqs(SDMA, self.signals["host"]))
-        self.rdev = self.rail.create_dev_comm(requirements=gin_reqs(cross_type,
-                                                                    self.signals["rail"]))
         self.hdc, nbytes = devcomm_to_device(self.hdev, self.device)
-        self.rdc, _ = devcomm_to_device(self.rdev, self.device)
+        # With one step the kernel sends nothing on the rail; it still sets one up, on this devcomm.
+        self.rdev, self.rdc = None, self.hdc
+        if self.rail:
+            self.signals["rail"] = max_blocks * self.hosts
+            self.rdev = self.rail.create_dev_comm(requirements=gin_reqs(cross_type,
+                                                                        self.signals["rail"]))
+            self.rdc, _ = devcomm_to_device(self.rdev, self.device)
         self.hnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
         self.rnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
         self.coop = zeros(MAX_BLOCKS * COOP_BYTES, torch.uint8, self.device)
@@ -210,14 +239,17 @@ class TwoLevelRank:
         params[P_RDC], params[P_RNET] = self.rdc.data_ptr(), self.rnet.data_ptr()
         params[P_HDC], params[P_HNET] = self.hdc.data_ptr(), self.hnet.data_ptr()
         params[P_COOP] = self.coop.data_ptr()
-        params[P_RWIN], params[P_HWIN] = self.rwin.handle, self.hwin.handle
+        params[P_RWIN], params[P_HWIN] = (self.rwin or self.hwin).handle, self.hwin.handle
         params[P_BASES], params[P_TIMES] = self.bases.data_ptr(), self.times.data_ptr()
+        params[P_NH], params[P_H] = self.hosts, self.h
         self.params = torch.tensor([ctypes.c_int64(v).value for v in params], dtype=torch.int64,
                                    device=self.device)
         self.tick_hz = None
         torch.cuda.synchronize()
-        for name, dc, want in (("host", self.hdc, (self.l, local)),
-                               ("rail", self.rdc, (self.h, self.hosts))):
+        checks = [("host", self.hdc, (self.l, local))]
+        if self.rail:
+            checks.append(("rail", self.rdc, (self.h, self.hosts)))
+        for name, dc, want in checks:
             got = probe_devcomm(self.out, dc, nbytes)
             if (got["rank"], got["nranks"]) != want:
                 raise RuntimeError(f"{name} devcomm reads rank {got['rank']}/{got['nranks']}, "
@@ -237,17 +269,20 @@ class TwoLevelRank:
 
     def close(self):
         torch.cuda.synchronize()
-        self.rdev.close()
-        self.hdev.close()
-        self.rwin.close()
-        self.hwin.close()
-        self.rail.destroy()
-        self.host.destroy()
+        for c in (self.rdev, self.hdev, self.rwin, self.hwin):
+            if c:
+                c.close()
+        self._destroy_comms()
+
+    def _destroy_comms(self):
+        if self.rail:
+            self.rail.destroy()
+            self.host.destroy()
         self.world.destroy()
 
 
-def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_blocks, budget):
-    g = TwoLevelRank(rank, nranks, local, uid, nranks * max(sizes), cross, max_blocks)
+def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_blocks, budget, steps):
+    g = TwoLevelRank(rank, nranks, local, uid, nranks * max(sizes), cross, max_blocks, steps)
     hz = g.calibrate_clock()
     hosts = g.hosts
     rounds = [0] * max_blocks
@@ -280,7 +315,10 @@ def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_bloc
         rows.append(dict(bytes=size, blocks=blocks, iters=iters, us=ticks / hz / iters * 1e6))
 
     barrier.wait()
-    for name, n, me, per in (("rail", hosts, g.h, 1), ("host", local, g.l, hosts)):
+    levels = [("host", g.local, g.l, hosts)]
+    if g.rail:
+        levels.append(("rail", hosts, g.h, 1))
+    for name, n, me, per in levels:
         got = g.read_signals(name)
         want = [0 if s % n == me else per * rounds[s // n] for s in range(max_blocks * n)]
         if got != want:
@@ -288,7 +326,7 @@ def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_bloc
             failures.append(f"rank {rank}: {len(bad)} {name} signal counter(s) off; first: "
                             f"signal {bad[0]} is {got[bad[0]]}, expected {want[bad[0]]}")
     barrier.wait()
-    info = dict(host=g.h, local_rank=g.l, gin_types=g.types)
+    info = dict(host=rank // local, local_rank=rank % local, steps=steps, gin_types=g.types)
     g.close()
     return dict(rows=rows, failures=failures, tick_hz=hz, info=info)
 
@@ -303,6 +341,9 @@ def main():
                     help="split each node into this many hosts by setting NCCL_HOSTID per rank")
     ap.add_argument("--cross", choices=sorted(CROSS), default="sdma",
                     help="GIN backend across hosts (sdma: one node, or an MI450 fabric pod)")
+    ap.add_argument("--steps", choices=["auto", "1", "2"], default="auto",
+                    help=f"1: put to every rank directly (needs --cross sdma); 2: across hosts, "
+                         f"then inside each; auto: 1 up to {ONE_STEP_RANKS} ranks over sdma")
     ap.add_argument("--min", type=int, default=8, help="smallest contribution per rank, bytes")
     ap.add_argument("--max", type=int, default=16 * MIB, help="largest contribution per rank")
     ap.add_argument("--sizes", help="comma-separated contributions (powers of two); overrides "
@@ -335,6 +376,10 @@ def main():
         print("sizes must be powers of two of at least 8 bytes")
         return 1
     hosts = args.nranks // local
+    steps = steps_for(args.steps, args.nranks, args.cross)
+    if steps == 1 and args.cross != "sdma":
+        print("--steps 1 puts to every rank over SDMA, so it needs --cross sdma")
+        return 1
 
     def rank_env(r):
         if args.fake_hosts == 1:
@@ -345,10 +390,11 @@ def main():
     gin_types = dict.fromkeys((CROSS[args.cross], SDMA))
     env = {"RCCL_GIN_TYPE_LIST": ",".join(str(int(t)) for t in gin_types)}
     print(f"\n===== two-level all-gather: {args.nranks} ranks, {hosts} hosts of {local}, "
-          f"across hosts over {args.cross}, inside over sdma =====", flush=True)
+          f"across hosts over {args.cross}, inside over sdma, {steps} step(s) =====", flush=True)
     res = run_ranks(rank_main, args.nranks, None, timeout=args.timeout, env=env,
                     rank_env=rank_env, local=local, cross=args.cross, sizes=sizes,
-                    max_blocks=args.max_blocks, budget=args.budget, **node_kwargs(args))
+                    max_blocks=args.max_blocks, budget=args.budget, steps=steps,
+                    **node_kwargs(args))
     statuses = {s for s, _ in res.values()}
     if statuses == {"unavailable"} and not args.require:
         print(f"SKIP: {next(iter(res.values()))[1]}")
@@ -381,7 +427,7 @@ def main():
     if args.out and args.node_rank == 0:
         with open(args.out, "w") as f:
             json.dump(dict(meta=run_meta(), nranks=args.nranks, hosts=hosts, local=local,
-                           cross=args.cross, results=rows), f, indent=1)
+                           cross=args.cross, steps=steps, results=rows), f, indent=1)
     return 0
 
 
