@@ -29,7 +29,6 @@ list(APPEND CMAKE_MODULE_PATH ${HIP_COMMON_DIR}/cmake)
 # Applies -Werror if CLR_ENABLE_WERROR is set
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/CLRWarnings.cmake")
 
-option(__HIP_ENABLE_PCH "Enable/Disable pre-compiled hip headers" OFF)
 option(BUILD_SHARED_LIBS "Build the shared library" ON)
 option(THEROCK_FLAG_STAMP_LIBRARY_GIT_VERSIONS
   "Stamp git revisions into generated library version metadata"
@@ -37,12 +36,6 @@ option(THEROCK_FLAG_STAMP_LIBRARY_GIT_VERSIONS
 
 # Set default HIPCC_BIN_DIR to ${ROCM_PATH}/bin
 set(HIPCC_BIN_DIR "${ROCM_PATH}/bin" CACHE STRING "HIPCC and HIPCONFIG binary directories")
-
-if(__HIP_ENABLE_PCH)
-  set(_pchStatus 1)
-else()
-  set(_pchStatus 0)
-endif()
 
 message(STATUS "HIPCC_BIN_DIR found at ${HIPCC_BIN_DIR}")
 message(STATUS "HIP_COMMON_DIR found at ${HIP_COMMON_DIR}")
@@ -317,7 +310,7 @@ set(_versionInfoHeader
 #define HIP_VERSION_BUILD_ID ${HIP_VERSION_BUILD_ID}
 #define HIP_VERSION_BUILD_NAME \"${HIP_VERSION_BUILD_NAME}\"
 #define HIP_VERSION    (HIP_VERSION_MAJOR * 10000000 + HIP_VERSION_MINOR * 100000 + HIP_VERSION_PATCH)\n
-#define __HIP_HAS_GET_PCH ${_pchStatus}\n
+#define __HIP_HAS_GET_PCH 0\n
 #endif\n
 ")
 file(WRITE "${PROJECT_BINARY_DIR}/include/hip/hip_version.h" ${_versionInfoHeader})

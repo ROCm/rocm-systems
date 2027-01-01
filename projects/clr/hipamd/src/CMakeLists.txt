@@ -179,30 +179,6 @@ if(ROCM_KPACK_ENABLED)
   target_link_libraries(amdhip64 PRIVATE rocm::rocm_kpack)
 endif()
 
-# Short-Term solution for pre-compiled headers for online compilation
-# Enable pre compiled header
-if(__HIP_ENABLE_PCH)
-  find_package(LLVM REQUIRED CONFIG
-    HINTS
-      ${ROCM_PATH}/llvm)
-  # find_package(LLVM) returns the lib/cmake/llvm location. We require the root.
-  if(NOT DEFINED HIP_LLVM_ROOT)
-    set(HIP_LLVM_ROOT "${LLVM_DIR}/../../..")
-    if(NOT EXISTS "${HIP_LLVM_ROOT}/bin/clang")
-      # required because Rock installs llvm to /opt/rocm/lib/llvm
-      set(HIP_LLVM_ROOT "${LLVM_DIR}/../../llvm")
-    endif()
-  endif()
-
-  execute_process(COMMAND sh -c "${CMAKE_CURRENT_SOURCE_DIR}/hip_embed_pch.sh ${HIP_COMMON_INCLUDE_DIR} ${PROJECT_BINARY_DIR}/include ${PROJECT_SOURCE_DIR}/include ${HIP_LLVM_ROOT}" COMMAND_ECHO STDERR RESULT_VARIABLE EMBED_PCH_RC WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
-  if (EMBED_PCH_RC AND NOT EMBED_PCH_RC EQUAL 0)
-    message(FATAL_ERROR "Failed to embed PCH")
-  endif()
-
-  target_compile_definitions(amdhip64 PRIVATE __HIP_ENABLE_PCH)
-  target_sources(amdhip64 PRIVATE ${CMAKE_BINARY_DIR}/hip_pch.o)
-endif()
-
 # Add hiprtc
 add_subdirectory(hiprtc)
 
