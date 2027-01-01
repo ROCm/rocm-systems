@@ -327,7 +327,7 @@ void SurfaceGpuList(std::vector<int32_t>& gpu_list, bool xnack_mode, bool enable
         bool disable_image = core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg();
         core::Runtime::runtime_singleton_->flag().disable_image(disable_image);
 
-        if (node_prop.Capability2.ui32.AqlEmulationPm4_)
+        if (node_prop.AqlEmulationPm4)
         {
           core::g_use_interrupt_wait = false;
           core::Runtime::runtime_singleton_->flag().disable_scratch();

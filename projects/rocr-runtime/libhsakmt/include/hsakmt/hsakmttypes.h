@@ -235,13 +235,14 @@ typedef union
     } ui32;
 } HSA_CAPABILITY;
 
+// Fields in this structure need to match kfd_sysfs.h.
 typedef union
 {
     HSAuint32 Value;
     struct
     {
         unsigned int PerSDMAQueueResetSupported : 1;  // Indicates per-sdma queue reset supported
-        unsigned int AqlEmulationPm4_ : 1;            // Indicates device uses AQL emulation via PM4 packets
+        unsigned int : 1;                             // HSA_CAP2_TRAP_DEBUG_LDS_OUT_OF_ADDR_RANGE_SUPPORTED
         unsigned int StallOnRetryFault : 1;           // Node runs in recoverable-fault mode
         unsigned int Reserved : 29; // Reserved
     } ui32;
@@ -377,6 +378,7 @@ typedef struct _HsaNodeProperties
     HSAuint32       NativeSDMAEpilogueBytes; // Per-doorbell epilogue size in the native SDMA user queue
     HSAuint32       MaxPhysCUperEngine;    // Max number of physical CUs an engine can have.
                                            // Used to calculate scratch space for GFX13.
+    HSAuint32       AqlEmulationPm4;       // 0 - native AQL, 1 - device uses AQL emulation via PM4 packets
 } HsaNodeProperties;
 
 
