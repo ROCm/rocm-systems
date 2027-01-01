@@ -31,6 +31,10 @@ Usage
   python3 sample-vcn-engine-busy.py --rocm-path <path_to_rocm_installation> --gpu 0 \
       --duration 30 --out perf/busy-30s.csv
 
+  # sample until a launcher sends SIGTERM to the PID written to perf/busy.pid
+  python3 sample-vcn-engine-busy.py --rocm-path <path_to_rocm_installation> --gpu 0 \
+      --pidfile perf/busy.pid --out perf/busy.csv
+
   # check the parser against your amd-smi build before trusting a long run
   python3 sample-vcn-engine-busy.py --rocm-path <path_to_rocm_installation> --gpu 0 --probe
 
@@ -62,6 +66,8 @@ engines engaged, mean busy of engaged engines, peak, and each engine's mean. A J
 spans several VCNs also gets a per-VCN breakdown. Unless --cores-per-vcn is given, the JPEG
 cores per VCN are worked out from the JPEG and VCN engine counts, and only when both rows have
 readings from slot 0 with no gaps.
+With --out, the summary is also written as JSON to <out>.summary.json, with full-precision
+values, for tools such as rocjpeg_benchmark.py (see json_summary).
 
 Exit status: 0 on success, 1 if no sample had a value, 2 for a usage or setup error or a
 --probe that finds nothing to sample. If the workload fails, the script exits with the
@@ -277,6 +283,24 @@ def _label(xcp, block):
     return ("" if xcp is None else "XCP_%d " % xcp) + "%-5s" % block
 
 
+def json_summary(path, summary):
+    """Write the summary dict to path as JSON. With samples, it holds:
+      samples, span_s, achieved_hz (null with one sample), requested_hz
+      steady_window_s   [start, end], or null when no sample fell inside it and all were used
+      steady_samples    samples the means below are taken over
+      engaged_threshold
+      groups            one per (xcp, block), as in the text summary:
+          xcp (null without XCP partitions), block (VCN or JPEG), engines, engaged,
+          mean_busy (all engines), mean_busy_engaged (0 with none engaged), peak,
+          engine_means {"<slot>": mean}, and for a JPEG row folded into per-VCN slices:
+          vcns [{vcn, first_core, last_core, cores, engaged, mean_busy_engaged}] and
+          vcns_reached [vcn, ...]; both null for a row that is not folded.
+    Without samples it holds only samples (0) and error, the reason."""
+    with open(path, "w") as f:
+        json.dump(summary, f, indent=2)
+        f.write("\n")
+
+
 # ---------------------------------------------------------------- sampling
 
 def smi_cmd(smi, gpu, use_json, sudo=False):
@@ -366,12 +390,12 @@ def main():
                          "usually makes anything under ~0.1 unachievable)")
     ap.add_argument("--duration", type=float, default=None,
                     help="stop sampling after this many seconds; needed without a workload "
-                         "command, optional with one (sampling then stops at whichever "
-                         "comes first)")
+                         "command or --pidfile, optional with them (sampling then stops at "
+                         "whichever comes first)")
     ap.add_argument("--out", default=None,
                     help="CSV path; missing directories are created, and the summary is "
-                         "written next to it as <out>.summary.txt (default: CSV to stdout, "
-                         "with the workload's output sent to stderr)")
+                         "written next to it as <out>.summary.txt and <out>.summary.json "
+                         "(default: CSV to stdout, with the workload's output sent to stderr)")
     ap.add_argument("--rocm-path", required=True,
                     help="ROCm install prefix; amd-smi is run from <rocm-path>/bin/amd-smi "
                          "(e.g. /opt/rocm)")
@@ -391,7 +415,8 @@ def main():
                          "gaps; 0 turns the per-VCN breakdown off")
     ap.add_argument("--pidfile", default=None,
                     help="write this process's PID here at startup, so a launcher that "
-                         "fully detached us can still find and stop us")
+                         "fully detached us can still find and stop us with SIGTERM; without "
+                         "a workload or --duration, sampling runs until then")
     ap.add_argument("--sudo", action="store_true",
                     help="run amd-smi under sudo -n (needed on some builds once a "
                          "workload holds the device)")
@@ -450,11 +475,13 @@ def main():
         return 0
 
     # --- workload: everything after the first "--"; any later "--" belongs to the workload
-    # (e.g. a profiler wrapping an app). Sampling ends when the workload exits or when
-    # --duration is reached, whichever comes first, so at least one of the two is needed.
+    # (e.g. a profiler wrapping an app). Sampling ends when the workload exits, when
+    # --duration is reached, or on a stop signal, whichever comes first, so a workload,
+    # --duration or a --pidfile for a launcher to read the PID to signal from is needed.
     workload = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
-    if not workload and a.duration is None:
-        print("supply a workload command after --, or --duration (or both)", file=sys.stderr)
+    if not workload and a.duration is None and not a.pidfile:
+        print("supply a workload command after --, --duration, or --pidfile for a launcher "
+              "that stops sampling with SIGTERM", file=sys.stderr)
         return 2
 
     # --- output file. Open --out before the workload starts, so a bad path fails here
@@ -496,6 +523,16 @@ def main():
             with open(a.pidfile, "w") as f:
                 f.write("%d\n" % os.getpid())
         except Exception as e:
+            if not workload and a.duration is None:
+                # The PID is the only way to stop a run without a workload or --duration: without
+                # it, sampling would never end. Stop before it starts, as when a workload cannot
+                # start below.
+                print("cannot write pidfile %s (%s)" % (a.pidfile, e), file=sys.stderr)
+                if a.out:
+                    sink.close()
+                    if out_new:
+                        os.remove(a.out)
+                return 2
             print("warning: could not write pidfile %s: %s" % (a.pidfile, e), file=sys.stderr)
 
     # --- start the workload. If it cannot start, say so and remove the CSV this run
@@ -612,6 +649,7 @@ def main():
         if a.out:
             with open(a.out + ".summary.txt", "w") as f:
                 f.write(msg + "\n")
+            json_summary(a.out + ".summary.json", {"samples": 0, "error": msg})
         if failed:
             print("warning: %s" % failed[1], file=sys.stderr)
             return failed[0]
@@ -638,6 +676,18 @@ def main():
         window = ("steady window empty after discarding %.0f%% at each end: using all samples"
                   % (a.warmup * 100))
 
+    # The same summary for <out>.summary.json (see json_summary); groups are added below.
+    data = {
+        "samples": len(ticks),
+        "span_s": span,
+        "achieved_hz": (len(ticks) - 1) / gap if gap > 0 else None,
+        "requested_hz": 1.0 / a.interval if a.interval else None,
+        "steady_window_s": [lo, hi] if steady is not rows else None,
+        "steady_samples": len(set(r[0] for r in steady)),
+        "engaged_threshold": a.engaged_threshold,
+        "groups": [],
+    }
+
     # Group the steady-window values by (xcp, block), then by engine slot.
     per = {}
     for t, xcp, block, eng, v in steady:
@@ -663,6 +713,11 @@ def main():
                    % (_label(xcp, block), len(engaged), len(means), occ, peak))
         out.append("         per-engine mean: "
                    + ", ".join("%d:%.0f%%" % (i, means[i]) for i in sorted(means)))
+        group = {"xcp": xcp, "block": block, "engines": len(means), "engaged": len(engaged),
+                 "mean_busy": _mean(list(means.values())), "mean_busy_engaged": occ,
+                 "peak": peak, "engine_means": {str(i): means[i] for i in sorted(means)},
+                 "vcns": None, "vcns_reached": None}
+        data["groups"].append(group)
 
         # Fold a JPEG row into per-VCN slices. The single XCP_0 row of an unpartitioned MI
         # GPU lists every JPEG core, VCN by VCN (MI300X: 4 VCNs x 8 cores), so which slice
@@ -694,6 +749,7 @@ def main():
         if len(groups) > 1:
             parts = []
             active = []  # VCNs with at least one engaged core: the ones this run reached
+            group["vcns"] = []
             # Each VCN's cores: how many are engaged, and their mean busy.
             for v in sorted(groups):
                 idx = groups[v]
@@ -703,6 +759,10 @@ def main():
                 mb = _mean([means[i] for i in eng]) if eng else 0.0
                 parts.append("VCN%d cores %d-%d: %d/%d engaged, %.0f%%"
                              % (v, idx[0], idx[-1], len(eng), len(idx), mb))
+                group["vcns"].append({"vcn": v, "first_core": idx[0], "last_core": idx[-1],
+                                      "cores": len(idx), "engaged": len(eng),
+                                      "mean_busy_engaged": mb})
+            group["vcns_reached"] = active
             out.append("         by VCN -> " + "  |  ".join(parts))
             out.append("         VCNs reached: %s (%d of %d)"
                        % (",".join(str(v) for v in active) or "none", len(active),
@@ -714,8 +774,9 @@ def main():
     if a.out:
         with open(a.out + ".summary.txt", "w") as f:
             f.write(summary + "\n")
+        json_summary(a.out + ".summary.json", data)
         p = os.path.abspath(a.out)
-        print("\nwrote %s and %s.summary.txt" % (p, p), file=sys.stderr)
+        print("\nwrote %s, %s.summary.txt and %s.summary.json" % (p, p, p), file=sys.stderr)
     if failed:
         print("warning: %s" % failed[1], file=sys.stderr)
         return failed[0]

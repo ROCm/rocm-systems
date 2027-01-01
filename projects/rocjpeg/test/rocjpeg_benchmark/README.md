@@ -1,6 +1,6 @@
 # rocJPEG Benchmark
 
-A Python harness that builds the `jpegdecodeperf` sample application, optionally prepares a large image dataset, runs the decoder multiple times, and writes results to a timestamped CSV file.
+A Python harness that builds the `jpegdecodeperf` sample application, optionally prepares a large image dataset, runs the decoder multiple times while sampling how busy the JPEG cores are, and writes results to a timestamped CSV file.
 
 ---
 
@@ -10,6 +10,9 @@ A Python harness that builds the `jpegdecodeperf` sample application, optionally
 - ROCm installed (e.g. `<path_to_rocm_installation>`)
 - `cmake` and `make` available in `PATH`
 - JPEG images to benchmark
+- For the engine busy columns (see [Engine busy](#engine-busy)), unless `--no_engine_busy` is given:
+  - `amd-smi` in the ROCm installation (`<path_to_rocm_installation>/bin/amd-smi`)
+  - `sample-vcn-engine-busy.py` in `../vcn_engine_busy/`, relative to this script's folder. rocJPEG installs it there, in `share/rocjpeg/test/vcn_engine_busy/`.
 
 ---
 
@@ -50,6 +53,12 @@ rocJPEG installs this script and README in `<path_to_rocm_installation>/share/ro
 | `--output_format FMT` | `-fmt` | `native` | Output pixel format for decoding. One of:<br>`native` — keep the format the JPEG was encoded in (default)<br>`yuv_planar` — planar YUV (Y, U, V planes)<br>`y` — luminance (Y plane) only<br>`rgb` — packed RGB<br>`rgb_planar` — planar RGB (R, G, B planes) |
 | `--crop L,T,R,B` | `-crop` | *(none)* | Crop rectangle applied to each decoded image, specified as four comma-separated integers: `left,top,right,bottom`. Example: `-crop 0,0,1280,720`. Images that the rectangle does not fit in are decoded in full. |
 | `--output_path PATH` | `-o` | *(none)* | Existing directory in which `jpegdecodeperf` saves each decoded image, as `<name>_<width>x<height>_<format>.<ext>`. The script stops with an error if the directory does not exist. When omitted, `jpegdecodeperf` does not write output files. |
+
+### Engine busy sampling
+
+| Argument | Default | Description |
+|---|---|---|
+| `--no_engine_busy` | off | Do not sample the JPEG and VCN engine busy during the decodes, and leave the engine busy columns (see [CSV columns](#csv-columns)) out of the results CSV. |
 
 ---
 
@@ -96,6 +105,40 @@ benchmark_results_<YYYYMMDD_HHMMSS>_batch_size_<B>_num_threads_<T>_device_id_<D>
 | Total Wall Time (sec) | End-to-end wall-clock time for the benchmark run |
 
 Each directory is benchmarked three times and the best result (highest IPS) is recorded.
+
+Unless `--no_engine_busy` is given, each row also has these columns, from the same run as the metrics above. A value is `N/A` when the GPU does not report it (see [Engine busy](#engine-busy)), or when the sampler collected nothing for the run (see its output, also saved in the run's `.log` file). VCNs Reached by JPEG is also `N/A` when the JPEG cores could not be grouped by VCN.
+
+| Column | Description |
+|---|---|
+| JPEG Cores Engaged | JPEG cores whose mean busy exceeded 1%, out of all JPEG cores, e.g. `40/40` |
+| JPEG Mean Busy (%) | Mean busy of all JPEG cores |
+| JPEG Mean Busy of Engaged Cores (%) | Mean busy of the engaged JPEG cores only |
+| JPEG Peak Busy (%) | Highest busy of any JPEG core in any of the Busy Samples |
+| VCNs Reached by JPEG | VCNs with at least one engaged JPEG core, out of all VCNs, e.g. `4 of 4 (0,1,2,3)` |
+| VCN Mean Busy (%) | Mean busy of all VCN engines |
+| Busy Samples | Samples the busy values are taken over, those left after the first and last 15% of the decode are discarded |
+
+The samples and summary of every run are saved in a folder next to the CSV, with the same name and `_engine_busy` appended:
+
+```
+<category>_<resolution>_run<N>.csv               busy of each engine in each sample
+<category>_<resolution>_run<N>.csv.summary.txt   summary, as sample-vcn-engine-busy.py prints it
+<category>_<resolution>_run<N>.csv.summary.json  the same summary as JSON
+<category>_<resolution>_run<N>.csv.log           what sample-vcn-engine-busy.py printed
+```
+
+For a single file or a folder without resolution folders, the files are named after the file or folder instead of `<category>_<resolution>`.
+
+---
+
+## Engine busy
+
+Unless `--no_engine_busy` is given, the script samples the busy percentage of each JPEG core and VCN engine with [`sample-vcn-engine-busy.py`](../vcn_engine_busy/README.md) during every `jpegdecodeperf` run:
+
+- Sampling covers the decode only: it starts when `jpegdecodeperf` starts decoding and stops when it finishes, so loading the app and setting up the decoder are left out. As in `sample-vcn-engine-busy.py`, the first and last 15% of that time are discarded before the means are taken.
+- The GPU sampled is the one `jpegdecodeperf` decodes on, found by its PCI domain and bus, so `-d` selects it even when `amd-smi` numbers the GPUs differently, for example with `HIP_VISIBLE_DEVICES` set.
+- `amd-smi` is sampled about 5 times a second, so a run that decodes for less than about 1.5 seconds gets only a few samples, and the script warns when fewer than 5 are left. Use `-iter` or `-n` to decode for longer.
+- On GPUs that report no busy value per JPEG core, such as Navi, the JPEG columns are `N/A`. On Navi, the VCN busy includes JPEG decoding.
 
 ---
 
@@ -185,5 +228,5 @@ python3 rocjpeg_benchmark.py \
 
 1. **Image preparation** — when `-n` is greater than 1, source images are copied into `~/jpeg_images/` and duplicated so each resolution folder contains at least `-n` images. This step is skipped when `-n 1` (default).
 2. **Build** — the `jpegDecodePerf` CMake project under `<rocm_path>/share/rocjpeg/samples/jpegDecodePerf/` is configured and built into `~/jpegdecodeperf-test/`. Subsequent runs reuse the existing binary; delete `~/jpegdecodeperf-test/` to rebuild it, for example after updating ROCm.
-3. **Benchmark** — each relevant directory is decoded three times, and each run decodes every image `--num_iterations` times; the run with the highest IPS is kept.
-4. **Results** — metrics are written to a timestamped CSV in `~/jpeg_decoding_benchmark_results/`.
+3. **Benchmark** — each relevant directory is decoded three times, and each run decodes every image `--num_iterations` times; the run with the highest IPS is kept. Unless `--no_engine_busy` is given, the JPEG and VCN engine busy is sampled during each run.
+4. **Results** — metrics are written to a timestamped CSV in `~/jpeg_decoding_benchmark_results/`, and the engine busy samples and summaries of each run to the folder next to it.
