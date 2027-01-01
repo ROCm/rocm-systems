@@ -14,6 +14,7 @@ occupancy:
     <<: *level_default
     tags: [P0]
   Unit_hipOccupancyMaxPotentialBlockSize_Positive_TemplateInvocation: *level_default
+  Unit_hipOccupancyMaxPotentialBlockSize_Positive_UnsignedBlockSizeLimit: *level_default
   Unit_hipModuleOccupancyMaxPotentialBlockSize_Negative_Parameters:
     <<: *level_default
     disabled:

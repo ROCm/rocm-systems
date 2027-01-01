@@ -145,35 +145,18 @@ static void runUnsafeAtomicAddNonCoherentUnsafeFlagTest() {
 }
 
 TEST_CASE(Unit_unsafeAtomicAdd_NonCoherent) {
-  hipDeviceProp_t prop;
-  int device;
-  HIP_CHECK(hipGetDevice(&device));
-  HIP_CHECK(hipGetDeviceProperties(&prop, device));
-  std::string gfxName(prop.gcnArchName);
+  SECTION("with -mno-unsafe-fp-atomics flag") {
+    SECTION("float") { runUnsafeAtomicAddNonCoherentNoUnsafeFlagTest<float>(); }
+    SECTION("double") { runUnsafeAtomicAddNonCoherentNoUnsafeFlagTest<double>(); }
+  }
 
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
-    if (prop.canMapHostMemory != 1) {
-      SUCCEED("Does not support HostPinned Memory");
-    } else {
-      SECTION("with -mno-unsafe-fp-atomics flag") {
-        SECTION("float") { runUnsafeAtomicAddNonCoherentNoUnsafeFlagTest<float>(); }
-        SECTION("double") { runUnsafeAtomicAddNonCoherentNoUnsafeFlagTest<double>(); }
-      }
+  SECTION("without any flag") {
+    SECTION("float") { runUnsafeAtomicAddNonCoherentWithoutFlagTest<float>(); }
+    SECTION("double") { runUnsafeAtomicAddNonCoherentWithoutFlagTest<double>(); }
+  }
 
-      SECTION("without any flag") {
-        SECTION("float") { runUnsafeAtomicAddNonCoherentWithoutFlagTest<float>(); }
-        SECTION("double") { runUnsafeAtomicAddNonCoherentWithoutFlagTest<double>(); }
-      }
-
-      SECTION("with -munsafe-fp-atomics flag") {
-        SECTION("float") { runUnsafeAtomicAddNonCoherentUnsafeFlagTest<float>(); }
-        SECTION("double") { runUnsafeAtomicAddNonCoherentUnsafeFlagTest<double>(); }
-      }
-    }
-  } else {
-    SUCCEED(
-        "Memory model feature is only supported for gfx90a, gfx942, gfx950,"
-        "Hence skipping the testcase for this GPU "
-        << device);
+  SECTION("with -munsafe-fp-atomics flag") {
+    SECTION("float") { runUnsafeAtomicAddNonCoherentUnsafeFlagTest<float>(); }
+    SECTION("double") { runUnsafeAtomicAddNonCoherentUnsafeFlagTest<double>(); }
   }
 }

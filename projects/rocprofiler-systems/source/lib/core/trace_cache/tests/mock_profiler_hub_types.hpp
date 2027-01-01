@@ -3,7 +3,7 @@
 
 #pragma once
 
-// Plain copies of profiler_hub::writer_types (profiler-hub/cpp/writer_types.hpp).
+// Plain copies of profiler_hub::writer_types (profiler-hub/cpp/writer/v1/types.hpp).
 // Field names and types match the library so rocpd_processor_t compiles against both.
 
 #include <cstddef>

@@ -35,9 +35,7 @@ HIP_TEST_CASE(Unit_unsafeAtomicAdd) {
   int device = 0;
   hipDeviceProp_t props;
   HIP_CHECK(hipGetDeviceProperties(&props, device));
-  std::string gfxName(props.gcnArchName);
-
-  if (CheckIfFeatSupported(CTFeatures::CT_FEATURE_FINEGRAIN_HWSUPPORT, gfxName)) {
+  {
     hiprtcProgram prog;
     hiprtcCreateProgram(&prog,        // prog
                         kernel,       // buffer
@@ -114,7 +112,5 @@ HIP_TEST_CASE(Unit_unsafeAtomicAdd) {
 
     REQUIRE(fabs((res_f / 1000) - f_val) <= 0.2f);
     REQUIRE(fabs((res_d / 1000) - d_val) <= 0.2);
-  } else {
-    HIP_SKIP_TEST(HipTest::SkipReason::kFineGrainHwUnsupported);
   }
 }

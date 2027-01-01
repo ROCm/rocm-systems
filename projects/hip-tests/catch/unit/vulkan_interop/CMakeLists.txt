@@ -17,10 +17,11 @@ if(WIN32)
         hipVulkanImageDataVerification.cc
        )
 else()
-    # On Linux only the image data verification test is supported for now. The other Vulkan
-    # interop tests (external memory/semaphore, graph nodes) are buggy or not implemented on
-    # Linux and need further investigation later.
+    #  Semaphore import isn't supported in Linux, so exclude related tests
     set(TEST_SRC
+        hipExternalMemoryGetMappedBuffer.cc
+        hipImportExternalMemory.cc
+        hipDestroyExternalMemory.cc
         hipVulkanImageDataVerification.cc
        )
 endif()
