@@ -440,6 +440,99 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_TwoEligibleThenOrdinaryStayInOneOrdina
   scene.ExpectConservedInOrder(/*accepted=*/3);
 }
 
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OrdinaryPlanIsBudgetedInWorkgroups) {
+  WarpSpeedScheduleScene scene({false, false, false}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  ncclComm* comm = scene.bp.c();
+  comm->nChannels = 224;
+  comm->warpSpeedChannelMultiplier = 4;
+  scene.topo->warpSpeedEnabled = true;
+  for (ncclTaskColl& task : scene.tasks) {
+    task.func = ncclFuncReduceScatter;
+    task.count = 8 << 20;
+    task.trafficBytes = task.count * sizeof(float) * ncclFuncTrafficPerByte(task.func, comm->nRanks);
+    task.nMaxChannels = 56;
+    task.maxCTAs = MAXCHANNELS;
+  }
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(false);
+  // 224 wave-channels are 56 workgroups: the three per-task caps do not add up to 168.
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(18, scene.tasks[0].channelHi);
+  EXPECT_EQ(55, scene.tasks[2].channelHi);
+  for (ncclTaskColl const& task : scene.tasks) EXPECT_EQ(56, task.nMaxChannels);
+}
+
+// A single-node comm with 224 wave-channels, 4 per workgroup, and reduce-scatters large enough to fill their caps.
+static void SetWaveChannelPool(WarpSpeedScheduleScene& scene, std::vector<int> const& nMaxChannels) {
+  ncclComm* comm = scene.bp.c();
+  comm->nChannels = 224;
+  comm->warpSpeedChannelMultiplier = 4;
+  scene.topo->warpSpeedEnabled = true;
+  for (size_t i = 0; i < scene.tasks.size(); ++i) {
+    ncclTaskColl& task = scene.tasks[i];
+    task.func = ncclFuncReduceScatter;
+    task.count = 7 << 20;
+    task.trafficBytes = task.count * sizeof(float) * ncclFuncTrafficPerByte(task.func, comm->nRanks);
+    task.nMaxChannels = nMaxChannels[i];
+    task.maxCTAs = MAXCHANNELS;
+  }
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_MixedPlanCountsWarpSpeedCapsInWorkgroups) {
+  WarpSpeedScheduleScene scene({true, true, false}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetWaveChannelPool(scene, {128, 128, 32});
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(false);
+  // 128 wave-channels are 32 workgroups: the caps add up to 96, above the 56 the pool allows.
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(18, scene.tasks[0].channelHi);
+  EXPECT_EQ(55, scene.tasks[2].channelHi);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_OrdinaryPlanKeepsLargestTaskCap) {
+  WarpSpeedScheduleScene scene({false, false, false}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetWaveChannelPool(scene, {96, 56, 56});
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(false);
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(31, scene.tasks[0].channelHi);
+  EXPECT_EQ(95, scene.tasks[2].channelHi);
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_WarpSpeedPlanKeepsWaveChannelPool) {
+  WarpSpeedScheduleScene scene({true, true, true}, {NCCL_ALGO_RING, NCCL_ALGO_RING, NCCL_ALGO_RING},
+                               /*maxWorkBatches=*/1024, /*historicalMultistream=*/true);
+  SetWaveChannelPool(scene, {224, 224, 224});
+
+  EXPECT_EQ(3, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(true);
+  for (ncclTaskColl const& task : scene.tasks) {
+    EXPECT_EQ(0, task.channelLo);
+    EXPECT_EQ(223, task.channelHi);
+  }
+}
+
+TEST_F(EnqueueMicrotest, WarpSpeedPlanner_IsolatedTaskKeepsItsCap) {
+  WarpSpeedScheduleScene scene({true}, {NCCL_ALGO_RING}, /*maxWorkBatches=*/314, /*historicalMultistream=*/true);
+  SetWaveChannelPool(scene, {224});
+  scene.tasks[0].aggIsolate = true;
+  // Keep the plan ordinary although its only task is tuned for WarpSpeed.
+  g_rcclWarpSpeedSupportedPrefix = [](struct ncclComm*, struct ncclKernelPlan*, struct ncclTaskColl*, int) {
+    return false;
+  };
+
+  EXPECT_EQ(1, scene.ScheduleAndFinish());
+  scene.ExpectWarpSpeedMode(false);
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(223, scene.tasks[0].channelHi);
+}
+
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_TreeAndBelowThresholdTasksStayOrdinary) {
   WarpSpeedScheduleScene scene({false, false, false, false},
                                {NCCL_ALGO_TREE, NCCL_ALGO_RING, NCCL_ALGO_TREE, NCCL_ALGO_RING},
