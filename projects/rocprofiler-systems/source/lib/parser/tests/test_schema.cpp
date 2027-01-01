@@ -295,3 +295,42 @@ TEST(parser_schema, join_list_skips_blank_items_and_does_not_double_a_separator)
     EXPECT_EQ(join_list(items{ "" }, ","), "");
     EXPECT_EQ(join_list(items{}, ","), "");
 }
+
+TEST(parser_schema, a_listed_spelling_is_deprecated_and_a_deprecated_row_is_all_of_them)
+{
+    auto param        = make_param("sampling_freq", "", "--sampling-freq");
+    param.arg_aliases = { "-f", "--freq" };
+    EXPECT_FALSE(is_deprecated_spelling(param, "--freq"));
+
+    param.deprecated =
+        deprecation{ .replacement = "--sampling-freq", .spellings = { "--freq" } };
+    EXPECT_TRUE(is_deprecated_spelling(param, "--freq"));
+    EXPECT_FALSE(is_deprecated_spelling(param, "-f"));
+    EXPECT_FALSE(is_deprecated_spelling(param, "--sampling-freq"));
+
+    param.deprecated = deprecation{ .replacement = "--sampling-freq", .spellings = {} };
+    EXPECT_TRUE(is_deprecated_spelling(param, "--freq"));
+    EXPECT_TRUE(is_deprecated_spelling(param, "-f"));
+    EXPECT_TRUE(is_deprecated_spelling(param, "--sampling-freq"));
+}
+
+TEST(parser_schema, deprecation_implicit_value_and_separator_round_trip)
+{
+    auto param          = make_param("configs", "", "--configs");
+    param.arg_aliases   = { "-c" };
+    param.deprecated    = deprecation{ .replacement = "--config", .spellings = { "-c" } };
+    param.arg_min_count = 0;
+    param.arg_max_count = 2;
+    param.implicit_value = "none";
+    param.separator      = ":";
+
+    schema value{};
+    ASSERT_TRUE(value.add_param(std::move(param)));
+    const auto* stored = value.find_param("configs");
+    ASSERT_NE(stored, nullptr);
+    const auto deprecated = stored->deprecated.value_or(deprecation{});
+    EXPECT_EQ(deprecated.replacement, "--config");
+    EXPECT_EQ(deprecated.spellings, std::vector<std::string>{ "-c" });
+    EXPECT_EQ(stored->implicit_value, "none");
+    EXPECT_EQ(stored->separator, ":");
+}

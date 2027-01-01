@@ -5,6 +5,9 @@
 #include "parser/backend.hpp"
 #include "parser/schema.hpp"
 
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <ostream>
@@ -76,6 +79,20 @@ help_groups(const schema& config_schema, param_level max_level)
     return groups;
 }
 
+/// @p groups without the rows deprecated as a whole, and without a group left empty.
+std::vector<help_group>
+without_deprecated_rows(std::vector<help_group> groups)
+{
+    for(auto& group : groups)
+    {
+        std::erase_if(group.params, [](const schema_param* param) {
+            return param->deprecated && param->deprecated->spellings.empty();
+        });
+    }
+    std::erase_if(groups, [](const help_group& group) { return group.params.empty(); });
+    return groups;
+}
+
 /// The groups format_help() shows: all of them, the category @p topic names, or the
 /// row @p topic spells, whatever its level.
 std::vector<help_group>
@@ -96,8 +113,24 @@ topic_groups(const schema& config_schema, param_level max_level, std::string_vie
     return groups;
 }
 
-/// arg and then each of arg_aliases, as in "--output-format, -f". A row with no
-/// command-line spelling is named by its id.
+/// A single dash and a letter, such as "-f", as against "--sampling-freq".
+bool
+is_short_spelling(std::string_view spelling)
+{
+    return spelling.starts_with('-') && !spelling.starts_with("--");
+}
+
+/// A spelling listed in deprecated.spellings, which leaves the usage line for the
+/// "deprecated:" line. A deprecated row keeps every spelling on its usage line.
+bool
+is_listed_deprecated(const schema_param& param, std::string_view spelling)
+{
+    return param.deprecated && !param.deprecated->spellings.empty() &&
+           is_deprecated_spelling(param, spelling);
+}
+
+/// Each of arg and arg_aliases that is not a deprecated spelling, the short ones first,
+/// as in "-f, --sampling-freq". A row with no command-line spelling is named by its id.
 std::string
 spellings(const schema_param& param)
 {
@@ -105,12 +138,13 @@ spellings(const schema_param& param)
     {
         return param.id;
     }
-    auto text = *param.arg;
-    for(const auto& alias : param.arg_aliases)
-    {
-        text.append(", ").append(alias);
-    }
-    return text;
+    std::vector<std::string> names{ *param.arg };
+    names.insert(names.end(), param.arg_aliases.begin(), param.arg_aliases.end());
+    std::erase_if(names, [&param](const std::string& name) {
+        return is_listed_deprecated(param, name);
+    });
+    std::ranges::stable_partition(names, is_short_spelling);
+    return fmt::format("{}", fmt::join(names, ", "));
 }
 
 /// Where a summary line's description starts: past the widest spelling.
@@ -182,6 +216,22 @@ append_choices(std::ostream& out, const schema_param& param,
     out << '\n';
 }
 
+/// "deprecated: use X" for a deprecated row, "deprecated: --old, use X" for spellings.
+void
+append_deprecation(std::ostream& out, const schema_param& param)
+{
+    if(!param.deprecated)
+    {
+        return;
+    }
+    out << "      deprecated: ";
+    for(const auto& spelling : param.deprecated->spellings)
+    {
+        out << spelling << ", ";
+    }
+    out << "use " << param.deprecated->replacement << '\n';
+}
+
 void
 append_details(std::ostream& out, const schema_param& param,
                const backend_registry* backends)
@@ -195,6 +245,7 @@ append_details(std::ostream& out, const schema_param& param,
     {
         out << "      " << line << '\n';
     }
+    append_deprecation(out, param);
     if(param.env)
     {
         out << "      env: " << *param.env << '\n';
@@ -245,8 +296,8 @@ std::string
 format_summary(const schema& config_schema, param_level max_level)
 {
     std::ostringstream out;
-    const auto         groups = help_groups(config_schema, max_level);
-    const auto         column = description_column(groups);
+    const auto groups = without_deprecated_rows(help_groups(config_schema, max_level));
+    const auto column = description_column(groups);
     for(const auto& group : groups)
     {
         append_heading(out, group);

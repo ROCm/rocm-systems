@@ -33,8 +33,10 @@ using resolved_config = std::map<std::string, resolved_value, std::less<>>;
 /**
  * Merge sources so a higher config_source replaces a lower one for the same parameter.
  *
- * Order is default_value, file, environment, preset, then command_line. A preset
- * overrides the environment and the configuration file, matching rocprof-sys today.
+ * Order is default_value, file, environment, preset, implicit_command_line, then
+ * command_line. A preset overrides the environment and the configuration file, matching
+ * rocprof-sys today. implicit_command_line holds the implicit_value of an option given
+ * with no value: it overrides a preset, and an explicit value overrides it.
  * Sources of equal rank keep their input order, and the later one wins.
  */
 [[nodiscard]] resolved_config
