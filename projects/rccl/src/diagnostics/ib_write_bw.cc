@@ -19,6 +19,7 @@
 #include "diagnostics_log.h"
 #include "graph.h"
 #include "param.h"
+#include "rccl_ib_diag.h" // [RCCL]
 #include "transport.h"
 #include "utils.h"
 
@@ -412,7 +413,7 @@ static bool bandwidthOutlier(double value, double median) {
 static void reportBandwidthStats(const ncclComm* comm, const LocalInfo* rankInfo, const RankBandwidth* bandwidth,
                                  double* sorted, bool cross, bool complete) {
   if (comm->rank != 0) return;
-  const char* mode = cross ? "cross-nic" : "same-nic";
+  const char* mode = rcclDiagIbModeLabel(cross, rcclDiagIbBwMemory); // [RCCL]
   double minimum = 0, median = 0, maximum = 0;
   int measuredRanks = computeBandwidthStats(bandwidth, comm->nRanks, cross, sorted, minimum, median, maximum);
   if (measuredRanks == 0) return;
@@ -460,6 +461,9 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
   const LocalInfo& clientInfo = rankInfo[clientRank];
 
   bool cudaEnabled = serverInfo.cuda && clientInfo.cuda;
+  // [RCCL] RCCL_DIAGNOSTICS_IB_MEMORY: host memory, or GPU memory that both endpoints must support.
+  const char* memoryFailure = rcclDiagIbMemoryFailure(rcclDiagIbBwMemory, cudaEnabled);
+  cudaEnabled = cudaEnabled && rcclDiagIbBwMemory != rcclDiagIbMemoryHost;
   bool dmabufEnabled = cudaEnabled && serverInfo.dmabuf && clientInfo.dmabuf;
 
   const LocalInfo& local = rankInfo[comm->rank];
@@ -477,6 +481,7 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
                     port, (int)qps)) {
     detail = "cannot build command";
   }
+  if (memoryFailure != nullptr) detail = memoryFailure; // [RCCL]
 
   if (isServer) {
     ServerReadyCtx ready = {comm, clientRank, false};
@@ -669,5 +674,7 @@ bootstrapError:
   DIAG_PRINT("NCCL DIAG [INFO] net bw: bootstrap failure, aborting check in comm 0x%lx", (unsigned long)comm->commHash);
   goto cleanup;
 }
+
+#include "rccl_ib_write_lat.inc" // [RCCL]
 
 #endif // NCCL_OS_LINUX
