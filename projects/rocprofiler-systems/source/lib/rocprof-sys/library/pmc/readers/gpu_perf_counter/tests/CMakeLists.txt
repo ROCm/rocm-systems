@@ -11,11 +11,10 @@ add_library(
 
 target_link_libraries(
     pmc-sdk-pmc-reader-tests
-    PUBLIC
+    PRIVATE
         rocprofiler-systems-pmc-library
         rocprofiler-systems-googletest-library
         rocprofiler-systems-logger
         rocprofiler-systems::rocprofiler-systems-headers
         rocprofiler-systems::rocprofiler-systems-rocm
-        rocprofiler-systems::rocprofiler-systems-timemory
 )

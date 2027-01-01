@@ -5,7 +5,7 @@ add_library(rocprofiler-sdk-backend-tests OBJECT test_backend.cpp)
 
 target_link_libraries(
     rocprofiler-sdk-backend-tests
-    PUBLIC
+    PRIVATE
         rocprofiler-systems-rocprofiler-sdk-backend
         rocprofiler-systems-googletest-library
         rocprofiler-systems::rocprofiler-systems-headers

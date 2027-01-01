@@ -13,4 +13,5 @@ target_link_libraries(
     PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems::rocprofiler-systems-threads-service
+        rocprofiler-systems::rocprofiler-systems-core
 )

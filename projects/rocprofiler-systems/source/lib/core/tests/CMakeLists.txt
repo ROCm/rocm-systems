@@ -42,7 +42,6 @@ target_link_libraries(
     PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems-core-library
-        rocprofiler-systems-logger
         rocprofiler-systems-headers
         rocprofiler-systems-timemory
 )
@@ -105,9 +104,7 @@ target_link_libraries(
     PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems-core-library
-        rocprofiler-systems-logger
         rocprofiler-systems-headers
-        rocprofiler-systems-timemory
 )
 
 target_include_directories(

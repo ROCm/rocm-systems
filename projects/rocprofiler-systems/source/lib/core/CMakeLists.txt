@@ -75,28 +75,35 @@ target_include_directories(
     PRIVATE ${PROJECT_SOURCE_DIR}/external/timemory/source/timemory/tpls/cereal
 )
 
-target_link_libraries(
+# core headers include object-library headers ("library/...")
+target_include_directories(
     rocprofiler-systems-core-library
-    PRIVATE rocprofiler-systems::rocprofiler-systems-interface-library
+    PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/source/lib/rocprof-sys>
 )
+
 target_link_libraries(
     rocprofiler-systems-core-library
-    PUBLIC rocprofiler-systems::rocprofiler-systems-containers
-)
-target_link_libraries(
-    rocprofiler-systems-core-library
-    PRIVATE
+    PUBLIC
+        rocprofiler-systems::rocprofiler-systems-containers
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-headers>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-threading>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-common-library>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-definitions>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-perfetto>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-profiler-hub>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-fmt>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-spdlog>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-policies-library>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-common-api-library>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-json>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-timemory>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-perfetto>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-profiler-hub>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-mpi>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-rocm>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-amd-smi-backend>
+    PRIVATE
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-threading>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-static-libgcc-optional>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-static-libstdcxx-optional>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>

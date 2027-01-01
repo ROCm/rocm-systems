@@ -12,10 +12,7 @@ add_library(core-collection-tests OBJECT ${core_collection_tests_sources})
 
 target_link_libraries(
     core-collection-tests
-    PRIVATE
-        rocprofiler-systems-googletest-library
-        rocprofiler-systems-core-library
-        rocprofiler-systems-logger
+    PRIVATE rocprofiler-systems-googletest-library rocprofiler-systems-core-library
 )
 
 target_include_directories(core-collection-tests PRIVATE ${PROJECT_SOURCE_DIR}/source/lib)

@@ -23,6 +23,7 @@ target_link_libraries(
         rocprofiler-systems-googletest-library
         rocprofiler-systems-common-library
         rocprofiler-systems-logger
+        rocprofiler-systems::rocprofiler-systems-timemory
 )
 
 target_include_directories(

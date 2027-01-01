@@ -9,7 +9,5 @@ add_library(
 
 target_link_libraries(
     rocprofiler-systems-backend-concepts
-    INTERFACE
-        rocprofiler-systems::rocprofiler-systems-headers
-        rocprofiler-systems::rocprofiler-systems-compile-definitions
+    INTERFACE rocprofiler-systems::rocprofiler-systems-headers
 )

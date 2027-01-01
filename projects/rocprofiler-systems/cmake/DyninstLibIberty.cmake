@@ -74,6 +74,14 @@ else()
                                 "Attempting to build LibIberty as external project"
     )
 
+    rocprofiler_systems_launcher_command(_li_cc_command C "${CMAKE_C_COMPILER}")
+    rocprofiler_systems_launcher_command(_li_cxx_command CXX "${CMAKE_CXX_COMPILER}")
+    include(ProcessorCount)
+    ProcessorCount(_li_jobs)
+    if(_li_jobs EQUAL 0)
+        set(_li_jobs 1)
+    endif()
+
     set(_li_root ${TPL_STAGING_PREFIX}/binutils)
     set(_li_project_name rocprofiler-systems-libiberty-build)
     set(_li_working_dir ${_li_root}/src/${_li_project_name})
@@ -104,11 +112,13 @@ else()
             https://mirrors.kernel.org/sourceware/binutils/releases/binutils-2.46.0.tar.gz
         BUILD_IN_SOURCE 1
         CONFIGURE_COMMAND
-            ${CMAKE_COMMAND} -E env CC=${CMAKE_C_COMPILER} CFLAGS=-fPIC\ -O3\ -Wno-error
-            CXX=${CMAKE_CXX_COMPILER} CXXFLAGS=-fPIC\ -O3\ -Wno-error
+            ${CMAKE_COMMAND} -E env CC=${_li_cc_command} CFLAGS=-fPIC\ -O3\ -Wno-error
+            CXX=${_li_cxx_command} CXXFLAGS=-fPIC\ -O3\ -Wno-error
             MAKEINFO=${_ROCPROFSYS_LIBIBERTY_MAKEINFO_NOOP} <SOURCE_DIR>/configure
             --prefix=${_li_root}
-        BUILD_COMMAND make MAKEINFO=${_ROCPROFSYS_LIBIBERTY_MAKEINFO_NOOP} all-libiberty
+        BUILD_COMMAND
+            make -j${_li_jobs} MAKEINFO=${_ROCPROFSYS_LIBIBERTY_MAKEINFO_NOOP}
+            all-libiberty
         INSTALL_COMMAND ""
     )
 

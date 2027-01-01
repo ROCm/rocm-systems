@@ -9,7 +9,7 @@ add_library(hipfile-backend-tests OBJECT test_backend.cpp)
 
 target_link_libraries(
     hipfile-backend-tests
-    PUBLIC
+    PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems::rocprofiler-systems-headers
         rocprofiler-systems::rocprofiler-systems-compile-definitions
@@ -17,6 +17,6 @@ target_link_libraries(
 
 target_include_directories(
     hipfile-backend-tests
-    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
     PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${PROJECT_BINARY_DIR}/source/lib
 )

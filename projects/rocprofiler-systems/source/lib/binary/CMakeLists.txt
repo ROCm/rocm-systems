@@ -34,9 +34,23 @@ target_sources(
 
 target_link_libraries(
     rocprofiler-systems-binary-library
-    PRIVATE
-        rocprofiler-systems::rocprofiler-systems-interface-library
+    PUBLIC
         rocprofiler-systems::rocprofiler-systems-core
+        rocprofiler-systems::rocprofiler-systems-common-library
+        rocprofiler-systems::rocprofiler-systems-timemory
+        rocprofiler-systems::rocprofiler-systems-bfd
+    PRIVATE
+        rocprofiler-systems::rocprofiler-systems-headers
+        rocprofiler-systems::rocprofiler-systems-compile-definitions
+        rocprofiler-systems::rocprofiler-systems-logger
+        rocprofiler-systems::rocprofiler-systems-fmt
+        rocprofiler-systems::rocprofiler-systems-elfutils
+        rocprofiler-systems::rocprofiler-systems-threading
+        rocprofiler-systems::rocprofiler-systems-compile-options
+        rocprofiler-systems::rocprofiler-systems-static-libgcc-optional
+        rocprofiler-systems::rocprofiler-systems-static-libstdcxx-optional
+        rocprofiler-systems::rocprofiler-systems-sanitizer
+        $<IF:$<BOOL:${ROCPROFSYS_BUILD_LTO}>,rocprofiler-systems::rocprofiler-systems-lto,>
 )
 
 set_target_properties(

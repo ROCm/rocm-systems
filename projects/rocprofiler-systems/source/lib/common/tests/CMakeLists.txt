@@ -24,5 +24,5 @@ add_library(
 
 target_link_libraries(
     lib-common-tests
-    PUBLIC rocprofiler-systems-common-library rocprofiler-systems-googletest-library
+    PRIVATE rocprofiler-systems-common-library rocprofiler-systems-googletest-library
 )

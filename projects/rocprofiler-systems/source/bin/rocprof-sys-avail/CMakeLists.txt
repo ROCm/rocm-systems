@@ -36,12 +36,23 @@ target_link_libraries(
     rocprofiler-systems-avail
     PRIVATE
         rocprofiler-systems::rocprofiler-systems-compile-definitions
-        rocprofiler-systems::rocprofiler-systems-interface-library
+        rocprofiler-systems::rocprofiler-systems-headers
+        rocprofiler-systems::rocprofiler-systems-common-library
+        rocprofiler-systems::rocprofiler-systems-fmt
+        rocprofiler-systems::rocprofiler-systems-timemory
+        rocprofiler-systems::rocprofiler-systems-threading
+        rocprofiler-systems::rocprofiler-systems-compile-options
+        rocprofiler-systems::rocprofiler-systems-static-libgcc-optional
+        rocprofiler-systems::rocprofiler-systems-static-libstdcxx-optional
+        rocprofiler-systems::rocprofiler-systems-sanitizer
+        $<IF:$<BOOL:${ROCPROFSYS_BUILD_LTO}>,rocprofiler-systems::rocprofiler-systems-lto,>
         rocprofiler-systems::rocprofiler-systems-core
         rocprofiler-systems::rocprofiler-systems-papi-counter-service
         rocprofiler-systems::rocprofiler-systems-bin-common
         rocprofiler-systems::rocprofiler-systems-json
         rocprofiler-systems::rocprofiler-systems-posix-backend
+        rocprofiler-systems::rocprofiler-systems-bfd
+        rocprofiler-systems::rocprofiler-systems-rocm
 )
 set_target_properties(
     rocprofiler-systems-avail

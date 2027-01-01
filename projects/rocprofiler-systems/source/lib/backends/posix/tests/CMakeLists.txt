@@ -5,7 +5,7 @@ add_library(posix-backend-tests OBJECT test_backend.cpp)
 
 target_link_libraries(
     posix-backend-tests
-    PUBLIC
+    PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems::rocprofiler-systems-posix-backend
 )

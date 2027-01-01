@@ -14,7 +14,7 @@ add_library(
 
 target_link_libraries(
     lib-components-tests
-    PUBLIC
+    PRIVATE
         rocprofiler-systems-headers # defines.hpp
         rocprofiler-systems-logger
         rocprofiler-systems-googletest-library
@@ -22,6 +22,7 @@ target_link_libraries(
         rocprofiler-systems-core-library
         # category_region.hpp pulls in tracing/rocprofiler-sdk/perfetto headers
         rocprofiler-systems::rocprofiler-systems-interface-library
+        rocprofiler-systems::rocprofiler-systems-libva
 )
 
 target_include_directories(

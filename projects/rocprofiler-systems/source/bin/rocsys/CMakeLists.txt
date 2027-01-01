@@ -25,9 +25,10 @@ target_include_directories(
 
 target_link_libraries(
     rocprofiler-systems-rocsys-core
-    PUBLIC
+    PUBLIC rocprofiler-systems::rocprofiler-systems-parser
+    PRIVATE
         rocprofiler-systems::rocprofiler-systems-common-library
-        rocprofiler-systems::rocprofiler-systems-parser
+        rocprofiler-systems::rocprofiler-systems-fmt
 )
 
 add_library(
@@ -56,9 +57,16 @@ target_link_libraries(
         rocprofiler-systems::rocprofiler-systems-rocsys-core
         rocprofiler-systems::rocprofiler-systems-core
         rocprofiler-systems::rocprofiler-systems-rocm
-        rocprofiler-systems::rocprofiler-systems-json
+        rocprofiler-systems::rocprofiler-systems-fmt
+        rocprofiler-systems::rocprofiler-systems-timemory
         rocprofiler-systems::rocprofiler-systems-sanitizer
 )
+if(TARGET rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend)
+    target_link_libraries(
+        rocprofiler-systems-exe
+        PRIVATE rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend
+    )
+endif()
 set_target_properties(
     rocprofiler-systems-exe
     PROPERTIES

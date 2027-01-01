@@ -66,6 +66,8 @@ target_link_libraries(
     PUBLIC
         rocprofiler-systems::rocprofiler-systems-json
         rocprofiler-systems::rocprofiler-systems-common-library
+        rocprofiler-systems::rocprofiler-systems-fmt
+        rocprofiler-systems::rocprofiler-systems-timemory
 )
 
 # Create alias for consistent naming
