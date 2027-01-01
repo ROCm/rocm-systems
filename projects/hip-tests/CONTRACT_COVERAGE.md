@@ -82,11 +82,12 @@ binaries instead of exposing portable state to assert.
 - `hipTexRefGetBorderColor`
 - `hipTexRefSetBorderColor`
 
-### Windows-only deprecated texture-reference bind
+### Mipmapped texture-reference bind pending Linux validation
 
-- `hipBindTextureToMipmappedArray` — the AMD Linux runtime rejects the device-side bind
-  with `hipErrorInvalidTexture`; the positive path is Windows-only, matching the in-tree
-  unit-test guard.
+- `hipBindTextureToMipmappedArray` — mipmaps used to be PAL-only (Windows). The ROCr
+  backend now enables them too, and the unit test runs on both platforms (skipping on
+  `hipErrorNotSupported`). A contract test follows once the positive path is confirmed on
+  Linux/ROCr.
 
 ## Contract domains
 

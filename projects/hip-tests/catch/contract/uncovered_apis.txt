@@ -39,10 +39,13 @@ hipGraphExecExternalSemaphoresWaitNodeSetParams    # ext-sem: requires an instan
 hipTexRefSetBorderColor  # runtime assert(false) aborts the binary; no stored state to round-trip
 hipTexRefGetBorderColor  # runtime assert(false) aborts the binary; no stored state to round-trip
 
-# --- Windows-only positive path (1) ---
-# The AMD Linux runtime rejects a device-side bind with hipErrorInvalidTexture; the
-# positive path is Windows-only (the in-tree unit test guards behind #if defined(_WIN32)).
-hipBindTextureToMipmappedArray  # Windows-only positive path; Linux device-side bind rejects
+# --- Mipmapped texture-reference bind pending Linux validation (1) ---
+# Mipmaps were PAL-only (Windows), so the unit test used to be Windows-only. The ROCr
+# backend now enables mipmaps too (SWDEV-555889; GPU_MIPMAP, default on), and the unit
+# test unit/texture/hipBindTextureToMipmappedArray.cc runs on both platforms, skipping on
+# hipErrorNotSupported. Add a contract test and drop this entry once that positive path
+# is confirmed on Linux/ROCr.
+hipBindTextureToMipmappedArray  # ROCr mipmap bind path not yet validated on Linux
 
 # --- Device management (2) ---
 hipChooseDeviceR0600  # This is covered via contract tests for hipChooseDevice
