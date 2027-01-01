@@ -63,6 +63,7 @@ int8_t ncclAliasCachePolicy(char const*, char const*) { return 0; }
 
 int64_t ncclParamP2pDisable() { return g_loadParam("P2P_DISABLE", 0); }
 int64_t ncclParamMultiRankGpuEnable() { return g_loadParam("MULTI_RANK_GPU_ENABLE", 0); }
+int64_t ncclParamMNNVLCrossClique() { return g_loadParam("MNNVL_CROSS_CLIQUE", 0); }
 int64_t ncclParamWorkArgsBytes() { return g_loadParam("WORK_ARGS_BYTES", INT64_MAX); }
 int64_t rcclParamIntraGraphGen() { return g_loadParam("RCCL_INTRA_GRAPH_GEN", 0); }
 int64_t rcclParamInterGraphGen() { return g_loadParam("RCCL_INTER_GRAPH_GEN", 0); }

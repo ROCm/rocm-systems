@@ -92,6 +92,9 @@ bool rcclUseAinic() {
   return false;
 }
 
+// connect.cc uses the same cross-clique policy as init.cc.
+NCCL_PARAM(MNNVLCrossClique, "MNNVL_CROSS_CLIQUE", 0);
+
 // Stub for ncclParamWorkArgsBytes - needed by connect.cc and paths.cc
 int64_t ncclParamWorkArgsBytes() {
   return INT64_MAX;
