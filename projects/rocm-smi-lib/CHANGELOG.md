@@ -4,6 +4,13 @@ Full documentation for rocm_smi_lib is available at [https://rocm.docs.amd.com/]
 
 ***All information listed below is for reference and subject to change.***
 
+## rocm_smi_lib for ROCm 10.4.0
+
+### Resolved issues
+
+- **Fixed the library keeping GPUs that are gone when it is initialized again after a shutdown**.
+  - For example, a process could still be counted as using a GPU that the new initialization did not find.
+
 ## rocm_smi_lib for ROCm 10.3.0
 
 ### Added
