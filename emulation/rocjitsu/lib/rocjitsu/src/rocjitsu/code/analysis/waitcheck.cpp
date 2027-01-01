@@ -811,6 +811,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   relative_cfg_m0_.clear();
   indexed_cfg_.clear();
   index_limits_.clear();
+  m0_writes_.clear();
 
   std::unordered_map<const BasicBlock *, size_t> block_index;
   block_index.reserve(blocks.size());
@@ -838,6 +839,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
                          link_sgprs < amdgpu::kFlatScratchSelectorFirst;
 
   track_gpr_index_ = false;
+  bool relative_moves = false;
   uint32_t link_vgprs = current_kernel_ ? current_kernel_->min_vgprs : 0;
   for (const auto &block : blocks) {
     for (const Instruction &inst : block->instructions()) {
@@ -851,6 +853,8 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
       if (can_index && !track_gpr_index_ && may_enable_gpr_indexing(inst, text, arch)) {
         track_gpr_index_ = true;
       }
+      relative_moves |=
+          inst.mnemonic().starts_with("v_movrel") || inst.mnemonic().starts_with("v_swaprel");
       if (inst.mnemonic() == "s_alloc_vgpr" || track_gpr_index_) {
         link_vgprs = 0;
       }
@@ -1400,9 +1404,12 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
       });
     }
   }
-  if (current_kernel_ && track_gpr_index_ && !missing_successor && !vskip_may_enable &&
-      !source_allocation_may_change_) {
-    index_limits_ = indexed_move_bounds(analysis_blocks, cfg_successors, root_nodes, arch);
+  if (current_kernel_ && (track_gpr_index_ || relative_moves) && !missing_successor &&
+      !vskip_may_enable && !source_allocation_may_change_) {
+    auto bounds =
+        indexed_move_bounds(analysis_blocks, cfg_successors, root_nodes, arch, relative_moves);
+    index_limits_ = std::move(bounds.index_limits);
+    m0_writes_ = std::move(bounds.m0_writes);
   }
   std::vector<PendingState> in(analysis_blocks.size());
   std::vector<PendingState> out(analysis_blocks.size());
@@ -3649,7 +3656,8 @@ void Analyzer::update_scalar_offsets(PendingState &state, const Instruction &ins
   std::optional<RegisterRef> dst;
   ScalarOffsetValues result;
   const std::string_view name = inst.mnemonic();
-  const bool add = name == "s_add_i32" || name == "s_add_u32";
+  const bool add = name == "s_add_i32" || name == "s_add_u32" || name == "s_add_co_i32" ||
+                   name == "s_add_co_u32";
   const bool mask = track_sgpr_offsets_ && name == "s_and_b32";
   const bool bit_xor = track_sgpr_offsets_ && name == "s_xor_b32";
   const bool bit_or = track_sgpr_offsets_ && name == "s_or_b32";
@@ -3715,6 +3723,14 @@ void Analyzer::update_scalar_offsets(PendingState &state, const Instruction &ins
           std::fill(first + result.count, end, 0u);
         }
       }
+    }
+  }
+  // Per-register value sets lose a loop counter's relation to M0's source.
+  // The scalar enumeration can still bound the values this write produces.
+  if (writes_m0 && result.count == 0) {
+    if (const auto proven = m0_writes_.find(&inst); proven != m0_writes_.end()) {
+      dst = RegisterRef{RegClass::M0, 0, 1};
+      result = proven->second;
     }
   }
   if (writes_m0) {

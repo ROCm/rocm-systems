@@ -544,11 +544,16 @@ private:
   }
   [[nodiscard]] static ScalarOffsetValues guaranteed_block_mask(const ScalarOffsetValues &m0);
 
-  // GFX9 indexed operands.
-  [[nodiscard]] std::unordered_map<const Instruction *, uint8_t>
-  indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
-                      const std::vector<std::vector<size_t>> &successors,
-                      const std::vector<size_t> &roots, rocjitsu::IsaFamily arch) const;
+  // GFX9 indexed operands and relative moves.
+  struct IndexedMoveBounds {
+    /// Largest GPR_IDX offset reaching each indexed V_MOV_B32.
+    std::unordered_map<const Instruction *, uint8_t> index_limits;
+    /// Every value each instruction can write to M0.
+    std::unordered_map<const Instruction *, ScalarOffsetValues> m0_writes;
+  };
+  [[nodiscard]] IndexedMoveBounds indexed_move_bounds(
+      const std::vector<BasicBlock *> &blocks, const std::vector<std::vector<size_t>> &successors,
+      const std::vector<size_t> &roots, rocjitsu::IsaFamily arch, bool relative_moves) const;
   static void update_gpr_index(PendingState &state, const Instruction &inst, const WaitDefUse &du,
                                rocjitsu::IsaFamily arch);
   [[nodiscard]] static bool uncertain_indexed_access(const Instruction &inst, RegisterRef reg,
@@ -1420,6 +1425,7 @@ private:
   std::map<ResolvedCfgWait, ScalarOffsetValues> relative_cfg_m0_;
   std::map<ResolvedCfgWait, GprIndexState> indexed_cfg_;
   std::unordered_map<const Instruction *, uint8_t> index_limits_;
+  std::unordered_map<const Instruction *, ScalarOffsetValues> m0_writes_;
   std::map<std::tuple<const Instruction *, uint16_t, ScratchWord>, bool> scratch_writer_cache_;
   std::map<std::tuple<const BasicBlock *, uint16_t, uint16_t>, ScratchCallEffect>
       scratch_callee_cache_;

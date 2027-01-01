@@ -279,6 +279,7 @@ TEST(WaitcheckTest, IndexedMoveRequiresOrdinaryReadyScalarSources) {
   check({0xc0020100, 0, 0xbf8cc07f, 0xbe840080, 0xbf110104}, false); // lgkmcnt(0)
   // Changing M0's index invalidates the preceding s_set_gpr_idx_on bound.
   check({0xbe840080, 0xbf110104, 0xbe803206}, true); // s_set_gpr_idx_idx s6
+  check({0xbe840080, 0xbf110104, 0xbefc0006}, true); // s_mov_b32 m0, s6
 }
 
 TEST(WaitcheckTest, IndexedMoveUsesIndependentBoundedLoopCounter) {
