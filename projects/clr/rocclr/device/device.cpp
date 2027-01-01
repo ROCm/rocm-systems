@@ -616,6 +616,15 @@ void MemObjMap::UpdateAccess(amd::Device* peerDev) {
   // hsa_amd_agents_allow_access was not called because there was no peer
   std::shared_lock lock(AllocatedLock_);
   for (auto it : MemObjMap_) {
+    // Peer enablement doesn't grant access to ranges mapped with hipMemMap, as on CUDA. Their
+    // physical memory carries the application's allocation handle. Ranges that the runtime maps
+    // itself, such as graph allocations, have no handle and still need the access here.
+    if (it.second->getMemFlags() & CL_MEM_VA_RANGE_AMD) {
+      amd::Memory* phys = it.second->getUserData().phys_mem_obj;
+      if (phys == nullptr || phys->getUserData().data != nullptr) {
+        continue;
+      }
+    }
     const std::vector<Device*>& devices = it.second->getContext().devices();
     if (devices.size() == 1 && devices[0] == peerDev) {
       device::Memory* devMem = it.second->getDeviceMemory(*devices[0]);
@@ -846,12 +855,13 @@ void Device::FinalizeMapMemObjBookkeeping(amd::Memory* vaddr_sub_obj, amd::Memor
   assert(vaddr_sub_obj != nullptr);
   assert(phys != nullptr);
   assert(amd::MemObjMap::FindMemObj(va_ptr) == nullptr);
-  amd::MemObjMap::AddMemObj(va_ptr, vaddr_sub_obj);
   vaddr_sub_obj->getUserData().phys_mem_obj = phys;
   phys->getUserData().vaddr_mem_obj = vaddr_sub_obj;
   if (import_vmm_for_interprocess && (phys->getMemFlags() & ROCCLR_MEM_INTERPROCESS)) {
     vaddr_sub_obj->setVmmImported(true);
   }
+  // Publish the object last: MemObjMap::UpdateAccess reads the links above from other threads.
+  amd::MemObjMap::AddMemObj(va_ptr, vaddr_sub_obj);
 }
 
 //==================================================================================================

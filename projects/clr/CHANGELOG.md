@@ -26,6 +26,11 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
+* Enabling peer access, with `hipDeviceEnablePeerAccess` or implicitly in `hipIpcOpenMemHandle`, no
+  longer grants peers access to existing virtual memory ranges mapped with `hipMemMap`, as with CUDA.
+  Applications that relied on it must call `hipMemSetAccess` for every device that uses such a range:
+  in kernels, in `hipMemcpy` host copies issued from that device, in `hipMemcpyBatchAsync` and
+  `hipMemcpyWithAttributesAsync`, or to query `HIP_POINTER_ATTRIBUTE_DEVICE_POINTER`.
 
 ### Resolved issues
 
@@ -33,6 +38,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
+* `hipPointerGetAttribute` with `HIP_POINTER_ATTRIBUTE_DEVICE_POINTER` no longer returns `hipErrorInvalidValue` for another device's virtual memory range when the current device got access to it through `hipMemSetAccess`.
 * Fixed `hipFree`, `hipHostFree`, `hipDeviceSynchronize`, `hipStreamSynchronize(0)` (blocking streams) and the other calls that synchronize the streams of a device waiting for the streams one after another, which also made them wait for work that other threads submitted to the later streams during the call. They now take the pending work of all streams first and then wait for it, so while other threads keep their streams busy such a call waits about as long as the busiest stream instead of the sum of the streams' busy times.
 * Fixed `hipIpcCloseMemHandle` accepting pointers inside an IPC mapping and releasing a reference owned by another user of the same handle. It now returns `hipErrorInvalidValue` unless given the exact pointer returned by `hipIpcOpenMemHandle`.
 

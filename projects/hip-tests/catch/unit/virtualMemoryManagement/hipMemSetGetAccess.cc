@@ -1619,6 +1619,218 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
   HIP_CHECK(hipMemAddressFree(addr, mapSize));
   HIP_CHECK(hipMemRelease(handle));
 }
+
+namespace {
+// Disables peer access from device 0 to device 1. Restores it and the current device on every exit
+// path, including a failed REQUIRE.
+class PeerAccessGuard {
+ public:
+  PeerAccessGuard() {
+    HIP_CHECK(hipGetDevice(&device_));
+    HIP_CHECK(hipSetDevice(0));
+    was_enabled_ = hipDeviceDisablePeerAccess(1) == hipSuccess;
+    (void)hipGetLastError();  // hipErrorPeerAccessNotEnabled when it was not enabled
+  }
+  ~PeerAccessGuard() {
+    if (enabled_ != was_enabled_ && hipSetDevice(0) == hipSuccess) {
+      (void)(was_enabled_ ? hipDeviceEnablePeerAccess(1, 0) : hipDeviceDisablePeerAccess(1));
+    }
+    (void)hipSetDevice(device_);
+  }
+  // Leaves device 0 current.
+  void Enable() {
+    HIP_CHECK(hipSetDevice(0));
+    HIP_CHECK(hipDeviceEnablePeerAccess(1, 0));
+    enabled_ = true;
+  }
+
+ private:
+  int device_ = 0;
+  bool was_enabled_ = false;
+  bool enabled_ = false;
+};
+
+// Maps one granularity-sized VMM chunk on |owner| with access for |owner| only.
+void* MapOwnerOnlyVmmChunk(hipDevice_t owner, size_t* size) {
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = owner;
+  HIP_CHECK(hipMemGetAllocationGranularity(size, &prop, hipMemAllocationGranularityMinimum));
+  REQUIRE(*size > 0);
+  hipMemGenericAllocationHandle_t handle;
+  HIP_CHECK(hipMemCreate(&handle, *size, &prop, 0));
+  void* ptr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&ptr, *size, 0, 0, 0));
+  HIP_CHECK(hipMemMap(ptr, *size, 0, handle, 0));
+  HIP_CHECK(hipMemRelease(handle));
+  hipMemAccessDesc desc{};
+  desc.location.type = hipMemLocationTypeDevice;
+  desc.location.id = owner;
+  desc.flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(ptr, *size, &desc, 1));
+  return ptr;
+}
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Enabling peer access must not change the access of a VMM range.
+ * Map a VMM chunk on device 1 and grant access to device 1 only with hipMemSetAccess().
+ * Then make device 0 enable peer access to device 1. hipMemGetAccess() for device 0 must
+ * still return hipMemAccessFlagsProtNone, because peer enablement does not grant VMM access
+ * (the same contract as cuMemGetAccess after cuCtxEnablePeerAccess).
+ * A second chunk mapped while peer access is enabled must also report ProtNone, so the
+ * result does not depend on call order. An explicit hipMemSetAccess() for device 0 must
+ * still work afterwards, and device 0 must then be able to query the device pointer.
+ * The runtime re-grants only allocations made while device 1 had no peer enabled, and only when
+ * a peer is first enabled. So if peer access from device 0 to device 1 is already enabled, the
+ * test disables it before mapping and restores it at the end. If another device already has
+ * peer access to device 1, the test cannot reach that path; ctest runs each test in a fresh
+ * process, where no peer is enabled.
+ * ------------------------
+ *    - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *    - Two devices with peer access, HIP_VERSION >= 6.1
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccess_PeerEnableKeepsVmmAccess) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST("Requires two GPUs");
+    return;
+  }
+  hipDevice_t owner, peer;
+  HIP_CHECK(hipDeviceGet(&owner, 1));
+  HIP_CHECK(hipDeviceGet(&peer, 0));
+  checkVMMSupported(owner);
+  int can_access = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&can_access, 0, 1));
+  if (!can_access) {
+    HIP_SKIP_TEST("Requires peer access from GPU 0 to GPU 1");
+    return;
+  }
+  PeerAccessGuard guard;
+  hipMemLocation peer_loc{};
+  peer_loc.type = hipMemLocationTypeDevice;
+  peer_loc.id = peer;
+  unsigned long long flags = 0;  // NOLINT
+
+  HIP_CHECK(hipSetDevice(1));
+  size_t size_mem = 0;
+  void* ptr = MapOwnerOnlyVmmChunk(owner, &size_mem);
+  HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
+  REQUIRE(flags == hipMemAccessFlagsProtNone);
+
+  // Device 0 asks for access to device 1's memory. This must not grant device 0
+  // access to device 1's VMM ranges.
+  guard.Enable();
+  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
+  REQUIRE(flags == hipMemAccessFlagsProtNone);
+
+  // A chunk mapped after peer access was enabled must also be ProtNone for device 0.
+  HIP_CHECK(hipSetDevice(1));
+  size_t size_late = 0;
+  void* late = MapOwnerOnlyVmmChunk(owner, &size_late);
+  HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, late));
+  REQUIRE(flags == hipMemAccessFlagsProtNone);
+  HIP_CHECK(hipMemUnmap(late, size_late));
+  HIP_CHECK(hipMemAddressFree(late, size_late));
+
+  // Explicit grant still works.
+  hipMemAccessDesc desc{};
+  desc.location.type = hipMemLocationTypeDevice;
+  desc.location.id = peer;
+  desc.flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(ptr, size_mem, &desc, 1));
+  HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
+  REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+
+  // The granted device can query the pointer, including at an offset.
+  HIP_CHECK(hipSetDevice(0));
+  char* query = static_cast<char*>(ptr) + size_mem / 2;
+  void* device_ptr = nullptr;
+  HIP_CHECK(hipPointerGetAttribute(&device_ptr, HIP_POINTER_ATTRIBUTE_DEVICE_POINTER,
+                                   reinterpret_cast<hipDeviceptr_t>(query)));
+  REQUIRE(device_ptr == query);
+
+  HIP_CHECK(hipMemUnmap(ptr, size_mem));
+  HIP_CHECK(hipMemAddressFree(ptr, size_mem));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Enabling peer access must still give the peer access to graph memory, which the runtime
+ * maps itself and which the application can't pass to hipMemSetAccess().
+ * Launch a graph with a memory allocation node on device 1 that lists device 0 in accessDescs.
+ * Then enable peer access from device 0. hipMemGetAccess() must report read/write access for
+ * device 0, and device 0 must be able to query the device pointer.
+ * ------------------------
+ *    - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *    - Two devices with peer access, HIP_VERSION >= 6.1
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccess_PeerEnableGrantsGraphMemory) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST("Requires two GPUs");
+    return;
+  }
+  checkVMMSupported(1);
+  int can_access = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&can_access, 0, 1));
+  if (!can_access) {
+    HIP_SKIP_TEST("Requires peer access from GPU 0 to GPU 1");
+    return;
+  }
+  PeerAccessGuard guard;
+  HIP_CHECK(hipSetDevice(1));
+
+  hipMemAccessDesc desc{};
+  desc.location.type = hipMemLocationTypeDevice;
+  desc.location.id = 0;
+  desc.flags = hipMemAccessFlagsProtReadWrite;
+  hipMemAllocNodeParams params{};
+  params.poolProps.allocType = hipMemAllocationTypePinned;
+  params.poolProps.location.type = hipMemLocationTypeDevice;
+  params.poolProps.location.id = 1;
+  params.accessDescs = &desc;
+  params.accessDescCount = 1;
+  params.bytesize = 2 * 1024 * 1024;
+
+  hipGraph_t graph;
+  hipGraphNode_t alloc_node;
+  hipGraphExec_t graph_exec;
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  HIP_CHECK(hipGraphAddMemAllocNode(&alloc_node, graph, nullptr, 0, &params));
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  guard.Enable();
+  unsigned long long flags = 0;  // NOLINT
+  HIP_CHECK(hipMemGetAccess(&flags, &desc.location, params.dptr));
+  REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+  void* device_ptr = nullptr;
+  HIP_CHECK(hipPointerGetAttribute(&device_ptr, HIP_POINTER_ATTRIBUTE_DEVICE_POINTER,
+                                   reinterpret_cast<hipDeviceptr_t>(params.dptr)));
+  REQUIRE(device_ptr == params.dptr);
+
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipFree(params.dptr));
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(stream));
+}
+
 /**
  * End doxygen group VirtualMemoryManagementTest.
  * @}
