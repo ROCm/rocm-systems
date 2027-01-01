@@ -690,6 +690,15 @@ deviceLib:
   Unit_coop_memcpy_async_CrossWaveVisibility:
     <<: *level_default
     tags: [cooperative, ops]
+  Unit_coop_memcpy_async_ThreadGroup:
+    <<: *level_default
+    tags: [cooperative, ops]
   Unit_coop_memcpy_async_GlobalToGlobal:
+    <<: *level_default
+    tags: [cooperative, ops]
+  Unit_coop_memcpy_async_GlobalOffsets:
+    <<: *level_default
+    tags: [cooperative, ops]
+  Unit_coop_memcpy_async_SmallGroups:
     <<: *level_default
     tags: [cooperative, ops]
