@@ -69,28 +69,20 @@ class QueuePairBNXT : public QueuePairDevice<QueuePairBNXT> {
   __host__ ~QueuePairBNXT()                                     = default;
 
  public:
-  template <OpCode Op, typename... Options>
+  template <OpCode Op, WFCollectivity C, typename... Options>
   __device__ __noinline__ void post_wqe_rma(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
-                                            uint32_t rkey, size_t size, const ActiveWFInfo& wf_info,
+                                            uint32_t rkey, size_t size, PostGroup<C> post_group,
                                             PostOpt<Options...> = {});
 
-  template <OpCode Op, typename... Options>
-  __device__ __noinline__ void post_wqe_rma_single(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
-                                                   uint32_t rkey, size_t size,
-                                                   PostOpt<Options...> = {});
-
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
+  template <OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
   __device__ __noinline__ amo_ret_t<Fetch> post_wqe_amo(uintptr_t raddr, uint32_t rkey,
                                                         uint64_t swap_add, uint64_t compare,
-                                                        const ActiveWFInfo& wf_info,
+                                                        PostGroup<C> post_group,
                                                         PostOpt<Options...> = {});
 
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
-  __device__ __noinline__ amo_ret_t<Fetch> post_wqe_amo_single(uintptr_t raddr, uint32_t rkey,
-                                                               uint64_t swap_add, uint64_t compare,
-                                                               PostOpt<Options...> = {});
-
-  __device__ __noinline__ void quiet_single();
+  template <WFCollectivity C>
+  __device__ __noinline__ void quiet(PostGroup<C> post_group);
+  using QueuePairDevice<QueuePairBNXT>::quiet;  // transitional ActiveWFInfo overload
 
   __device__ __forceinline__ uint64_t cq_target();
 
@@ -189,14 +181,14 @@ __device__ void QueuePairBNXT::write_rma_wqe(uintptr_t laddr, uint32_t lkey, uin
 }
 
 // can be called with all active lanes using any number of different QPs, don't assume anything
-template <QueuePairBNXT::OpCode Op, typename... Options>
+template <QueuePairBNXT::OpCode Op, WFCollectivity C, typename... Options>
 __device__ __noinline__ void QueuePairBNXT::post_wqe_rma(uintptr_t laddr, uint32_t lkey,
                                                          uintptr_t raddr, uint32_t rkey,
-                                                         size_t size, const ActiveWFInfo& wf_info,
+                                                         size_t size, PostGroup<C> post_group,
                                                          PostOpt<Options...>) {
   using PostOptions = PostOpt<Options...>;
   if constexpr (PostOptions::ThreadSafe) {
-    if (wf_info.is_pe_group_first) {
+    if (post_group.is_first()) {
       acquire_lock(&sq.lock);
     }
   } else if constexpr (!PostOptions::CheckSQ) {
@@ -204,10 +196,10 @@ __device__ __noinline__ void QueuePairBNXT::post_wqe_rma(uintptr_t laddr, uint32
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
   }
 
-  bool signaled = PostOptions::signal_completion(wf_info);
+  bool signaled = PostOptions::signal_completion(post_group);
 
-  for (int i = 0; i < wf_info.num_pe_group_lanes; i++) {
-    if (i == wf_info.pe_group_logical_lane_id) {
+  for (int i = 0; i < post_group.size(); i++) {
+    if (i == post_group.thread_id()) {
       /* Write WQE to SQ */
       write_rma_wqe<Op, PostOptions::CheckSQ>(laddr, lkey, raddr, rkey, size, signaled);
 
@@ -219,40 +211,9 @@ __device__ __noinline__ void QueuePairBNXT::post_wqe_rma(uintptr_t laddr, uint32
   }
 
   if constexpr (PostOptions::ThreadSafe) {
-    if (wf_info.is_pe_group_first) {
+    if (post_group.is_first()) {
       release_lock(&sq.lock);
     }
-  } else if constexpr (!PostOptions::RingDB) {
-    // need to at least release so that tail is available
-    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-  }
-}
-
-// precondition: called with all active lanes using different QPs
-template <QueuePairBNXT::OpCode Op, typename... Options>
-__device__ __noinline__ void QueuePairBNXT::post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
-                                                                uintptr_t raddr, uint32_t rkey,
-                                                                size_t size, PostOpt<Options...>) {
-  using PostOptions = PostOpt<Options...>;
-  if constexpr (PostOptions::ThreadSafe) {
-    acquire_lock(&sq.lock);
-  } else if constexpr (!PostOptions::CheckSQ) {
-    // need to at least acquire so that tail is visible
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
-  }
-
-  bool signaled = PostOptions::signal_completion_single();
-
-  /* Write WQE to SQ */
-  write_rma_wqe<Op, PostOptions::CheckSQ>(laddr, lkey, raddr, rkey, size, signaled);
-
-  /* Ring Doorbell */
-  if constexpr (PostOptions::RingDB) {
-    ring_doorbell(sq.tail);
-  }
-
-  if constexpr (PostOptions::ThreadSafe) {
-    release_lock(&sq.lock);
   } else if constexpr (!PostOptions::RingDB) {
     // need to at least release so that tail is available
     __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
@@ -322,16 +283,16 @@ __device__ uint64_t* QueuePairBNXT::write_amo_wqe(uintptr_t raddr, uint32_t rkey
 }
 
 // can be called with all active lanes using any number of different QPs, don't assume anything
-template <QueuePairBNXT::OpCode Op, AMOFetchType Fetch, typename... Options>
+template <QueuePairBNXT::OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
 __device__ __noinline__ QueuePairBNXT::amo_ret_t<Fetch> QueuePairBNXT::post_wqe_amo(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare,
-    const ActiveWFInfo& wf_info, PostOpt<Options...>) {
+    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostGroup<C> post_group,
+    PostOpt<Options...>) {
   static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
   using PostOptions      = PostOpt<Options...>;
   uint64_t* atomic_laddr = nullptr;
 
   if constexpr (PostOptions::ThreadSafe) {
-    if (wf_info.is_pe_group_first) {
+    if (post_group.is_first()) {
       acquire_lock(&sq.lock);
     }
   } else if constexpr (!PostOptions::CheckSQ) {
@@ -339,10 +300,10 @@ __device__ __noinline__ QueuePairBNXT::amo_ret_t<Fetch> QueuePairBNXT::post_wqe_
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
   }
 
-  bool signaled = PostOptions::signal_completion(wf_info);
+  bool signaled = PostOptions::signal_completion(post_group);
 
-  for (int i = 0; i < wf_info.num_pe_group_lanes; i++) {
-    if (i == wf_info.pe_group_logical_lane_id) {
+  for (int i = 0; i < post_group.size(); i++) {
+    if (i == post_group.thread_id()) {
       /* Write WQE to SQ */
       atomic_laddr =
           write_amo_wqe<Op, Fetch, PostOptions::CheckSQ>(raddr, rkey, swap_add, compare, signaled);
@@ -355,7 +316,7 @@ __device__ __noinline__ QueuePairBNXT::amo_ret_t<Fetch> QueuePairBNXT::post_wqe_
   }
 
   if constexpr (PostOptions::ThreadSafe) {
-    if (wf_info.is_pe_group_first) {
+    if (post_group.is_first()) {
       release_lock(&sq.lock);
     }
   } else if constexpr (!PostOptions::RingDB) {
@@ -364,53 +325,20 @@ __device__ __noinline__ QueuePairBNXT::amo_ret_t<Fetch> QueuePairBNXT::post_wqe_
   }
 
   if constexpr (Fetch == AMOFetchType::Blocking) {
-    quiet(wf_info);
+    if (post_group.is_first()) {
+      poll_cq_until(sq.depth);
+    }
     return *atomic_laddr;
   }
 }
 
-// precondition: called with all active lanes using different QPs
-template <QueuePairBNXT::OpCode Op, AMOFetchType Fetch, typename... Options>
-__device__ __noinline__ QueuePairBNXT::amo_ret_t<Fetch> QueuePairBNXT::post_wqe_amo_single(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostOpt<Options...>) {
-  static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
-  using PostOptions      = PostOpt<Options...>;
-  uint64_t* atomic_laddr = nullptr;
-
-  if constexpr (PostOptions::ThreadSafe) {
-    acquire_lock(&sq.lock);
-  } else if constexpr (!PostOptions::CheckSQ) {
-    // need to at least acquire so that tail is visible
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+template <WFCollectivity C>
+__device__ inline __noinline__ void QueuePairBNXT::quiet(PostGroup<C> post_group) {
+  // in debug builds, validates that the group is still valid for the current set of active lanes
+  assert(post_group.mask() == post_group.reconverge().mask());
+  if (post_group.is_first()) {
+    poll_cq_until(sq.depth);
   }
-
-  bool signaled = PostOptions::signal_completion_single();
-
-  /* Write WQE to SQ */
-  atomic_laddr =
-      write_amo_wqe<Op, Fetch, PostOptions::CheckSQ>(raddr, rkey, swap_add, compare, signaled);
-
-  /* Ring Doorbell */
-  if constexpr (PostOptions::RingDB) {
-    ring_doorbell(sq.tail);
-  }
-
-  if constexpr (PostOptions::ThreadSafe) {
-    release_lock(&sq.lock);
-  } else if constexpr (!PostOptions::RingDB) {
-    // need to at least release so that tail is available
-    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-  }
-
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    quiet_single();
-    return *atomic_laddr;
-  }
-}
-
-// precondition: called with all active lanes using different QPs
-__device__ inline __noinline__ void QueuePairBNXT::quiet_single() {
-  poll_cq_until(sq.depth);
 }
 
 __device__ __forceinline__ uint64_t QueuePairBNXT::cq_target() {
@@ -445,7 +373,7 @@ __device__ __forceinline__ bool QueuePairBNXT::poll_cq_once(uint64_t target) {
   return consumed_slots <= posted - target;
 }
 
-// precondition: called with all active lanes using different QPs
+// precondition: called by at most one active lane per QP (e.g. the group leader)
 __device__ inline void QueuePairBNXT::poll_cq_until(uint32_t requested_available_slots) {
   struct bnxt_re_req_cqe* cqe;
   uint32_t sq_tail;

@@ -13,6 +13,7 @@
  * class.
  */
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 
@@ -64,7 +65,7 @@ class QueuePairInterface {
    */
  public:
   /**
-   * @brief Helper alias for defining post_wqe_amo and post_wqe_amo_single in subclasses
+   * @brief Helper alias for defining post_wqe_amo in subclasses
    */
   template <AMOFetchType Fetch>
   using amo_ret_t = std::conditional_t<Fetch == AMOFetchType::Blocking, uint64_t, void>;
@@ -110,23 +111,17 @@ class QueuePairInterface {
    * @param[in] source Source address for data transmission. Local virtual address at origin.
    * @param[in] source_lkey LKey of source address.
    * @param[in] nelems Size in bytes of data transmission.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ void put_nbi(uintptr_t dest, uint32_t dest_rkey, uintptr_t source,
-                          uint32_t source_lkey, size_t nelems, const ActiveWFInfo& wf_info,
+                          uint32_t source_lkey, size_t nelems, PostGroup<C> post_group,
                           PostOpt<PostOptions...> post_options = {}) {
+    assert(post_group.mask() == post_group.reconverge().mask());
     provider().template post_wqe_rma<OpCode::RDMA_WRITE>(source, source_lkey, dest, dest_rkey,
-                                                         nelems, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void put_nbi_single(uintptr_t dest, uint32_t dest_rkey, uintptr_t source,
-                                 uint32_t source_lkey, size_t nelems,
-                                 PostOpt<PostOptions...> post_options = {}) {
-    provider().template post_wqe_rma_single<OpCode::RDMA_WRITE>(source, source_lkey, dest,
-                                                                dest_rkey, nelems, post_options);
+                                                         nelems, post_group, post_options);
   }
 
   /**
@@ -140,23 +135,17 @@ class QueuePairInterface {
    * @param[in] source Source address for data transmission. Remote virtual address at target.
    * @param[in] source_rkey RKey of source address.
    * @param[in] nelems Size in bytes of data transmission.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ void get_nbi(uintptr_t dest, uint32_t dest_lkey, uintptr_t source,
-                          uint32_t source_rkey, size_t nelems, const ActiveWFInfo& wf_info,
+                          uint32_t source_rkey, size_t nelems, PostGroup<C> post_group,
                           PostOpt<PostOptions...> post_options = {}) {
+    assert(post_group.mask() == post_group.reconverge().mask());
     provider().template post_wqe_rma<OpCode::RDMA_READ>(dest, dest_lkey, source, source_rkey,
-                                                        nelems, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void get_nbi_single(uintptr_t dest, uint32_t dest_lkey, uintptr_t source,
-                                 uint32_t source_rkey, size_t nelems,
-                                 PostOpt<PostOptions...> post_options = {}) {
-    provider().template post_wqe_rma_single<OpCode::RDMA_READ>(dest, dest_lkey, source, source_rkey,
-                                                               nelems, post_options);
+                                                        nelems, post_group, post_options);
   }
   /**@}*/
 
@@ -175,24 +164,19 @@ class QueuePairInterface {
    * @param[in] dest Destination address for data transmission. Remote virtual address at target.
    * @param[in] dest_rkey RKey of destination address.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ uint64_t atomic_fetch_add(uintptr_t dest, uint32_t dest_rkey, uint64_t value,
-                                       const ActiveWFInfo& wf_info,
+                                       PostGroup<C> post_group,
                                        PostOpt<PostOptions...> post_options = {}) {
+    assert(post_group.mask() == post_group.reconverge().mask());
     return provider().template post_wqe_amo<OpCode::ATOMIC_FA, AMOFetchType::Blocking>(
-        dest, dest_rkey, value, 0, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ uint64_t atomic_fetch_add_single(uintptr_t dest, uint32_t dest_rkey, uint64_t value,
-                                              PostOpt<PostOptions...> post_options = {}) {
-    return provider().template post_wqe_amo_single<OpCode::ATOMIC_FA, AMOFetchType::Blocking>(
-        dest, dest_rkey, value, 0, post_options);
+        dest, dest_rkey, value, 0, post_group, post_options);
   }
 
 #if 0  // NON-BLOCKING AMOs NOT YET IMPLEMENTED
@@ -207,26 +191,20 @@ class QueuePairInterface {
    * @param[in] dest Destination address for data transmission. Remote virtual address at target.
    * @param[in] dest_rkey RKey of destination address.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ void atomic_fetch_add_nbi(uintptr_t fetch, uint32_t fetch_lkey,
                                        uintptr_t dest, uint32_t dest_rkey, uint64_t value,
-                                       const ActiveWFInfo& wf_info,
+                                       PostGroup<C> post_group,
                                        PostOpt<PostOptions...> post_options = {}) {
+    assert(post_group.mask() == post_group.reconverge().mask());
     provider().template post_wqe_amo<OpCode::ATOMIC_FA, AMOFetchType::NonBlocking>(
-        fetch, fetch_lkey, dest, dest_rkey, value, 0, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void atomic_fetch_add_nbi_single(uintptr_t fetch, uint32_t fetch_lkey,
-                                              uintptr_t dest, uint32_t dest_rkey, uint64_t value,
-                                              PostOpt<PostOptions...> post_options = {}) {
-    provider().template post_wqe_amo_single<OpCode::ATOMIC_FA, AMOFetchType::NonBlocking>(
-        fetch, fetch_lkey, dest, dest_rkey, value, 0, post_options);
+        fetch, fetch_lkey, dest, dest_rkey, value, 0, post_group, post_options);
   }
 #endif
 
@@ -239,22 +217,16 @@ class QueuePairInterface {
    * @param[in] dest Destination address for data transmission. Remote virtual address at target.
    * @param[in] dest_rkey RKey of destination address.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ void atomic_add(uintptr_t dest, uint32_t dest_rkey, uint64_t value,
-                             const ActiveWFInfo& wf_info,
-                             PostOpt<PostOptions...> post_options = {}) {
+                             PostGroup<C> post_group, PostOpt<PostOptions...> post_options = {}) {
+    assert(post_group.mask() == post_group.reconverge().mask());
     provider().template post_wqe_amo<OpCode::ATOMIC_FA, AMOFetchType::NonFetching>(
-        dest, dest_rkey, value, 0, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void atomic_add_single(uintptr_t dest, uint32_t dest_rkey, uint64_t value,
-                                    PostOpt<PostOptions...> post_options = {}) {
-    provider().template post_wqe_amo_single<OpCode::ATOMIC_FA, AMOFetchType::NonFetching>(
-        dest, dest_rkey, value, 0, post_options);
+        dest, dest_rkey, value, 0, post_group, post_options);
   }
 
   /**
@@ -267,25 +239,19 @@ class QueuePairInterface {
    * @param[in] dest_rkey RKey of destination address.
    * @param[in] cond Used in atomic comparisons.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ uint64_t atomic_compare_swap(uintptr_t dest, uint32_t dest_rkey, uint64_t cond,
-                                          uint64_t value, const ActiveWFInfo& wf_info,
+                                          uint64_t value, PostGroup<C> post_group,
                                           PostOpt<PostOptions...> post_options = {}) {
+    assert(post_group.mask() == post_group.reconverge().mask());
     return provider().template post_wqe_amo<OpCode::ATOMIC_CS, AMOFetchType::Blocking>(
-        dest, dest_rkey, value, cond, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ uint64_t atomic_compare_swap_single(uintptr_t dest, uint32_t dest_rkey, uint64_t cond,
-                                                 uint64_t value,
-                                                 PostOpt<PostOptions...> post_options = {}) {
-    return provider().template post_wqe_amo_single<OpCode::ATOMIC_CS, AMOFetchType::Blocking>(
-        dest, dest_rkey, value, cond, post_options);
+        dest, dest_rkey, value, cond, post_group, post_options);
   }
 
 #if 0  // NON-BLOCKING AMOs NOT YET IMPLEMENTED
@@ -301,48 +267,23 @@ class QueuePairInterface {
    * @param[in] dest_rkey RKey of destination address.
    * @param[in] cond Used in atomic comparisons.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ void atomic_compare_swap_nbi(uintptr_t fetch, uint32_t fetch_lkey,
                                           uintptr_t dest, uint32_t dest_rkey,
                                           uint64_t cond, uint64_t value,
-                                          const ActiveWFInfo& wf_info,
+                                          PostGroup<C> post_group,
                                           PostOpt<PostOptions...> post_options = {}) {
+    assert(post_group.mask() == post_group.reconverge().mask());
     provider().template post_wqe_amo<OpCode::ATOMIC_CS, AMOFetchType::NonBlocking>(
-        fetch, fetch_lkey, dest, dest_rkey, value, cond, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void atomic_compare_swap_nbi_single(uintptr_t fetch, uint32_t fetch_lkey,
-                                                 uintptr_t dest, uint32_t dest_rkey,
-                                                 uint64_t cond, uint64_t value,
-                                                 PostOpt<PostOptions...> post_options = {}) {
-    provider().template post_wqe_amo_single<OpCode::ATOMIC_CS, AMOFetchType::NonBlocking>(
-        fetch, fetch_lkey, dest, dest_rkey, value, cond, post_options);
+        fetch, fetch_lkey, dest, dest_rkey, value, cond, post_group, post_options);
   }
 #endif
-  /**@}*/
-
-  /**
-   * @name Completion and Ordering.
-   *
-   * @{
-   */
- public:
-  /**
-   * @brief Empty all completions from the completion queue.
-   *
-   * @param[in] wf_info Wavefront information.
-   */
-  __device__ void quiet(const ActiveWFInfo& wf_info) {
-    if (wf_info.is_pe_group_first) {
-      provider().quiet_single();
-    }
-  }
   /**@}*/
 };
 

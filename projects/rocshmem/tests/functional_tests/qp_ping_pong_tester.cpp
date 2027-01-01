@@ -38,9 +38,11 @@ using namespace rocshmem;
  * Bypass the public rocSHMEM API and call QueuePair methods directly.
  *
  * op_type selects the put method:
- *   0 — put_nbi_single (4B immediate inline), spin on data value
- *   1 — put_nbi_single from symmetric buffer (4B), spin on data value
- *   2 — put_nbi_single (variable size) + atomic_add_single for signal
+ *   0 — put_nbi (4B immediate inline), spin on data value
+ *   1 — put_nbi from symmetric buffer (4B), spin on data value
+ *   2 — put_nbi (variable size) + atomic_add for signal
+ *
+ * Posts use PostGroup<WFCollectivity::Fanout>: each block's single active lane owns its QP.
  *
  * Only thread 0 is active (w1z1 pattern).
  *****************************************************************************/
@@ -57,6 +59,7 @@ __global__ void QpPingPongTest(int loop, int skip, long long int* start_time,
     int target          = 1 - pe;
 
     QueuePair& qp = gda_ctx->qps[target];
+    PostGroup<WFCollectivity::Fanout> post_group{target};
 
     int wg_id = hipBlockIdx_x;
 
@@ -84,32 +87,32 @@ __global__ void QpPingPongTest(int loop, int skip, long long int* start_time,
           *reinterpret_cast<int*>(data_s) = val;
         }
         if (pe == 0) {
-          qp.put_nbi_single(&r_buf[wg_id], src, sizeof(int));
+          qp.put_nbi(&r_buf[wg_id], src, sizeof(int), post_group);
           while (uncached_load(&r_buf[wg_id]) != val) {
           }
         } else {
           while (uncached_load(&r_buf[wg_id]) != val) {
           }
-          qp.put_nbi_single(&r_buf[wg_id], src, sizeof(int));
+          qp.put_nbi(&r_buf[wg_id], src, sizeof(int), post_group);
         }
       } else {
         uint64_t expected = static_cast<uint64_t>(i + 1);
         if (pe == 0) {
-          qp.put_nbi_single(data_r, data_s, size, PostOpt{RingDB<false>});
-          qp.atomic_add_single(sig, 1, PostOpt{RingDB<true>});
+          qp.put_nbi(data_r, data_s, size, post_group, PostOpt{RingDB<false>});
+          qp.atomic_add(sig, 1, post_group, PostOpt{RingDB<true>});
           while (uncached_load(sig) < expected) {
           }
         } else {
           while (uncached_load(sig) < expected) {
           }
-          qp.put_nbi_single(data_r, data_s, size, PostOpt{RingDB<false>});
-          qp.atomic_add_single(sig, 1, PostOpt{RingDB<true>});
+          qp.put_nbi(data_r, data_s, size, post_group, PostOpt{RingDB<false>});
+          qp.atomic_add(sig, 1, post_group, PostOpt{RingDB<true>});
         }
       }
     }
     end_time[wg_id] = wall_clock64();
 
-    qp.quiet_single();
+    qp.quiet(post_group);
   }
 
   rocshmem_wg_ctx_destroy(&ctx);

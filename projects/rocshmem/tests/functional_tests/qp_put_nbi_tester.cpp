@@ -35,13 +35,14 @@ using namespace rocshmem;
  * DEVICE TEST KERNEL
  *
  * One-way non-blocking put using QP internals directly.  Pipelines multiple
- * put_nbi_single calls and quiets only at batch boundaries.  With poll set,
+ * put_nbi calls and quiets only at batch boundaries.  With poll set,
  * each quiet spins on the non-blocking poll_cq_once() instead, first
  * on a target taken mid-batch and then on everything posted.
  *****************************************************************************/
-static __device__ void QpPutNbiQuiet(QueuePair& qp, bool poll) {
+static __device__ void QpPutNbiQuiet(QueuePair& qp, PostGroup<WFCollectivity::Fanout> post_group,
+                                     bool poll) {
   if (!poll) {
-    qp.quiet_single();
+    qp.quiet(post_group);
     return;
   }
   uint64_t target = qp.cq_target();
@@ -61,6 +62,8 @@ __global__ void QpPutNbiTest(int loop, int skip, long long int* start_time, long
     int target          = 1 - pe;
 
     QueuePair& qp = gda_ctx->qps[target];
+    // Only thread 0 of each block is active, so it owns the QP: Fanout
+    PostGroup<WFCollectivity::Fanout> post_group{target};
 
     int wg_id      = hipBlockIdx_x;
     int start_slot = (batch - (skip % batch)) % batch;
@@ -83,19 +86,19 @@ __global__ void QpPutNbiTest(int loop, int skip, long long int* start_time, long
           while (!qp.poll_cq_once(mid_target)) {
           }
         }
-        QpPutNbiQuiet(qp, poll);
+        QpPutNbiQuiet(qp, post_group, poll);
         if (i == skip) {
           start_time[wg_id] = wall_clock64();
         }
       }
 
-      qp.put_nbi_single(&dest[slot * size], source, size);
+      qp.put_nbi(&dest[slot * size], source, size, post_group);
       if (poll && slot == batch / 2) {
         mid_target = qp.cq_target();
       }
     }
 
-    QpPutNbiQuiet(qp, poll);
+    QpPutNbiQuiet(qp, post_group, poll);
     end_time[wg_id] = wall_clock64();
   }
 

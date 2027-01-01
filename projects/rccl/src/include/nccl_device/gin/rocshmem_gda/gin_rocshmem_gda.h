@@ -97,7 +97,8 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
     if (coop.thread_rank() == 0) {
       ncclGinRocshmemGdaGPUContext* rsCtx = nccl::gin::rocshmem_gda::detail::gdaGpuCtx(ctx);
       rocshmem::QueuePair* qp = loadConst(loadConst(&rsCtx->qps) + peer);
-      rocshmem::ActiveWFInfo wf_info(peer, rocshmem::ThreadScope::thread);
+      // Need to key on {Context, Peer}: supposedly, different threads can have different contexts.
+      rocshmem::PostGroup<rocshmem::WFCollectivity::Thread> post_group{reinterpret_cast<uintptr_t>(qp)};
 
       // HIP thread_scope (hip_compat.h): system is the MAX value, so a caller that
       // only guaranteed a weaker scope has given < required -> add a system fence.
@@ -117,10 +118,10 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
 
         // GIN API design prevents us from determining at compile-time whether we have a signal
         if (hasSignal) {
-          qp->put_nbi(dstAddr, dstRkey, srcAddr, srcLkey, bytes, wf_info,
+          qp->put_nbi(dstAddr, dstRkey, srcAddr, srcLkey, bytes, post_group.reconverge(),
                       PostOpt{RingDB<false>, ThreadSafe<threadSafe>});
         } else {
-          qp->put_nbi(dstAddr, dstRkey, srcAddr, srcLkey, bytes, wf_info,
+          qp->put_nbi(dstAddr, dstRkey, srcAddr, srcLkey, bytes, post_group.reconverge(),
                       PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
         }
       }
@@ -128,9 +129,10 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
       if (hasSignal) {
         if (signalOp == ncclGinSignalInc) signalOpArg = 1;
         auto target = nccl::gin::rocshmem_gda::detail::gdaSignalTarget(rsCtx, peer, signal);
-        qp->atomic_add(target.raddr, target.rkey, signalOpArg, wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+        qp->atomic_add(target.raddr, target.rkey, signalOpArg, post_group.reconverge(),
+                       PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
       } else if (hasCounter) {
-        qp->quiet(wf_info);
+        qp->quiet(post_group.reconverge());
       }
 
       if (hasCounter) {
@@ -177,7 +179,7 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
     if (coop.thread_rank() == 0) {
       ncclGinRocshmemGdaGPUContext* rsCtx = nccl::gin::rocshmem_gda::detail::gdaGpuCtx(ctx);
       rocshmem::QueuePair* qp = loadConst(loadConst(&rsCtx->qps) + peer);
-      rocshmem::ActiveWFInfo wf_info(peer, rocshmem::ThreadScope::thread);
+      rocshmem::PostGroup<rocshmem::WFCollectivity::Thread> post_group{reinterpret_cast<uintptr_t>(qp)};
 
       ncclGinRocshmemGdaMemHandle* dstMh = (ncclGinRocshmemGdaMemHandle*)dstWin;
       uintptr_t dstAddr = loadConst(loadConst(&dstMh->remote_vas) + peer) + dstOff;
@@ -196,15 +198,18 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
                     "ncclGin::putValue must inline srcVal into WQE");
       // GIN API design prevents us from determining at compile-time whether we have a signal
       if (hasSignal) {
-        qp->put_nbi(dstAddr, dstRkey, srcAddr, 0, sizeof(T), wf_info, PostOpt{RingDB<false>, ThreadSafe<threadSafe>});
+        qp->put_nbi(dstAddr, dstRkey, srcAddr, 0, sizeof(T), post_group.reconverge(),
+                    PostOpt{RingDB<false>, ThreadSafe<threadSafe>});
       } else {
-        qp->put_nbi(dstAddr, dstRkey, srcAddr, 0, sizeof(T), wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+        qp->put_nbi(dstAddr, dstRkey, srcAddr, 0, sizeof(T), post_group.reconverge(),
+                    PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
       }
 
       if (hasSignal) {
         if (signalOp == ncclGinSignalInc) signalOpArg = 1;
         auto target = nccl::gin::rocshmem_gda::detail::gdaSignalTarget(rsCtx, peer, signal);
-        qp->atomic_add(target.raddr, target.rkey, signalOpArg, wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+        qp->atomic_add(target.raddr, target.rkey, signalOpArg, post_group.reconverge(),
+                       PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
       }
     }
     coop.sync();

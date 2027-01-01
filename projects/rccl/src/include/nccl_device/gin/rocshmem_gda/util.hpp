@@ -60,7 +60,26 @@ do {                                                                        \
 }
 
 [[maybe_unused]] __device__ __forceinline__ int get_active_lane_num(uint64_t active_lane_mask) {
-  return popcount(active_lane_mask & (__lanemask_eq() - 1));
+  /* popcount(mask & ((1 << __lane_id()) - 1)) is lowered to ~10 instructions:
+   *                        __lane_id()        =>   v_mbcnt_lo     + v_mbcnt_hi
+   *                   1 << __lane_id()        => + v_lshlrev_b64
+   *                  (1 << __lane_id()) - 1   => + v_sub_co_u32   + v_subb_co_u32
+   *          mask & ((1 << __lane_id()) - 1)  => + v_and_b32      + v_and_b32
+   * popcount(mask & ((1 << __lane_id()) - 1)) => + v_bcnt_u32_b32 + v_bcnt_u32_b32 + v_add_u32
+   *
+   * but v_mbcnt_lo + v_mbcnt_hi alone do exactly what we need, in only 2 instructions
+   * the below is based off definition of __lane_id() in amd_warp_functions.h from clr/hipamd */
+  uint32_t mask_lo = static_cast<uint32_t>(active_lane_mask);
+  if (static_cast<int>(warpSize) == 32 &&
+      __builtin_amdgcn_is_invocable(__builtin_amdgcn_mbcnt_lo)) {
+    return __builtin_amdgcn_mbcnt_lo(mask_lo, 0);
+  }
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_mbcnt_hi) &&
+      __builtin_amdgcn_is_invocable(__builtin_amdgcn_mbcnt_lo)) {
+    uint32_t mask_hi = static_cast<uint32_t>(active_lane_mask >> 32);
+    return __builtin_amdgcn_mbcnt_hi(mask_hi, __builtin_amdgcn_mbcnt_lo(mask_lo, 0));
+  }
+  __builtin_trap();
 }
 
 [[maybe_unused]] __device__ __forceinline__ int get_active_lane_num() {

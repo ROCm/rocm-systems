@@ -71,28 +71,20 @@ class QueuePairIONIC : public QueuePairDevice<QueuePairIONIC> {
   __host__ ~QueuePairIONIC()                                      = default;
 
  public:
-  template <OpCode Op, typename... Options>
+  template <OpCode Op, WFCollectivity C, typename... Options>
   __device__ __noinline__ void post_wqe_rma(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
-                                            uint32_t rkey, size_t size, const ActiveWFInfo& wf_info,
+                                            uint32_t rkey, size_t size, PostGroup<C> post_group,
                                             PostOpt<Options...> = {});
 
-  template <OpCode Op, typename... Options>
-  __device__ __noinline__ void post_wqe_rma_single(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
-                                                   uint32_t rkey, size_t size,
-                                                   PostOpt<Options...> = {});
-
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
+  template <OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
   __device__ __noinline__ amo_ret_t<Fetch> post_wqe_amo(uintptr_t raddr, uint32_t rkey,
                                                         uint64_t swap_add, uint64_t compare,
-                                                        const ActiveWFInfo& wf_info,
+                                                        PostGroup<C> post_group,
                                                         PostOpt<Options...> = {});
 
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
-  __device__ __noinline__ amo_ret_t<Fetch> post_wqe_amo_single(uintptr_t raddr, uint32_t rkey,
-                                                               uint64_t swap_add, uint64_t compare,
-                                                               PostOpt<Options...> = {});
-
-  __device__ __noinline__ void quiet_single();
+  template <WFCollectivity C>
+  __device__ __noinline__ void quiet(PostGroup<C> post_group);
+  using QueuePairDevice<QueuePairIONIC>::quiet;  // transitional ActiveWFInfo overload
 
   __device__ __forceinline__ uint64_t cq_target();
 
@@ -140,19 +132,17 @@ class QueuePairIONIC : public QueuePairDevice<QueuePairIONIC> {
 };
 
 // can be called with all active lanes using any number of different QPs, don't assume anything
-template <QueuePairIONIC::OpCode Op, typename... Options>
+template <QueuePairIONIC::OpCode Op, WFCollectivity C, typename... Options>
 __device__ __noinline__ void QueuePairIONIC::post_wqe_rma(uintptr_t laddr, uint32_t lkey,
                                                           uintptr_t raddr, uint32_t rkey,
-                                                          size_t size, const ActiveWFInfo& wf_info,
+                                                          size_t size, PostGroup<C> post_group,
                                                           PostOpt<Options...>) {
-  using PostOptions   = PostOpt<Options...>;
-  uint32_t num_wqes   = wf_info.num_pe_group_lanes;
-  uint32_t my_sq_prod = 0;
-  if (wf_info.is_pe_group_first) {
-    my_sq_prod = reserve_sq<PostOptions>(num_wqes);
-  }
-  my_sq_prod               = __shfl(my_sq_prod, wf_info.pe_group_first_phys_lane_id);
-  uint32_t my_sq_pos       = my_sq_prod + wf_info.pe_group_logical_lane_id;
+  using PostOptions = PostOpt<Options...>;
+  uint32_t num_wqes = post_group.size();
+  uint32_t my_sq_prod =
+      post_group.invoke_from_first([num_wqes, this] { return reserve_sq<PostOptions>(num_wqes); });
+  my_sq_prod               = post_group.broadcast_first(my_sq_prod);
+  uint32_t my_sq_pos       = my_sq_prod + post_group.thread_id();
   struct ionic_v1_wqe* wqe = &sq.buf[my_sq_pos & sq.mask];
   uint16_t wqe_flags       = 0;
 
@@ -160,7 +150,7 @@ __device__ __noinline__ void QueuePairIONIC::post_wqe_rma(uintptr_t laddr, uint3
     wqe_flags |= IONIC_V1_FLAG_COLOR_BE;
   }
 
-  if (PostOptions::signal_completion(wf_info)) {
+  if (PostOptions::signal_completion(post_group)) {
     wqe_flags |= IONIC_V1_FLAG_SIG_BE;
   }
 
@@ -201,102 +191,39 @@ __device__ __noinline__ void QueuePairIONIC::post_wqe_rma(uintptr_t laddr, uint3
 
   __scoped_atomic_store_n(&wqe->base.flags, wqe_flags, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
 
-  if (wf_info.is_pe_group_first) {
+  if (post_group.is_first()) {
     commit_sq<PostOptions>(my_sq_prod, num_wqes);
   }
 }
 
-// precondition: called with all active lanes using different QPs
-template <QueuePairIONIC::OpCode Op, typename... Options>
-__device__ __noinline__ void QueuePairIONIC::post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
-                                                                 uintptr_t raddr, uint32_t rkey,
-                                                                 size_t size, PostOpt<Options...>) {
-  using PostOptions                  = PostOpt<Options...>;
-  static constexpr uint32_t num_wqes = 1;
-  uint32_t my_sq_prod                = reserve_sq<PostOptions>(num_wqes);
-  uint32_t my_sq_pos                 = my_sq_prod;
-  struct ionic_v1_wqe* wqe           = &sq.buf[my_sq_pos & sq.mask];
-  uint16_t wqe_flags                 = 0;
-
-  if (!(my_sq_pos & (sq.mask + 1))) {
-    wqe_flags |= IONIC_V1_FLAG_COLOR_BE;
-  }
-
-  if (PostOptions::signal_completion_single()) {
-    wqe_flags |= IONIC_V1_FLAG_SIG_BE;
-  }
-
-  // TODO why is this needed?
-  if constexpr (Op == OpCode::RDMA_WRITE) {
-    if (size && !laddr) {
-      size = 1;
-    }
-  }
-
-  wqe->base.wqe_idx      = my_sq_pos;
-  wqe->base.op           = static_cast<uint8_t>(Op);
-  wqe->base.num_sge_key  = size ? 1 : 0;
-  wqe->base.imm_data_key = 0;
-
-  wqe->common.rdma.remote_va_high = endian::to_be<uint32_t>(raddr >> 32);
-  wqe->common.rdma.remote_va_low  = endian::to_be<uint32_t>(raddr);
-  wqe->common.rdma.remote_rkey    = rkey;
-  wqe->common.length              = endian::to_be<uint32_t>(size);
-
-  if (size) {
-    bool send_inline = can_inline<Op>(size);
-    if (send_inline) {
-      wqe_flags |= IONIC_V1_FLAG_INL_BE;
-      wqe->base.num_sge_key = 0;
-      if (!laddr) {
-        // TODO why is this needed?
-        wqe->common.pld.data[0] = 1;
-      } else {
-        copy_inline_payload(wqe->common.pld.data, laddr, size);
-      }
-    } else {
-      wqe->common.pld.sgl[0].va   = endian::to_be<uint64_t>(laddr);
-      wqe->common.pld.sgl[0].len  = endian::to_be<uint32_t>(size);
-      wqe->common.pld.sgl[0].lkey = lkey;
-    }
-  }
-
-  __scoped_atomic_store_n(&wqe->base.flags, wqe_flags, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
-
-  commit_sq<PostOptions>(my_sq_prod, num_wqes);
-}
-
 // can be called with all active lanes using any number of different QPs, don't assume anything
-template <QueuePairIONIC::OpCode Op, AMOFetchType Fetch, typename... Options>
+template <QueuePairIONIC::OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
 __device__ __noinline__ QueuePairIONIC::amo_ret_t<Fetch> QueuePairIONIC::post_wqe_amo(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare,
-    const ActiveWFInfo& wf_info, PostOpt<Options...>) {
+    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostGroup<C> post_group,
+    PostOpt<Options...>) {
   static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
-  using PostOptions           = PostOpt<Options...>;
-  uint32_t num_wqes           = wf_info.num_pe_group_lanes;
-  uint32_t my_sq_prod         = 0;
-  uint64_t* wave_fetch_atomic = nullptr;
+  using PostOptions = PostOpt<Options...>;
+  uint32_t num_wqes = post_group.size();
+  uint32_t my_sq_prod =
+      post_group.invoke_from_first([num_wqes, this] { return reserve_sq<PostOptions>(num_wqes); });
 
-  if (wf_info.is_pe_group_first) {
-    my_sq_prod = reserve_sq<PostOptions>(num_wqes);
-    if constexpr (Fetch == AMOFetchType::Blocking) {
-      using PopBackResult = decltype(fetching_atomic_freelist->pop_front());
+  uint64_t* wave_fetch_atomic = nullptr;
+  if constexpr (Fetch == AMOFetchType::Blocking) {
+    using PopBackResult = decltype(fetching_atomic_freelist->pop_front());
+    wave_fetch_atomic   = post_group.invoke_from_first([this] {
       PopBackResult res{nullptr, false};
       do {
         // PostOptions::ThreadSafe: can't elide mutex inside FreeListT::pop_front
         res = fetching_atomic_freelist->pop_front();
       } while (!res.success);
-      wave_fetch_atomic = res.value;
-    }
+      return res.value;
+    });
+    wave_fetch_atomic   = reinterpret_cast<uint64_t*>(
+        post_group.broadcast_first(reinterpret_cast<uintptr_t>(wave_fetch_atomic)));
   }
 
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    wave_fetch_atomic = reinterpret_cast<uint64_t*>(__shfl(
-        reinterpret_cast<uintptr_t>(wave_fetch_atomic), wf_info.pe_group_first_phys_lane_id));
-  }
-
-  my_sq_prod               = __shfl(my_sq_prod, wf_info.pe_group_first_phys_lane_id);
-  uint32_t my_sq_pos       = my_sq_prod + wf_info.pe_group_logical_lane_id;
+  my_sq_prod               = post_group.broadcast_first(my_sq_prod);
+  uint32_t my_sq_pos       = my_sq_prod + post_group.thread_id();
   struct ionic_v1_wqe* wqe = &sq.buf[my_sq_pos & sq.mask];
   uint16_t wqe_flags       = 0;
 
@@ -304,7 +231,7 @@ __device__ __noinline__ QueuePairIONIC::amo_ret_t<Fetch> QueuePairIONIC::post_wq
     wqe_flags |= IONIC_V1_FLAG_COLOR_BE;
   }
 
-  if (PostOptions::signal_completion(wf_info)) {
+  if (PostOptions::signal_completion(post_group)) {
     wqe_flags |= IONIC_V1_FLAG_SIG_BE;
   }
 
@@ -323,14 +250,14 @@ __device__ __noinline__ QueuePairIONIC::amo_ret_t<Fetch> QueuePairIONIC::post_wq
 
   uint64_t* atomic_laddr = nonfetching_atomic;
   if constexpr (Fetch == AMOFetchType::Blocking) {
-    atomic_laddr = wave_fetch_atomic + wf_info.pe_group_logical_lane_id;
+    atomic_laddr = wave_fetch_atomic + post_group.thread_id();
   }
   wqe->atomic_v2.local_va = endian::to_be(reinterpret_cast<uintptr_t>(atomic_laddr));
   wqe->atomic_v2.lkey     = get_atomic_lkey<Fetch>();
 
   __scoped_atomic_store_n(&wqe->base.flags, wqe_flags, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
 
-  if (wf_info.is_pe_group_first) {
+  if (post_group.is_first()) {
     uint32_t cons = commit_sq<PostOptions>(my_sq_prod, num_wqes);
     if constexpr (Fetch == AMOFetchType::Blocking) {
       poll_cq_until(cons);
@@ -338,83 +265,22 @@ __device__ __noinline__ QueuePairIONIC::amo_ret_t<Fetch> QueuePairIONIC::post_wq
   }
 
   if constexpr (Fetch == AMOFetchType::Blocking) {
-    uint64_t ret = wave_fetch_atomic[wf_info.pe_group_logical_lane_id];
+    uint64_t ret = wave_fetch_atomic[post_group.thread_id()];
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    if (wf_info.is_pe_group_first) {
+    if (post_group.is_first()) {
       fetching_atomic_freelist->push_back(wave_fetch_atomic);
     }
     return ret;
   }
 }
 
-// precondition: called with all active lanes using different QPs
-template <QueuePairIONIC::OpCode Op, AMOFetchType Fetch, typename... Options>
-__device__ __noinline__ QueuePairIONIC::amo_ret_t<Fetch> QueuePairIONIC::post_wqe_amo_single(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostOpt<Options...>) {
-  static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
-  using PostOptions                  = PostOpt<Options...>;
-  static constexpr uint32_t num_wqes = 1;
-  uint32_t my_sq_prod                = reserve_sq<PostOptions>(num_wqes);
-  uint64_t* wave_fetch_atomic        = nullptr;
-
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    using PopBackResult = decltype(fetching_atomic_freelist->pop_front());
-    PopBackResult res{nullptr, false};
-    do {
-      // PostOptions::ThreadSafe: can't elide mutex inside FreeListT::pop_front
-      res = fetching_atomic_freelist->pop_front();
-    } while (!res.success);
-    wave_fetch_atomic = res.value;
+template <WFCollectivity C>
+__device__ inline __noinline__ void QueuePairIONIC::quiet(PostGroup<C> post_group) {
+  // in debug builds, validates that the group is still valid for the current set of active lanes
+  assert(post_group.mask() == post_group.reconverge().mask());
+  if (post_group.is_first()) {
+    poll_cq_until(sq.pos);
   }
-
-  uint32_t my_sq_pos       = my_sq_prod;
-  struct ionic_v1_wqe* wqe = &sq.buf[my_sq_pos & sq.mask];
-  uint16_t wqe_flags       = 0;
-
-  if (!(my_sq_pos & (sq.mask + 1))) {
-    wqe_flags |= IONIC_V1_FLAG_COLOR_BE;
-  }
-
-  if (PostOptions::signal_completion_single()) {
-    wqe_flags |= IONIC_V1_FLAG_SIG_BE;
-  }
-
-  wqe->base.wqe_idx      = my_sq_pos;
-  wqe->base.op           = static_cast<uint8_t>(Op);
-  wqe->base.num_sge_key  = 1;
-  wqe->base.imm_data_key = 0;
-
-  wqe->atomic_v2.remote_va_high = endian::to_be<uint32_t>(raddr >> 32);
-  wqe->atomic_v2.remote_va_low  = endian::to_be<uint32_t>(raddr);
-  wqe->atomic_v2.remote_rkey    = rkey;
-  wqe->atomic_v2.swap_add_high  = endian::to_be<uint32_t>(swap_add >> 32);
-  wqe->atomic_v2.swap_add_low   = endian::to_be<uint32_t>(swap_add);
-  wqe->atomic_v2.compare_high   = endian::to_be<uint32_t>(compare >> 32);
-  wqe->atomic_v2.compare_low    = endian::to_be<uint32_t>(compare);
-
-  uint64_t* atomic_laddr = nonfetching_atomic;
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    atomic_laddr = wave_fetch_atomic;
-  }
-  wqe->atomic_v2.local_va = endian::to_be(reinterpret_cast<uintptr_t>(atomic_laddr));
-  wqe->atomic_v2.lkey     = get_atomic_lkey<Fetch>();
-
-  __scoped_atomic_store_n(&wqe->base.flags, wqe_flags, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
-
-  uint32_t cons = commit_sq<PostOptions>(my_sq_prod, num_wqes);
-
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    poll_cq_until(cons);
-    uint64_t ret = wave_fetch_atomic[0];
-    __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    fetching_atomic_freelist->push_back(wave_fetch_atomic);
-    return ret;
-  }
-}
-
-// precondition: called with all active lanes using different QPs
-__device__ inline __noinline__ void QueuePairIONIC::quiet_single() {
-  poll_cq_until(sq.pos);
 }
 
 __device__ __forceinline__ uint64_t QueuePairIONIC::cq_target() {
@@ -446,7 +312,7 @@ __device__ __forceinline__ bool QueuePairIONIC::poll_cq_once(uint64_t target) {
   return !((msn - static_cast<uint32_t>(target)) & 0x800000);
 }
 
-// precondition: called with all active lanes using different QPs
+// precondition: called by at most one active lane per QP (e.g. the group leader)
 template <typename PostOptions>
 __device__ __forceinline__ uint32_t QueuePairIONIC::reserve_sq(uint32_t num_wqes) {
   // reserve space for wqes in sq
@@ -470,7 +336,7 @@ __device__ __forceinline__ uint32_t QueuePairIONIC::reserve_sq(uint32_t num_wqes
   return my_sq_prod;
 }
 
-// precondition: called with all active lanes using different QPs
+// precondition: called by at most one active lane per QP (e.g. the group leader)
 template <typename PostOptions>
 __device__ __forceinline__ uint32_t QueuePairIONIC::commit_sq(uint32_t my_sq_prod,
                                                               uint32_t num_wqes) {
@@ -493,7 +359,7 @@ __device__ __forceinline__ uint32_t QueuePairIONIC::commit_sq(uint32_t my_sq_pro
   return dbprod;
 }
 
-// precondition: called with all active lanes using different QPs
+// precondition: called by at most one active lane per QP (e.g. the group leader)
 __device__ __forceinline__ void QueuePairIONIC::ring_doorbell(uint32_t pos) {
   /*
    * Notes on ionic doorbell ringing:
@@ -517,7 +383,7 @@ __device__ __forceinline__ void QueuePairIONIC::ring_doorbell(uint32_t pos) {
   __scoped_atomic_store_n(lane_sq_dbreg, dbval, __ATOMIC_RELEASE, __MEMORY_SCOPE_SYSTEM);
 }
 
-// precondition: called with all active lanes using different QPs
+// precondition: called by at most one active lane per QP (e.g. the group leader)
 __device__ inline void QueuePairIONIC::poll_cq_until(uint32_t cons) {
   volatile struct ionic_v1_cqe* cqe = &cq.buf[0];
   uint32_t qtf_be                   = cqe->qid_type_flags;
