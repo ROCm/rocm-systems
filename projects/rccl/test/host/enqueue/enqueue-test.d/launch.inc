@@ -86,6 +86,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_NothingTookTheEvent_EpilogueRecordsIt) {
 
 TEST_F(EnqueueMicrotest, AddonLaunch_KernelTookTheEvent_EpilogueSkipsTheRecord) {
   AddonComm ac;
+  SetParam("RCCL_FUSED_DONE_EVENT", 1);
   ScopedHook notCapturing(g_cudaGetCapturingGraph,
                           [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
                             if (graph) *graph = ncclCudaGraphNone(mode);
@@ -123,16 +124,16 @@ TEST_F(EnqueueMicrotest, AddonLaunch_LaunchFailed_RecordsNothingAndLeavesTheTag)
   EXPECT_EQ(0u, ac.c()->lastStreamTag);
 }
 
-// RCCL_ADDON_DONE_EVENT_ORDERING. The two cases below differ only in the param: a collective on a new
-// stream waits on doneEvent, offers it as the stop event, and advances lastStreamTag by default; when
-// disabled it does none of those.
+// RCCL_ADDON_DONE_EVENT_ORDERING controls the cross-stream wait and doneEvent record.
+// RCCL_FUSED_DONE_EVENT separately controls whether the prologue offers doneEvent as a stop event.
 namespace {
 hipStream_t const kAddonPrevStream = reinterpret_cast<hipStream_t>(0x9E5);
 }  // namespace
 
-TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDefault_StreamSwitchWaitsAndOffersTheEvent) {
+TEST_F(EnqueueMicrotest, AddonLaunch_FusedDoneEvent_StreamSwitchWaitsAndOffersTheEvent) {
   AddonComm ac;
   ac.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  SetParam("RCCL_FUSED_DONE_EVENT", 1);
   ScopedHook notCapturing(g_cudaGetCapturingGraph,
                           [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
                             if (graph) *graph = ncclCudaGraphNone(mode);
@@ -155,6 +156,38 @@ TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDefault_StreamSwitchWaitsA
   EXPECT_EQ(1, wait.calls);
   EXPECT_EQ(kAddonDoneEvent, stopEvent);
   EXPECT_EQ(0, record.calls);
+  EXPECT_EQ(ncclStreamTag(kAddonStream), ac.c()->lastStreamTag);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDefault_StreamSwitchWaitsAndRecordsTheEvent) {
+  AddonComm ac;
+  ac.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  ScopedHook notCapturing(g_cudaGetCapturingGraph,
+                          [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+                            if (graph) *graph = ncclCudaGraphNone(mode);
+                            return ncclSuccess;
+                          });
+  ScopedHook wait(g_hipStreamWaitEvent, [](hipStream_t stream, hipEvent_t event, unsigned int) {
+    EXPECT_EQ(kAddonStream, stream);
+    EXPECT_EQ(kAddonDoneEvent, event);
+    return hipSuccess;
+  });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t event, hipStream_t stream) {
+    EXPECT_EQ(kAddonDoneEvent, event);
+    EXPECT_EQ(kAddonStream, stream);
+    return hipSuccess;
+  });
+
+  hipEvent_t stopEvent = kAddonDoneEvent;  // poison
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
+    stopEvent = rcclTakeAddonStopEvent(ac.c());
+    return ncclSuccess;
+  }));
+
+  EXPECT_EQ(1, wait.calls);
+  EXPECT_EQ(nullptr, stopEvent);
+  EXPECT_EQ(1, record.calls);
   EXPECT_EQ(ncclStreamTag(kAddonStream), ac.c()->lastStreamTag);
 }
 
