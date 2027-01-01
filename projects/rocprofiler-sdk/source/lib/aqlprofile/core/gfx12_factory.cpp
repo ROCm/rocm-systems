@@ -43,6 +43,7 @@ public:
         Init(agent_info);
     }
     bool     IsGFX12() const override { return true; }
+    int      GetSQGAccumID() const override { return SQG_PERF_SEL_ACCUM_PREV; }
     uint32_t EncodeSpmBlockIndex(uint32_t inst_index,
                                  uint32_t sa_index,
                                  uint32_t wgp_index) const override

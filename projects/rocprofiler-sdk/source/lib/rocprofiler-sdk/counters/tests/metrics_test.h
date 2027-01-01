@@ -658,10 +658,9 @@ static const std::unordered_map<std::string, std::vector<std::vector<std::string
        "47",
        "<None>",
        "The cycles spent executing waves in the CUs. This value is reported per-SE "
-       "(aggregates of SIMD values) and is nondeterministic. Units are in quad-cycles (4 "
-       "cycles). Useful for determining how much time is spent executing wave code vs "
-       "overhead/waiting. Low cycle count relative to actual number of cycles processed by "
-       "the CU can indicate that the CU is stalling or is overloaded."},
+       "(aggregates of SIMD values) and is nondeterministic. Units are in (quad)cycles. On gfx1250 "
+       "the value is reported per WGP. Useful for determining how much time is spent executing wave "
+       "code vs overhead/waiting."},
       {"TCC_EA0_WRREQ_DRAM",
        "TCC",
        "103",
