@@ -213,19 +213,29 @@ constexpr uint32_t BYTES_PER_LANE_B128 = 16;
 // gfx1250 is wave32-only.
 constexpr uint32_t WARP_BYTES_B128 = 32 * BYTES_PER_LANE_B128;
 // The hot loop starts on a boundary of this many bytes of its alignment anchor. Measured on gfx1250: loads run up to
-// 1.3x faster from 256 than from 128 (512 gains nothing more), while stores run up to 19% slower from 256.
-template <AsyncDir DIR>
-constexpr size_t NATURAL_ALIGNMENT_BYTES = DIR == AsyncDir::Load ? 256 : 128;
+// 1.3x faster from 256 than from 128 (512 gains nothing more), and so do stores of WIDE_STORE_PEEL_MIN_BYTES or more,
+// up to 1.85x, while smaller stores run up to 6% slower from 256 and start from 128.
+constexpr uint32_t PEEL_ALIGNMENT_BYTES = 256;
+constexpr uint32_t SMALL_STORE_PEEL_ALIGNMENT_BYTES = 128;
+constexpr uint32_t WIDE_STORE_PEEL_MIN_BYTES = 2048;
+// Loads below this size skip the peel past the 16-byte boundary: the extra partial instruction costs more than the
+// alignment saves when there is little or no hot loop behind it.
+constexpr uint32_t LOAD_PEEL_MIN_BYTES = 1536;
 // Longest straight-line run of b128 instructions: the hot loop's unroll factor and the largest pipeline chunk.
 constexpr uint32_t MAX_RUN = 8;
 
 // N back-to-back full-warp b128 transfers from the per-lane pointers `g`/`l`, as straight-line code: every access
 // carries a compile-time immediate offset, so a run needs no per-access loop, branch or address math.
-template <AsyncDir DIR, CachePolicy cp, uint32_t N, uint32_t I = 0>
+//
+// The backend groups back-to-back memory instructions into hard clauses (s_clause), which the wave issues without
+// letting other waves' memory instructions in between. A nonzero CLAUSE caps them at CLAUSE instructions with an
+// empty asm statement, which ends a clause without emitting anything.
+template <AsyncDir DIR, CachePolicy cp, uint32_t N, uint32_t CLAUSE = 0, uint32_t I = 0>
 __device__ inline void issueRunStatic(const uint8_t* g, uint8_t* l) {
   if constexpr (I < N) {
     asyncCopyB128<DIR, cp, static_cast<int32_t>(I * WARP_BYTES_B128)>(g, l);
-    issueRunStatic<DIR, cp, N, I + 1>(g, l);
+    if constexpr (CLAUSE != 0 && I + 1 < N && (I + 1) % CLAUSE == 0) asm volatile("");
+    issueRunStatic<DIR, cp, N, CLAUSE, I + 1>(g, l);
   }
 }
 
@@ -233,27 +243,39 @@ __device__ inline void issueRunStatic(const uint8_t* g, uint8_t* l) {
 // Duff's device recast for the GPU: AMDGPU has no jump tables, and the structurizer turns a fall-through switch
 // into a chain of predicated blocks around every access, so the count is instead decomposed into power-of-two
 // straight-line runs -- one uniform scalar branch per bit.
-template <AsyncDir DIR, CachePolicy cp>
+template <AsyncDir DIR, CachePolicy cp, uint32_t CLAUSE = 0>
 __device__ inline void issueRunB128(const uint8_t*& g, uint8_t*& l, uint32_t count) {
   if (count & 8) {
-    issueRunStatic<DIR, cp, 8>(g, l);
+    issueRunStatic<DIR, cp, 8, CLAUSE>(g, l);
     g += 8 * WARP_BYTES_B128;
     l += 8 * WARP_BYTES_B128;
   }
   if (count & 4) {
-    issueRunStatic<DIR, cp, 4>(g, l);
+    issueRunStatic<DIR, cp, 4, CLAUSE>(g, l);
     g += 4 * WARP_BYTES_B128;
     l += 4 * WARP_BYTES_B128;
   }
   if (count & 2) {
-    issueRunStatic<DIR, cp, 2>(g, l);
+    issueRunStatic<DIR, cp, 2, CLAUSE>(g, l);
     g += 2 * WARP_BYTES_B128;
     l += 2 * WARP_BYTES_B128;
   }
   if (count & 1) {
-    issueRunStatic<DIR, cp, 1>(g, l);
+    issueRunStatic<DIR, cp, 1, CLAUSE>(g, l);
     g += WARP_BYTES_B128;
     l += WARP_BYTES_B128;
+  }
+}
+
+// `count` full-warp b128 transfers, advancing `g`/`l` past them: the sub-MAX_RUN remainder first, in hard clauses of
+// CLAUSE_REM, then whole runs in hard clauses of CLAUSE.
+template <AsyncDir DIR, CachePolicy cp, uint32_t CLAUSE = 0, uint32_t CLAUSE_REM = CLAUSE>
+__device__ inline void streamB128(const uint8_t*& g, uint8_t*& l, uint32_t count) {
+  issueRunB128<DIR, cp, CLAUSE_REM>(g, l, count % MAX_RUN);
+  for (uint32_t runs = count / MAX_RUN; runs != 0; --runs) {
+    issueRunStatic<DIR, cp, MAX_RUN, CLAUSE>(g, l);
+    g += MAX_RUN * WARP_BYTES_B128;
+    l += MAX_RUN * WARP_BYTES_B128;
   }
 }
 static_assert(MAX_RUN == 8, "issueRunB128 decomposes counts below 2 * MAX_RUN");
@@ -262,8 +284,11 @@ static_assert(MAX_RUN == 8, "issueRunB128 decomposes counts below 2 * MAX_RUN");
 // `global`, `lds`, and `sizeInBytes` arguments -- the per-lane work distribution is derived internally.
 //
 // The copy is split into three phases:
-//   1. Peel the leading bytes so the alignment ANCHOR (see below) reaches a NATURAL_ALIGNMENT_BYTES boundary: one
-//      b8 instruction up to the 16-byte boundary, then one partial b128 instruction up to the larger one.
+//   1. Peel the leading bytes so the alignment ANCHOR (see below) reaches its peel boundary: one b8 instruction up
+//      to the 16-byte boundary, then one partial b128 instruction up to PEEL_ALIGNMENT_BYTES (or, for stores below
+//      WIDE_STORE_PEEL_MIN_BYTES, SMALL_STORE_PEEL_ALIGNMENT_BYTES).  Loads below LOAD_PEEL_MIN_BYTES, and stores
+//      whose two sides disagree mod 4, stop at the 16-byte boundary: there the second peel instruction ran slower
+//      than the misaligned stream it avoids.
 //   2. Stream full-warp b128 instructions (warpSize * 16 bytes each), MAX_RUN per iteration with immediate
 //      offsets; the sub-MAX_RUN remainder is dispatched up front through issueRunB128 (Duff's device).
 //   3. Drain the tail (< warpSize * 16 bytes) with one partial b128 instruction and one b8 instruction.
@@ -282,55 +307,87 @@ template <AsyncDir DIR, CachePolicy cp, bool Aligned = false>
 __device__ inline void warpAsyncCopy(const uint8_t* global, uint8_t* lds, size_t sizeInBytes) {
   global = uniform(global);
   lds = uniform(lds);
-  sizeInBytes = uniform(static_cast<uint64_t>(sizeInBytes));
+  // The bookkeeping is 32-bit: the copy fits in LDS, and 64-bit compares have no scalar form, so they would run
+  // on the VALU ahead of every call's first instruction. Only the low bits of each address matter for alignment.
+  const uint32_t size = uniform(static_cast<uint32_t>(sizeInBytes));
   const uint32_t lane = __lane_id();
-  size_t offset = 0;
+  uint32_t offset = 0;
+  const uint32_t globalLo = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(global));
+  const uint32_t ldsLo = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lds));
+  const uint32_t skew = Aligned ? 0 : (globalLo - ldsLo) & (BYTES_PER_LANE_B128 - 1);
 
+  // Each step below sits behind a scalar branch on its uniform count, so a call skips the steps it does not need
+  // instead of masking every lane off.  The empty asm statement opening each branch body keeps the compiler from
+  // folding the uniform test into the lane mask (`head != 0 && lane < head` is just `lane < head`), which would
+  // trade the scalar branch for a VALU compare the SALU must wait on.  These calls are issue-bound at small sizes.
   if constexpr (!Aligned) {
-    const uintptr_t skew = ((uintptr_t)global - (uintptr_t)lds) & (BYTES_PER_LANE_B128 - 1);
-    const uintptr_t anchor = (DIR == AsyncDir::Load && (skew & 3)) ? (uintptr_t)lds : (uintptr_t)global;
+    const uint32_t anchor = (DIR == AsyncDir::Load && (skew & 3)) ? ldsLo : globalLo;
+    uint32_t alignMask = PEEL_ALIGNMENT_BYTES - 1;
+    if (DIR == AsyncDir::Store && size < WIDE_STORE_PEEL_MIN_BYTES) alignMask = SMALL_STORE_PEEL_ALIGNMENT_BYTES - 1;
+    if (DIR == AsyncDir::Load ? size < LOAD_PEEL_MIN_BYTES : (skew & 3) != 0) alignMask = BYTES_PER_LANE_B128 - 1;
+    static_assert(PEEL_ALIGNMENT_BYTES <= WARP_BYTES_B128, "the peel is a single partial-warp instruction");
 
     // Phase 1a: bytes up to the anchor's next 16-byte boundary, one byte per lane.
-    size_t head = (BYTES_PER_LANE_B128 - (anchor & (BYTES_PER_LANE_B128 - 1))) & (BYTES_PER_LANE_B128 - 1);
-    if (head > sizeInBytes) head = sizeInBytes;
-    if (lane < head) asyncCopyB8<DIR, cp>(global + lane, lds + lane);
-    offset = head;
-
-    // Phase 1b: whole 16-byte chunks up to the anchor's next NATURAL_ALIGNMENT_BYTES boundary (fewer than a warp),
-    // one per lane.
-    constexpr size_t ALIGNMENT = NATURAL_ALIGNMENT_BYTES<DIR>;
-    static_assert(ALIGNMENT <= WARP_BYTES_B128, "the peel is a single partial-warp instruction");
-    size_t peelChunks =
-      ((ALIGNMENT - ((anchor + offset) & (ALIGNMENT - 1))) & (ALIGNMENT - 1)) / BYTES_PER_LANE_B128;
-    const size_t availChunks = (sizeInBytes - offset) / BYTES_PER_LANE_B128;
-    if (peelChunks > availChunks) peelChunks = availChunks;
-    if (lane < peelChunks) {
-      const size_t laneOff = offset + lane * BYTES_PER_LANE_B128;
-      asyncCopyB128<DIR, cp>(global + laneOff, lds + laneOff);
+    uint32_t head = -anchor & (BYTES_PER_LANE_B128 - 1);
+    if (head > size) head = size;
+    if ((anchor & (BYTES_PER_LANE_B128 - 1)) != 0) {
+      asm volatile("");
+      if (lane < head) asyncCopyB8<DIR, cp>(global + lane, lds + lane);
+      offset = head;
     }
-    offset += peelChunks * BYTES_PER_LANE_B128;
+
+    // Phase 1b: whole 16-byte chunks up to the anchor's peel boundary (fewer than a warp), one per lane.
+    uint32_t peelChunks = (-(anchor + offset) & alignMask) / BYTES_PER_LANE_B128;
+    const uint32_t availChunks = (size - offset) / BYTES_PER_LANE_B128;
+    if (peelChunks > availChunks) peelChunks = availChunks;
+    if (peelChunks != 0) {
+      asm volatile("");
+      if (lane < peelChunks) {
+        const uint32_t laneOff = offset + lane * BYTES_PER_LANE_B128;
+        asyncCopyB128<DIR, cp>(global + laneOff, lds + laneOff);
+      }
+      offset += peelChunks * BYTES_PER_LANE_B128;
+    }
   }
 
-  // Phase 2: full-warp b128 instructions.  Remainder run first (Duff's device), then whole MAX_RUN runs.
-  const size_t laneByte = (size_t)lane * BYTES_PER_LANE_B128;
+  // Phase 2: full-warp b128 instructions.  Remainder run first (Duff's device), then whole MAX_RUN runs.  Loads are
+  // fastest with full-run hard clauses.  Stores whose sides agree mod 8 issue the remainder in clauses of 4 and whole
+  // runs in clauses of 2, and other stores in clauses of 1: on gfx1250, clustering a whole run of stores ran up to
+  // 23% slower with many stores queued, while a short remainder gains from it (and, unclustered, stores whose sides
+  // agree ran 5% slower).
+  const uint32_t laneByte = lane * BYTES_PER_LANE_B128;
   const uint8_t* g = global + offset + laneByte;
   uint8_t* l = lds + offset + laneByte;
-  const size_t fullInstrs = (sizeInBytes - offset) / WARP_BYTES_B128;
-  issueRunB128<DIR, cp>(g, l, static_cast<uint32_t>(fullInstrs % MAX_RUN));
-  for (size_t runs = fullInstrs / MAX_RUN; runs != 0; --runs) {
-    issueRunStatic<DIR, cp, MAX_RUN>(g, l);
-    g += MAX_RUN * WARP_BYTES_B128;
-    l += MAX_RUN * WARP_BYTES_B128;
+  const uint32_t fullInstrs = (size - offset) / WARP_BYTES_B128;
+  if (fullInstrs != 0) {
+    asm volatile("");
+    if constexpr (DIR == AsyncDir::Load) {
+      streamB128<DIR, cp>(g, l, fullInstrs);
+    } else if (Aligned || (skew & 7) == 0) {
+      streamB128<DIR, cp, 2, 4>(g, l, fullInstrs);
+    } else {
+      streamB128<DIR, cp, 1>(g, l, fullInstrs);
+    }
   }
   offset += fullInstrs * WARP_BYTES_B128;
 
-  // Phase 3a: the remaining whole 16-byte chunks (< warpSize of them), one per leading lane.
-  const size_t tailChunks = (sizeInBytes - offset) / BYTES_PER_LANE_B128;
-  if (lane < tailChunks) asyncCopyB128<DIR, cp>(g, l);
-  offset += tailChunks * BYTES_PER_LANE_B128;
+  const uint32_t rest = size - offset;
+  if (rest != 0) {
+    // Phase 3a: the remaining whole 16-byte chunks (< warpSize of them), one per leading lane.
+    const uint32_t tailChunks = rest / BYTES_PER_LANE_B128;
+    if (tailChunks != 0) {
+      asm volatile("");
+      if (lane < tailChunks) asyncCopyB128<DIR, cp>(g, l);
+    }
+    offset += tailChunks * BYTES_PER_LANE_B128;
 
-  // Phase 3b: the final 0..15 bytes, one byte per lane.
-  if (lane < sizeInBytes - offset) asyncCopyB8<DIR, cp>(global + offset + lane, lds + offset + lane);
+    // Phase 3b: the final 0..15 bytes, one byte per lane.
+    const uint32_t tailBytes = rest & (BYTES_PER_LANE_B128 - 1);
+    if (tailBytes != 0) {
+      asm volatile("");
+      if (lane < tailBytes) asyncCopyB8<DIR, cp>(global + offset + lane, lds + offset + lane);
+    }
+  }
 }
 
 // Wait until at most N async ops are outstanding.  ASYNCcnt counts loads and stores together, and they retire in
