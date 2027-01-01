@@ -136,6 +136,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `ROCPROFSYS_USE_CODE_COVERAGE` off, and code coverage taking quadratic time to finalize
   at exit. Registering a source no longer allocates an entry in every per-thread slot,
   and finalization no longer scans the registered sources linearly for each entry.
+- Fixed Perfetto traces from different nodes not lining up when they are loaded together.
+  Perfetto now shows each node as a separate machine and aligns the traces by wall-clock
+  time. This needs Perfetto v58.0 or later.
+- Fixed the process start time being 0 in the rocpd output.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3.0
 

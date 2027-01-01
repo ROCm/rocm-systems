@@ -44,6 +44,17 @@ now_ns() noexcept
 }
 }  // namespace rocprofsys::inline common::clocks::timeline
 
+namespace rocprofsys::inline common::clocks::realtime
+{
+/// Wall-clock time in nanoseconds since the Unix epoch (`CLOCK_REALTIME`); zero if the
+/// clock fails. It can jump when the system time is adjusted.
+[[nodiscard]] inline std::uint64_t
+now_ns() noexcept
+{
+    return static_cast<std::uint64_t>(detail::read(CLOCK_REALTIME).count());
+}
+}  // namespace rocprofsys::inline common::clocks::realtime
+
 namespace rocprofsys::inline common::clocks::thread_cpu
 {
 /// CPU time used so far by the calling thread (`CLOCK_THREAD_CPUTIME_ID`); zero if

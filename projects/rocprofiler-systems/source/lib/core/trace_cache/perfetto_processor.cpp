@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <fmt/format.h>
 #include <functional>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -34,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -460,12 +462,27 @@ perfetto_processor_t::prepare_for_processing()
     // Tag this parser thread's emissions with our pid so the cached interceptor
     // TLS keys them correctly.
     core::set_emitting_pid(static_cast<int>(m_process_id));
+
+    // The clock snapshot must be the first packet: after Perfetto converts a timestamp of
+    // this machine, a later snapshot no longer aligns it with other machines.
+    // Process start always stores a non-zero wall-clock reading, and a metadata file
+    // without one does not load.
+    const auto process = m_metadata.get_process_info();
+    if(process.start_realtime_ns == 0)
+    {
+        throw std::logic_error(fmt::format(
+            "pid {}: the process metadata has no wall-clock reading", process.pid));
+    }
+    core::perfetto::emit_clock_snapshot_packet(process.start_timeline_ns,
+                                               process.start_realtime_ns);
+
     // Emit the per-pid ProcessTrack descriptor up front so every per-pid
     // sink carries it (and so single_file concat shows the cached pid as
     // its own process, not the post-processing OS pid).
     core::perfetto::ensure_synthetic_process_track_emitted(
         static_cast<int>(m_process_id));
     core::perfetto::emit_system_info_packet(node_info::get_instance());
+
     m_counters.build(
         m_metadata.get_counter_schemas(),
         [](const collection::counter_schema&, const collection::column_spec& column) {

@@ -376,6 +376,13 @@ this file.
    trace in the latest version of [Perfetto](http://ui.perfetto.dev), then try using
    [Perfetto UI v46.0](https://ui.perfetto.dev/v46.0-35b3d9845/#!/).
 
+.. note::
+   To view traces from different nodes on one timeline, open them together with
+   **Open multiple trace files** in the Perfetto UI. This needs Perfetto v58.0 or later:
+   earlier versions can open the traces together, but show them misaligned without an
+   error. The traces are aligned by wall-clock time, so the clocks of the nodes must be
+   synchronized, for example with NTP.
+
 **Figure 1:** Visualization of a performance graph in Perfetto
 
 .. image:: ../data/rocprof-sys-perfetto.png

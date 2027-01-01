@@ -5,12 +5,19 @@
 #include "core/perfetto/engine_impl.hpp"
 #include <cstdint>
 
+#include "common/md5sum.hpp"
 #include "core/config.hpp"
+#include "core/node_info.hpp"
 #include "core/perfetto/category_registry.hpp"
 #include "logger/debug.hpp"
 
+#include <perfetto.h>
+
 #include <atomic>
+#include <charconv>
+#include <cstddef>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -152,7 +159,43 @@ make_tracing_error_callback()
 }
 
 std::once_flag g_sdk_init_flag;
+
+// First 64 bits of the MD5 digest of both strings. All processes of one node must get the
+// same machine ID, and std::hash does not guarantee equal results in different processes.
+std::uint64_t
+machine_hash(const std::string& host_id, const std::string& pid_namespace)
+{
+    constexpr std::size_t k_hex_digits = 16;
+    constexpr int         k_hex_base   = 16;
+
+    const auto    digest = md5sum{ host_id, pid_namespace }.hexdigest();
+    std::uint64_t hash   = 0;
+    std::from_chars(digest.data(), digest.data() + k_hex_digits, hash, k_hex_base);
+    return hash;
+}
 }  // namespace
+
+std::uint32_t
+perfetto_machine_id(std::uint64_t machine_hash)
+{
+    // TracePacket.machine_id has 32 bits: keep the low 32 bits of the hash
+    const auto low_bits = static_cast<std::uint32_t>(machine_hash);
+    return low_bits == 0 ? k_fallback_machine_id : low_bits;
+}
+
+// The engine appends the machine ID to packets that are already serialized, so it needs
+// the machine ID serialized too. Written by hand, the bytes would hard-code the field
+// number and the wire type, and asserts would have to check them against the SDK.
+// Instead, the SDK's own encoder writes the bytes from its TracePacket definition. A
+// TracePacket that holds only machine_id serializes to exactly these bytes.
+std::vector<char>
+serialize_machine_id(std::uint32_t machine_id)
+{
+    protozero::HeapBuffered<::perfetto::protos::pbzero::TracePacket> packet;
+    packet->set_machine_id(machine_id);
+    const auto bytes = packet.SerializeAsArray();
+    return { bytes.begin(), bytes.end() };
+}
 
 engine_config
 build_engine_config_from_settings()
@@ -197,6 +240,11 @@ build_engine_config_from_settings()
 
     out.suppress_sdk_log_output =
         !config::output_filtering::is_log_output_enabled_for_current_mpi_rank();
+
+    const auto& node = node_info::get_instance();
+    // Without a boot ID, the host name still tells the nodes of a cluster apart.
+    const auto& host_id = node.boot_id.empty() ? node.node_name : node.boot_id;
+    out.machine_id      = perfetto_machine_id(machine_hash(host_id, node.pid_namespace));
 
     return out;
 }

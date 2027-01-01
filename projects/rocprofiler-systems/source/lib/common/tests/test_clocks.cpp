@@ -13,6 +13,7 @@
 namespace
 {
 namespace detail     = rocprofsys::common::clocks::detail;
+namespace realtime   = rocprofsys::common::clocks::realtime;
 namespace thread_cpu = rocprofsys::common::clocks::thread_cpu;
 namespace timeline   = rocprofsys::common::clocks::timeline;
 
@@ -60,6 +61,15 @@ TEST(timeline_clock_test, reads_the_timeline_clock)
     const auto after_ns  = read_boottime_ns();
     EXPECT_LE(before_ns, now_ns);
     EXPECT_LE(now_ns, after_ns);
+}
+
+TEST(realtime_clock_test, reads_the_wall_clock)
+{
+    const auto before = std::chrono::system_clock::now().time_since_epoch();
+    const auto now    = std::chrono::nanoseconds{ realtime::now_ns() };
+    const auto after  = std::chrono::system_clock::now().time_since_epoch();
+    EXPECT_LE(before, now);
+    EXPECT_LE(now, after);
 }
 
 TEST(thread_cpu_test, never_decreases)
