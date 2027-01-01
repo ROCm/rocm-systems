@@ -7120,6 +7120,36 @@ int SimulatedKfd::get_process_apertures_ioctl(void *arg) {
 }
 
 kfd_process_device_apertures SimulatedKfd::gpu_apertures(uint32_t ordinal) const {
+  const bool cdna5 =
+      ordinal < gpus_.size() && gpus_[ordinal].soc->arch() == rocjitsu::IsaFamily::Cdna5;
+  // The GPUVM aperture is the lower half of the GPU VA around the hole
+  // (AMDGPU_GMC_HOLE_START), whose exclusive end AMDGPU_INFO_DEV_INFO reports
+  // too. Both take its width from the published target version; a driver
+  // without a published topology has only the SOC architecture. rocjitsu maps
+  // GPU VAs directly to host pointers, so it also covers the host addresses
+  // accepted by the runtime.
+  const bool va57 = ordinal < gpu_infos_.size()
+                        ? kmd::gpu_translates_57_bit_va(gpu_infos_[ordinal].gfx_target_version)
+                        : cdna5;
+  const uint64_t gpuvm_limit = kmd::gpuvm_low_half_end(va57) - 1;
+  if (cdna5) {
+    // Mirrors kfd_init_apertures_v12() (amdkfd/kfd_flat_memory.c) with the GC 12.1
+    // windows. Globally addressable scratch puts the lane id in bits 52 and up of
+    // a generic private pointer, and dbgapi derives the address-space tag bits
+    // from these limits, so the private limit has to cover them. Every GPU
+    // reports the same windows.
+    const auto &windows = amdgpu::kGc121ShaderApertures;
+    return {
+        .lds_base = windows.shared_base,
+        .lds_limit = windows.shared_limit,
+        .scratch_base = windows.private_base,
+        .scratch_limit = windows.private_limit,
+        .gpuvm_base = 0x10000ULL,
+        .gpuvm_limit = gpuvm_limit,
+        .gpu_id = gpus_[ordinal].gpu_id,
+        .pad = 0,
+    };
+  }
   // GFX10 SH_MEM_BASES represents each aperture by its high 16-bit tag.
   const bool gfx10 =
       ordinal < gpus_.size() && (gpus_[ordinal].soc->arch() == rocjitsu::IsaFamily::Rdna1 ||
@@ -7132,10 +7162,8 @@ kfd_process_device_apertures SimulatedKfd::gpu_apertures(uint32_t ordinal) const
       .lds_limit = lds_base + 0xFFFFFFFFULL,
       .scratch_base = scratch_base,
       .scratch_limit = scratch_base + 0xFFFFFFFFULL,
-      // rocjitsu maps GPU VAs directly to host pointers, so the aperture must
-      // cover the host addresses accepted by the runtime.
       .gpuvm_base = 0x10000ULL,
-      .gpuvm_limit = 0x7FFFFFFFFFFFULL,
+      .gpuvm_limit = gpuvm_limit,
       .gpu_id = ordinal < gpus_.size() ? gpus_[ordinal].gpu_id : 0,
       .pad = 0,
   };

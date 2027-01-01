@@ -312,6 +312,61 @@ TEST_F(Pm4PacketProcessorTest, ShadowLoadRejectsOffsetPastThe48BitAperture) {
   EXPECT_EQ(service(), Pm4TestStatus::Faulted);
 }
 
+// GC 12.1 VAs are 57 bits: DRM's lower half continues past bit 47, and a packet address with
+// bit 56 set names the canonical upper half. An indexed load can also name that half by its
+// full canonical address.
+TEST_F(Pm4PacketProcessorTest, Gfx1250RegisterLoadsUseThe57BitDrmVaSplit) {
+  context.arch = rocjitsu::IsaFamily::Cdna5;
+  constexpr uint64_t lower = 0x0000'8000'1234'0000;
+  constexpr uint64_t upper = 0x0100'0000'5678'0000;
+  constexpr uint64_t canonical = 0xff00'0000'5678'0000;
+  memory->aliases = {lower, canonical};
+  for (uint32_t i = 0; i < 4; ++i) {
+    memory->store(i * 4, 70 + i);
+  }
+  const std::array<uint32_t, 20> packets{
+      0xc0035f00, uint32_t(lower),     uint32_t(lower >> 32),     2, 1, // LOAD_SH_REG
+      0xc0036300, uint32_t(lower),     uint32_t(lower >> 32),     4, 1, // LOAD_SH_REG_INDEX
+      0xc0036300, uint32_t(upper),     uint32_t(upper >> 32),     5, 1, // LOAD_SH_REG_INDEX
+      0xc0036300, uint32_t(canonical), uint32_t(canonical >> 32), 6, 1, // LOAD_SH_REG_INDEX
+  };
+  submit(packets);
+  ASSERT_EQ(service(), Pm4TestStatus::Ready);
+  EXPECT_EQ(queue.commands.sh_registers[2], 72u);
+  EXPECT_EQ(queue.commands.sh_registers[4], 70u);
+  EXPECT_EQ(queue.commands.sh_registers[5], 70u);
+  EXPECT_EQ(queue.commands.sh_registers[6], 70u);
+}
+
+TEST_F(Pm4PacketProcessorTest, Gfx1250RegisterLoadReadsAcrossThe57BitDrmVaSplit) {
+  context.arch = rocjitsu::IsaFamily::Cdna5;
+  constexpr uint64_t split = uint64_t{1} << 56;
+  memory->aliases = {split - FlatMemory::kSize, 0xff00'0000'0000'0000};
+  memory->store<uint32_t>(FlatMemory::kSize - 4, 55);
+  memory->store<uint32_t>(0, 66);
+  // The indexed load starts in the last lower-half dword and ends in the canonical upper half.
+  const std::array<uint32_t, 5> packet{0xc0036300, 0xfffffffc, 0x00ffffff, 2, 2};
+  submit(packet);
+  ASSERT_EQ(service(), Pm4TestStatus::Ready);
+  EXPECT_EQ(queue.commands.sh_registers[2], 55u);
+  EXPECT_EQ(queue.commands.sh_registers[3], 66u);
+}
+
+TEST_F(Pm4PacketProcessorTest, Gfx1250RegisterLoadRejectsReadPastThe57BitVaEnd) {
+  context.arch = rocjitsu::IsaFamily::Cdna5;
+  // Raw address 2^57 - 4 is the last dword of the canonical upper half.
+  memory->aliases = {0xffff'ffff'ffff'fffc};
+  memory->store<uint32_t>(0, 55);
+  const std::array<uint32_t, 5> last_dword{0xc0036300, 0xfffffffc, 0x01ffffff, 2, 1};
+  submit(last_dword);
+  ASSERT_EQ(service(), Pm4TestStatus::Ready);
+  EXPECT_EQ(queue.commands.sh_registers[2], 55u);
+  const std::array<uint32_t, 5> past_end{0xc0036300, 0xfffffffc, 0x01ffffff, 3, 2};
+  submit(past_end);
+  EXPECT_EQ(service(), Pm4TestStatus::Faulted);
+  EXPECT_EQ(queue.commands.sh_registers[3], 0u);
+}
+
 class Pm4PredExecTest : public Pm4PacketProcessorTest,
                         public ::testing::WithParamInterface<rocjitsu::IsaFamily> {};
 

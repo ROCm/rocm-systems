@@ -5876,6 +5876,21 @@ TEST(GpuDeviceShaderApertures, ProgramsGfx1250GuestRegistersByVmid) {
               4);
     return std::bit_cast<uint32_t>(raw);
   };
+  // A guest bank whose SH_MEM_BASES is zero disables both GC 12.1 default apertures.
+  write_register(0x0900, 3u << 4);
+  write_register(0x09e4, 0);
+  write_register(0x09e3, 0);
+  auto *disabled_wave = cu->dispatch_wf_at(/*wf_id=*/0, /*wg_id=*/0, /*pc=*/0,
+                                           /*num_sgprs=*/104, /*num_vgprs=*/32);
+  ASSERT_NE(disabled_wave, nullptr);
+  const auto &defaults = rocjitsu::amdgpu::kGc121ShaderApertures;
+  ASSERT_EQ(disabled_wave->shared_aperture_base(), defaults.shared_base);
+  ASSERT_EQ(disabled_wave->private_aperture_base(), defaults.private_base);
+  disabled_wave->set_process_id(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  EXPECT_EQ(disabled_wave->shared_aperture_base(), 0u);
+  EXPECT_EQ(disabled_wave->private_aperture_base(), 0u);
+  disabled_wave->halt();
+
   constexpr uint32_t kVmid3Bases = 0x20001000;
   constexpr uint32_t kVmid4Bases = 0x30001400;
   write_register(0x0900, 3u << 4); // GRBM_GFX_CNTL.VMID

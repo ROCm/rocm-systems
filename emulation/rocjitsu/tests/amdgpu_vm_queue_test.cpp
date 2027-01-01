@@ -2284,17 +2284,44 @@ TEST(Pm4DispatchTest, OverlappingScratchQueuesSerializeAndPreserveContents) {
 }
 
 TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
-  for (const auto *arch : {"rdna1", "rdna2", "rdna3", "rdna3_5", "rdna4"}) {
+  class EntryPcProbe final : public ExecutionPlugin {
+  public:
+    EntryPcProbe() : ExecutionPlugin("entry_pc_probe") {}
+    void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) override {
+      std::lock_guard lock(mutex_);
+      entry_pcs.push_back(wf.pc);
+    }
+    std::vector<uint64_t> entry_pcs;
+
+  private:
+    std::mutex mutex_;
+  };
+  // GC 12.1 addresses are 57 bits, so gfx1250 places its code and scratch past bit 47 and in
+  // the canonical upper half. RDNA4 is GC 12.0, whose upper half is still the 48-bit one.
+  constexpr std::pair<const char *, uint64_t> kTargets[] = {
+      {"rdna1", 0},
+      {"rdna2", 0},
+      {"rdna3", 0},
+      {"rdna3_5", 0},
+      {"rdna4", 0},
+      {"rdna4", 0xffff'8000'0000'0000ULL},
+      {"cdna5", uint64_t{1} << 47},
+      {"cdna5", 0xff00'0000'0000'0000ULL},
+  };
+  for (const auto &[arch, va_base] : kTargets) {
     SCOPED_TRACE(arch);
+    SCOPED_TRACE(va_base);
     const bool legacy = std::string_view(arch) == "rdna1" || std::string_view(arch) == "rdna2";
+    const bool cdna5 = std::string_view(arch) == "cdna5";
     for (uint32_t wave_size : {32u, 64u}) {
       for (uint32_t units : {1u, 0x8001u}) {
-        if (units > 1 && std::string_view(arch) != "rdna4") {
+        if ((units > 1 && std::string_view(arch) != "rdna4") || (cdna5 && wave_size == 64)) {
           continue;
         }
         SCOPED_TRACE(wave_size);
         SCOPED_TRACE(units);
-        constexpr uint64_t code = 0x8000, ib = 0x4000, scratch = 0x10000;
+        const uint64_t code = va_base + 0x8000, scratch = va_base + 0x10000;
+        constexpr uint64_t ib = 0x4000;
         constexpr uint32_t pid = 7;
         const uint32_t wave_bytes = units * (legacy ? 1024 : 256);
         KfdProcess process(pid);
@@ -2315,6 +2342,9 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
                   .mutation_epoch = process.page_table_mutation_epoch()});
         ASSERT_TRUE(address_space);
         auto *snapshots = f.capture_halts();
+        auto probe = std::make_unique<EntryPcProbe>();
+        auto *observed = probe.get();
+        ASSERT_TRUE(f.plugin_group_->add(std::move(probe)));
         amdgpu::ComputeQueueConfig queue;
         queue.address_space = address_space;
         queue.queue_id = 71;
@@ -2341,14 +2371,17 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
         };
         packet(amdgpu::Pm4Opcode::SetShReg,
                {amdgpu::kPm4ComputeNumThreadX, wave_size * 2 + 2, 1, 1});
-        packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmLo, uint32_t(code >> 8), 0});
+        // The high registers hold address bits 56:40 on GC 12.1 and 47:40 before it.
+        const uint32_t address_hi_mask = cdna5 ? 0x1ffff : 0xff;
+        packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmLo, uint32_t(code >> 8),
+                                             uint32_t(code >> 40) & address_hi_mask});
         if (legacy) {
           packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1u | (2u << 1)});
           packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeUserData0, uint32_t(scratch), 0});
         } else {
           packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1});
-          packet(amdgpu::Pm4Opcode::SetShReg,
-                 {amdgpu::kPm4ComputeScratchLo, uint32_t(scratch >> 8), 0});
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeScratchLo, uint32_t(scratch >> 8),
+                                               uint32_t(scratch >> 40) & address_hi_mask});
         }
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeTmpringSize, 3u | (units << 12)});
         packet(amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (wave_size == 32 ? 1u << 15 : 0)});
@@ -2367,6 +2400,9 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
         ASSERT_TRUE(completed);
         ASSERT_TRUE(succeeded);
         ASSERT_EQ(snapshots->snapshots().size(), 3u);
+        // DRM instruction fetch sign-extends the PC itself, so only the starting PC shows
+        // whether the program address was decoded to its canonical form.
+        EXPECT_EQ(observed->entry_pcs, std::vector<uint64_t>(3, code));
         std::vector<uint64_t> bases;
         for (const auto &wave : snapshots->snapshots()) {
           EXPECT_EQ(wave.scratch_lane_size, wave_bytes / wave_size);

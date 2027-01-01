@@ -42,6 +42,11 @@ bool checkpoint_cu_owned_lds(rocjitsu::IsaFamily arch) {
          arch != rocjitsu::IsaFamily::Rv32i && arch != rocjitsu::IsaFamily::Rv64i;
 }
 
+amdgpu::ShaderApertures wave_apertures(const amdgpu::Wavefront &wave) {
+  return {wave.shared_aperture_base(), wave.shared_aperture_limit(), wave.private_aperture_base(),
+          wave.private_aperture_limit()};
+}
+
 flatbuffers::Optional<fb::GraphicsWait> graphics_wait(const amdgpu::Wavefront &wave) {
   if (!amdgpu::has_typed_export_waits(wave.cu().arch())) {
     return flatbuffers::nullopt;
@@ -597,6 +602,13 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           return emit_error.emit() << "Cannot checkpoint GWS resource state: the shared table "
                                       "is not part of the checkpoint format";
         }
+        // Restore rebuilds each CDNA5 compute unit with the GC 12.1 apertures and
+        // launches its waves from them.
+        const bool cdna5 = cu->arch() == rocjitsu::IsaFamily::Cdna5;
+        if (cdna5 && cu->launch_apertures() != amdgpu::kGc121ShaderApertures) {
+          return emit_error.emit() << "Cannot checkpoint " << cu->name()
+                                   << ": CDNA5 checkpoints restore only the GC 12.1 apertures";
+        }
         const bool gfx10 = Gfx10CheckpointResources::supported(*cu);
         flatbuffers::Offset<fb::Gfx10CuResources> cu_resources;
         flatbuffers::Offset<fb::Gfx10CuScheduling> cu_scheduling;
@@ -656,6 +668,11 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
                           access->cache_namespace().address_space != w->address_space()))) {
             return emit_error.emit() << "Cannot checkpoint a resident wave with an "
                                         "external or stale address space";
+          }
+          if (cdna5 &&
+              (w->use_wave_apertures() || wave_apertures(*w) != amdgpu::kGc121ShaderApertures)) {
+            return emit_error.emit() << "Cannot checkpoint " << cu->name() << " wf" << w->wf_id()
+                                     << ": CDNA5 checkpoints restore only the GC 12.1 apertures";
           }
 
           // A mid-handler checkpoint also needs the interrupted EXEC, any pending

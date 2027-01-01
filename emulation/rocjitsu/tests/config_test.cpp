@@ -5715,6 +5715,70 @@ TEST(CheckpointTest, RoundTripsScratchIdsOfCusWithFewerWaveSlots) {
   EXPECT_EQ(actual.waves_per_se, expected.waves_per_se);
 }
 
+// Restore rebuilds each CDNA5 compute unit with the GC 12.1 apertures and launches
+// its waves from them, so a checkpoint refuses any other aperture state.
+TEST(CheckpointTest, RefusesCdna5AperturesThatRestoreCannotRebuild) {
+  config::LoadedConfig source;
+  ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1250_mi455x.json", source));
+  auto *cu = source.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  test::ScopedTempFile checkpoint_file;
+  ASSERT_TRUE(checkpoint_file.initialize("rocjitsu-cdna5-apertures-checkpoint-"));
+  std::vector<std::string> diagnostics;
+  auto sink = [&](std::string_view message) { diagnostics.emplace_back(message); };
+  util::DiagnosticEmitter emit_error(sink);
+  const auto save = [&] {
+    return config::save_checkpoint(checkpoint_file.path(), *source.soc(), 0, source.engine_config,
+                                   source.cpu_dispatch_threads, emit_error);
+  };
+  constexpr std::string_view kRefusal = ": CDNA5 checkpoints restore only the GC 12.1 apertures";
+  const auto &gc121 = amdgpu::kGc121ShaderApertures;
+  const std::string cu_refusal = std::format("Cannot checkpoint {}{}", cu->name(), kRefusal);
+
+  // An explicitly disabled compute unit would come back with both apertures enabled.
+  cu->set_apertures(0, 0, 0, 0);
+  auto *wave = cu->dispatch_wf(0, 0, 32, 8);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_TRUE(save().failed());
+  ASSERT_EQ(diagnostics.size(), 1u);
+  EXPECT_EQ(diagnostics.back(), cu_refusal);
+
+  // So would the wave that launched while they were disabled.
+  cu->set_apertures(gc121.shared_base, gc121.shared_limit, gc121.private_base, gc121.private_limit);
+  const std::string wave_refusal =
+      std::format("Cannot checkpoint {} wf{}{}", cu->name(), wave->wf_id(), kRefusal);
+  EXPECT_TRUE(save().failed());
+  ASSERT_EQ(diagnostics.size(), 2u);
+  EXPECT_EQ(diagnostics.back(), wave_refusal);
+
+  // Restore launches the wave from the compute unit, dropping its own apertures.
+  wave->set_apertures(gc121.shared_base, gc121.shared_limit, gc121.private_base,
+                      gc121.private_limit, /*override_launch=*/true);
+  EXPECT_TRUE(save().failed());
+  ASSERT_EQ(diagnostics.size(), 3u);
+  EXPECT_EQ(diagnostics.back(), wave_refusal);
+
+  // Restore would also widen a shortened window back to its GC 12.1 size.
+  constexpr uint64_t kShortWindowBytes = 64 * 1024;
+  wave->set_apertures(gc121.shared_base, gc121.shared_limit, gc121.private_base,
+                      gc121.private_limit, /*override_launch=*/false);
+  cu->set_apertures(gc121.shared_base, gc121.shared_base + kShortWindowBytes - 1,
+                    gc121.private_base, gc121.private_limit);
+  EXPECT_TRUE(save().failed());
+  ASSERT_EQ(diagnostics.size(), 4u);
+  EXPECT_EQ(diagnostics.back(), cu_refusal);
+  cu->set_apertures(gc121.shared_base, gc121.shared_limit, gc121.private_base, gc121.private_limit);
+  wave->set_apertures(gc121.shared_base, gc121.shared_limit, gc121.private_base,
+                      gc121.private_base + kShortWindowBytes - 1, /*override_launch=*/false);
+  EXPECT_TRUE(save().failed());
+  ASSERT_EQ(diagnostics.size(), 5u);
+  EXPECT_EQ(diagnostics.back(), wave_refusal);
+
+  wave->set_apertures(gc121.shared_base, gc121.shared_limit, gc121.private_base,
+                      gc121.private_limit, /*override_launch=*/false);
+  EXPECT_TRUE(save().succeeded());
+  EXPECT_EQ(diagnostics.size(), 5u);
+}
+
 TEST(CheckpointTest, RoundTripsCdna5WgpIds) {
   config::LoadedConfig source;
   ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1250_mi455x.json", source));
