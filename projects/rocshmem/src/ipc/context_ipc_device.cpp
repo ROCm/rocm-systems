@@ -249,18 +249,37 @@ __device__ void IPCContext::putmem_signal_wave(void* dest, const void* source, s
 __device__ void IPCContext::putmem_signal_nbi(void* dest, const void* source, size_t nelems,
                                               uint64_t* sig_addr, uint64_t signal, int sig_op,
                                               int pe) {
+  if (sig_op == ROCSHMEM_SIGNAL_ADD) {
+    char* remote     = ipcImpl_.ipcPeerPtr(dest, pe);
+    uint64_t* sig_rm = reinterpret_cast<uint64_t*>(ipcImpl_.ipcPeerPtr(sig_addr, pe));
+    if (ipcImpl_.ipcPutSignalAdd(remote, const_cast<void*>(source), nelems, sig_rm, signal, pe))
+      return;
+  }
   putmem_signal(dest, source, nelems, sig_addr, signal, sig_op, pe);
 }
 
 __device__ void IPCContext::putmem_signal_nbi_wg(void* dest, const void* source, size_t nelems,
                                                  uint64_t* sig_addr, uint64_t signal, int sig_op,
                                                  int pe) {
+  if (sig_op == ROCSHMEM_SIGNAL_ADD) {
+    char* remote     = ipcImpl_.ipcPeerPtr(dest, pe);
+    uint64_t* sig_rm = reinterpret_cast<uint64_t*>(ipcImpl_.ipcPeerPtr(sig_addr, pe));
+    if (ipcImpl_.ipcPutSignalAdd_wg(remote, const_cast<void*>(source), nelems, sig_rm, signal, pe))
+      return;
+  }
   putmem_signal_wg(dest, source, nelems, sig_addr, signal, sig_op, pe);
 }
 
 __device__ void IPCContext::putmem_signal_nbi_wave(void* dest, const void* source, size_t nelems,
                                                    uint64_t* sig_addr, uint64_t signal, int sig_op,
                                                    int pe) {
+  if (sig_op == ROCSHMEM_SIGNAL_ADD) {
+    char* remote     = ipcImpl_.ipcPeerPtr(dest, pe);
+    uint64_t* sig_rm = reinterpret_cast<uint64_t*>(ipcImpl_.ipcPeerPtr(sig_addr, pe));
+    if (ipcImpl_.ipcPutSignalAdd_wave(remote, const_cast<void*>(source), nelems, sig_rm, signal,
+                                      pe))
+      return;
+  }
   putmem_signal_wave(dest, source, nelems, sig_addr, signal, sig_op, pe);
 }
 
