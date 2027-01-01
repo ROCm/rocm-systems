@@ -183,6 +183,7 @@ rj_arith_add_test(
 rj_arith_add_test(
     rj_arith_mfma_test
     mfma/gfx942_exact_test.cpp
+    mfma/gfx950_exact_test.cpp
     mfma/matrix_i8_test.cpp
     mfma/mfma_f64_test.cpp
     mfma/mfma_floating_test.cpp
