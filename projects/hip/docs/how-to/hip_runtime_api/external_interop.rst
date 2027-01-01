@@ -44,6 +44,45 @@ applications handling large datasets or complex structures such as textures in
 graphics. Proper memory management ensures stability and efficient resource
 utilization.
 
+Importing a Linux dma-buf from another exporter
+-------------------------------------------------------------------------------
+
+With KFD ioctl version 1.12 or later (Linux 6.4, or a matching amdgpu DKMS
+driver), :cpp:func:`hipImportExternalMemory` with
+``hipExternalMemoryHandleTypeOpaqueFd`` also imports system-memory dma-bufs,
+such as a ``udmabuf`` over a ``memfd``. This lets the GPU use host memory that
+another process owns, without a copy.
+
+.. code-block:: cpp
+
+   // dmabuf_fd: for example, UDMABUF_CREATE over a memfd sealed with F_SEAL_SHRINK.
+   hipExternalMemoryHandleDesc desc = {};
+   desc.type = hipExternalMemoryHandleTypeOpaqueFd;
+   desc.handle.fd = dmabuf_fd;  // HIP doesn't close it
+   desc.size = size;
+   hipExternalMemory_t ext_mem;
+   hipImportExternalMemory(&ext_mem, &desc);
+
+   hipExternalMemoryBufferDesc buffer_desc = {};
+   buffer_desc.size = size;
+   void* ptr;
+   hipExternalMemoryGetMappedBuffer(&ptr, ext_mem, &buffer_desc);
+
+Imported memory of this kind has the following properties:
+
+- It is coarse-grained host memory. Writes from the CPU and the GPU are
+  visible to each other only at synchronization points, such as the end of a
+  kernel or a ``hipStreamSynchronize`` call.
+- ``ptr`` is a device address. The CPU uses its own mapping of the ``memfd``
+  or the dma-buf.
+- To use the memory on several devices, import it once on each device.
+- With ``udmabuf``, the pages stay in place while the dma-buf exists, because
+  ``udmabuf`` holds a reference to them.
+- ``udmabuf`` limits the size of one buffer with the ``size_limit_mb`` module
+  parameter, in MiB. Before Linux 7.3 the default is 64; to raise it, use for
+  example ``modprobe udmabuf size_limit_mb=2047``. Older kernels also cap one
+  ``udmabuf`` at 2 GiB; use several buffers for more memory.
+
 Example
 ===============================================================================
 
