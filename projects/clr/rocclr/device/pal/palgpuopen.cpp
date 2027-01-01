@@ -425,6 +425,7 @@ void RgpCaptureMgr::PreDispatch(VirtualGPU* gpu, const pal::Kernel& kernel, size
             RgpSqttMarkerEventType::CmdCopyBuffer,
             RgpSqttMarkerEventType::CmdCopyBuffer,
             RgpSqttMarkerEventType::CmdFillBuffer,
+            RgpSqttMarkerEventType::CmdFillBuffer,
             RgpSqttMarkerEventType::CmdFillImage,
             RgpSqttMarkerEventType::CmdScheduler};
         for (uint i = 0; i < KernelBlitManager::BlitTotal; ++i) {

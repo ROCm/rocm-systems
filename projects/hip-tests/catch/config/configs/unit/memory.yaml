@@ -587,6 +587,9 @@ memory:
   Unit_hipMemset2D_SingleRowIgnoresPitch:
     <<: *level_default
     tags: [memset]
+  Unit_hipMemset2DAsync_PaddedRows:
+    <<: *level_default
+    tags: [memset, P1]
   Unit_hipMemset2D_BasicFunctional:
     <<: *level_default
     tags: [memset, P1]

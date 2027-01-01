@@ -13,6 +13,8 @@
 
 
 #include <hip_test_common.hh>
+#include <algorithm>
+#include <vector>
 #include <resource_guards.hh>
 
 
@@ -94,6 +96,29 @@ HIP_TEST_CASE(Unit_hipMemset2D_BasicFunctional) {
   free(A_h);
 }
 
+
+// Check the entire allocation so a rounded dispatch cannot silently change row padding.
+HIP_TEST_CASE(Unit_hipMemset2DAsync_PaddedRows) {
+  const size_t width = GENERATE(1, 15, 16, 17, 63, 64, 65, 4096);
+  const size_t offset = GENERATE(0, 11);
+  constexpr size_t height = 33;
+  const size_t pitch = width + 19;
+  const size_t bytes = offset + pitch * height + 32;
+  std::vector<unsigned char> expected(bytes, 0x57);
+  std::vector<unsigned char> actual(bytes);
+  LinearAllocGuard<unsigned char> dst(LinearAllocs::hipMalloc, bytes);
+  StreamGuard stream(Streams::withFlags, hipStreamNonBlocking);
+  HIP_CHECK(hipMemcpy(dst.ptr(), expected.data(), bytes, hipMemcpyHostToDevice));
+  for (int value : {0xe3, 0x19}) {
+    HIP_CHECK(hipMemset2DAsync(dst.ptr() + offset, pitch, value, width, height, stream.stream()));
+    HIP_CHECK(hipStreamSynchronize(stream.stream()));
+    HIP_CHECK(hipMemcpy(actual.data(), dst.ptr(), bytes, hipMemcpyDeviceToHost));
+    for (size_t row = 0; row < height; ++row) {
+      std::fill_n(expected.data() + offset + row * pitch, width, value);
+    }
+    REQUIRE(actual == expected);
+  }
+}
 
 /**
  * Basic Functionality of hipMemset2DAsync
