@@ -368,6 +368,12 @@ static const std::string acceleratorPartitionString(
   }
 }
 
+// Printed after a successful request for the active memory partition mode.
+static const char kActiveModeRequested[] =
+    "\t** Requested the active mode, so nothing changes. A different mode\n"
+    "\t   would stay staged until amdgpu reloads:\n"
+    "\t   sudo modprobe -r amdgpu && sudo modprobe amdgpu\n\n";
+
 static const std::string memoryPartitionString(amdsmi_memory_partition_type_t memoryParitionType) {
   switch (memoryParitionType) {
     case AMDSMI_MEMORY_PARTITION_NPS1:
@@ -704,6 +710,8 @@ int main() {
         // Note: Any device can be requested to change memory partition,
         //       but for simplicity, we will only change GPU #0.
         if (gpu_number == 0) {
+          const std::string active_partition =
+              ret == AMDSMI_STATUS_SUCCESS ? original_memory_partition : "";
           std::cout << "    **Changing memory partition for GPU #" << gpu_number << "...**\n";
           for (int partition = static_cast<int>(AMDSMI_MEMORY_PARTITION_NPS1);
                partition <= static_cast<int>(AMDSMI_MEMORY_PARTITION_NPS8); partition++) {
@@ -715,6 +723,11 @@ int main() {
             }
             amdsmi_memory_partition_type_t updatePartition =
                 static_cast<amdsmi_memory_partition_type_t>(partition);
+            // Only the active mode: any other mode stays staged until amdgpu reloads, and
+            // this example does not reload it.
+            if (memoryPartitionString(updatePartition) != active_partition) {
+              continue;
+            }
             auto ret_set = amdsmi_set_gpu_memory_partition_mode(processor_handles[device_index],
                                                                 updatePartition);
             amdsmi_status_code_to_string(ret_set, &err_str);
@@ -726,8 +739,7 @@ int main() {
                       << memoryPartitionString(updatePartition) << "): " << err_str << "\n\n";
 
             if (ret_set == AMDSMI_STATUS_SUCCESS) {
-              std::cout << "\t** Memory partition staged. Run to apply:\n"
-                        << "\t   sudo modprobe -r amdgpu && sudo modprobe amdgpu\n\n";
+              std::cout << kActiveModeRequested;
             }
 
             // Get the current memory partition
@@ -816,8 +828,7 @@ int main() {
         std::cout << "\tamdsmi_set_gpu_memory_partition_mode(" << gpu_number << ", "
                   << memoryPartitionString(orig_partition) << "): " << err_str << "\n\n";
         if (ret_set == AMDSMI_STATUS_SUCCESS) {
-          std::cout << "\t** Memory partition staged. Run to apply:\n"
-                    << "\t   sudo modprobe -r amdgpu && sudo modprobe amdgpu\n\n";
+          std::cout << kActiveModeRequested;
         }
         // Get the current memory partition
         char current_memory_partition[AMDSMI_MAX_STRING_LENGTH];
