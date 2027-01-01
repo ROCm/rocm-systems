@@ -6,6 +6,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added `amdsmi_is_gpu_apu()` to identify the integrated GPU of an APU**.  
+  - Available in C, Python, and Rust. It reports the amdgpu driver's own classification and returns `AMDSMI_STATUS_NOT_SUPPORTED`, including on WSL, rather than guessing. `amd-smi` now uses it to choose the memory pool it reports for an APU.
+
 ### Changed
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
@@ -39,6 +44,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
+
+- **Fixed `amdsmi_get_processor_handles_by_type()` returning GPUs for unrelated processor types**.  
+  - `AMD_APU`, `NON_AMD_GPU`, and `NON_AMD_CPU` now return an empty list, and `UNKNOWN` returns `AMDSMI_STATUS_INVAL` instead of acting as a wildcard. To find APUs, request `AMD_GPU` and call `amdsmi_is_gpu_apu()` ([#8476](https://github.com/ROCm/rocm-systems/issues/8476)).
 
 ## amd_smi_lib for ROCm 10.3.0
 
