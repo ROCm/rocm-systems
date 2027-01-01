@@ -2,24 +2,21 @@ name: ROCR Runtime WSL
 
 on:
   workflow_dispatch:
+  # Only paths the job checks out and builds: the sparse checkout below takes
+  # projects/rocr-runtime and the wkmi interop library, and the job builds and
+  # tests libhsakmt alone, so clr, hip and hip-tests changes cannot affect it.
   pull_request:
     paths:
       - "projects/rocr-runtime/**"
-      - "projects/clr/**"
-      - "projects/hip/**"
-      - "projects/hip-tests/**"
       - ".github/workflows/rocr-runtime-wsl.yml"
-      - "shared/amdgpu-windows-interop/wkmi"
+      - "shared/amdgpu-windows-interop/wkmi/**"
   push:
     branches:
       - develop
     paths:
       - "projects/rocr-runtime/**"
-      - "projects/clr/**"
-      - "projects/hip/**"
-      - "projects/hip-tests/**"
       - ".github/workflows/rocr-runtime-wsl.yml"
-      - "shared/amdgpu-windows-interop/wkmi"
+      - "shared/amdgpu-windows-interop/wkmi/**"
 
 permissions:
   contents: read
