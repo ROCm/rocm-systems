@@ -381,6 +381,10 @@ typedef struct rocprofiler_buffer_tracing_memory_copy_record_t
     /// @var operation
     /// @brief Specification of the memory copy direction (@see
     /// ::rocprofiler_memory_copy_operation_t)
+    /// @var start_timestamp
+    /// @brief Host-observed submit time when the runtime cannot report device timestamps.
+    /// @var end_timestamp
+    /// @brief Host-observed completion time when the runtime cannot report device timestamps.
 } rocprofiler_buffer_tracing_memory_copy_record_t;
 
 /**

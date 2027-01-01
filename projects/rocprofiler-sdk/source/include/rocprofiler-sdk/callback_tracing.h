@@ -329,7 +329,8 @@ typedef struct rocprofiler_callback_tracing_hip_event_data_t
  * @brief ROCProfiler Memory Copy Callback Tracer Record.
  *
  * The timestamps in this record will only be non-zero in the ::ROCPROFILER_CALLBACK_PHASE_EXIT
- * callback
+ * callback. When the runtime cannot report device timestamps for a copy, these are
+ * host-observed submit/completion bounds instead.
  */
 typedef struct rocprofiler_callback_tracing_memory_copy_data_t
 {
