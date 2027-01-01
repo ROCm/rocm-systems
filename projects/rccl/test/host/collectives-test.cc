@@ -3061,6 +3061,45 @@ TEST_F(CollectivesAlltoAllvMicrotest, SetupFailuresStopBeforeAnyTraffic) {
   EXPECT_TRUE(fake.p2ps.empty());
 }
 
+TEST_F(CollectivesAlltoAllvMicrotest, NullArrays_ReturnInvalidArgumentBeforeAnyTraffic) {
+  struct Case {
+    const char* name;
+    const size_t* sc;
+    const size_t* sd;
+    const size_t* rc;
+    const size_t* rd;
+  };
+  const Case cases[] = {
+    {"sendcounts", nullptr, sdispls_, recvcounts_, rdispls_},
+    {"sdispls", sendcounts_, nullptr, recvcounts_, rdispls_},
+    {"recvcounts", sendcounts_, sdispls_, nullptr, rdispls_},
+    {"rdispls", sendcounts_, sdispls_, recvcounts_, nullptr},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    fake.recorded.clear();
+    fake.p2ps.clear();
+    fake.trace.clear();
+    fake.enqueued.clear();
+    EXPECT_EQ(ncclInvalidArgument, ncclAlltoAllv_impl(send_.data(), c.sc, c.sd, recv_.data(), c.rc, c.rd, ncclFloat32,
+                                                      comm_.get(), stream_));
+    EXPECT_TRUE(fake.recorded.empty());
+    EXPECT_TRUE(fake.trace.empty());
+    EXPECT_TRUE(fake.p2ps.empty());
+    EXPECT_TRUE(fake.enqueued.empty());
+  }
+}
+
+TEST_F(CollectivesAlltoAllvMicrotest, NullArrays_RecordedInsideGroupAsGroupError) {
+  ncclGroupDepth = 1;
+  ncclGroupError = ncclSuccess;
+  EXPECT_EQ(ncclInvalidArgument, ncclAlltoAllv_impl(send_.data(), nullptr, sdispls_, recv_.data(), recvcounts_,
+                                                    rdispls_, ncclFloat32, comm_.get(), stream_));
+  EXPECT_EQ(ncclInvalidArgument, ncclGroupError);
+  ncclGroupDepth = 0;
+  ncclGroupError = ncclSuccess;
+}
+
 TEST_F(CollectivesAlltoAllvMicrotest, PeerToPeer_GroupStartFailureRestoresRecorderState) {
   fake.groupStartResult = ncclInvalidUsage;
   for (bool skipped : {false, true}) {

@@ -657,12 +657,19 @@ NCCL_API(ncclResult_t, ncclAlltoAllv, const void* sendbuff, const size_t sendcou
 ncclResult_t ncclAlltoAllv_impl(const void* sendbuff, const size_t sendcounts[], const size_t sdispls[], void* recvbuff,
                                 const size_t recvcounts[], const size_t rdispls[], ncclDataType_t datatype,
                                 ncclComm_t comm, hipStream_t stream) {
+  // Every rank reads all four arrays, so a NULL array is a caller error. The NVTX payload reads sendcounts and
+  // recvcounts before the NULL check below, so it is guarded too.
   NVTX3_FUNC_WITH_PARAMS(AlltoAllv, NcclNvtxParamsAlltoAllv,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0,
-                                       comm ? sendcounts[comm->rank] * ncclTypeSize(datatype) : 0,
-                                       comm ? recvcounts[comm->rank] * ncclTypeSize(datatype) : 0, datatype));
+                                       (comm && sendcounts) ? sendcounts[comm->rank] * ncclTypeSize(datatype) : 0,
+                                       (comm && recvcounts) ? recvcounts[comm->rank] * ncclTypeSize(datatype) : 0,
+                                       datatype));
 
   NCCLCHECK(ncclEnqueueCommCheck(comm, "AlltoAllv"));
+  if (sendcounts == nullptr || sdispls == nullptr || recvcounts == nullptr || rdispls == nullptr) {
+    WARN("AlltoAllv : sendcounts, sdispls, recvcounts and rdispls must not be NULL");
+    return ncclGroupErrCheck(ncclInvalidArgument);
+  }
   NCCLCHECK(Recorder::instance().record(rrAllToAllv, sendbuff, recvbuff, 0, datatype, comm, stream, -1, sendcounts,
                                         sdispls, recvcounts, rdispls));
 

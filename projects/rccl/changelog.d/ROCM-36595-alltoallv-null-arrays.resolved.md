@@ -1,0 +1,1 @@
+* Fixed `ncclAlltoAllv` crashing with a segmentation fault when `sendcounts`, `sdispls`, `recvcounts`, or `rdispls` is `NULL`. It now returns `ncclInvalidArgument` before any work is queued, as the other collectives do for invalid pointers.
