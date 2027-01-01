@@ -186,7 +186,7 @@ jobs:
           path: coco-rocm-systems
           sparse-checkout: |
             .github/actions/rccl-checkout-coco-harness
-            ${{ inputs.mode == 'pr' && '.github/scripts' || '' }}
+            .github/scripts
 
       # PR runs only: decides between the permanent coco install on this host and
       # the checkout and install below.
@@ -464,6 +464,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # A scheduled run's stage_dir outlives the run, and each run adds a harness
+      # log and each serving test an attempt-* directory that nothing prunes. This
+      # lists path lines that leave out those of earlier runs; the script says how.
+      # If it fails, the output is empty and the upload takes them all, as before.
+      - name: List this run's logs to upload
+        id: run_logs
+        if: always() && steps.artifact_dir.outputs.dir != ''
+        env:
+          ARTIFACT_DIR: ${{ steps.artifact_dir.outputs.dir }}
+        run: |
+          set -u
+          "${COCO_VENV:?}/bin/python3" coco-rocm-systems/.github/scripts/rccl_coco_upload_paths.py \
+            "${ARTIFACT_DIR}" "${LAUNCH_STAMP:?}" ||
+            echo "::warning::Could not list this run's logs in ${ARTIFACT_DIR}; uploading all."
+
+      # Keep the run_logs line last in path: the last pattern matching a file decides.
       - name: Upload coco output logs
         if: always() && steps.artifact_dir.outputs.dir != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -474,6 +490,7 @@ jobs:
             ${{ steps.artifact_dir.outputs.dir }}/scripts
             ${{ steps.artifact_dir.outputs.dir }}/harness_*.log
             ${{ steps.artifact_dir.outputs.dir }}/reports
+            ${{ steps.run_logs.outputs.paths }}
           if-no-files-found: warn
           retention-days: 14
 
