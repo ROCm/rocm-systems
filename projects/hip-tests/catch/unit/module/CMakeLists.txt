@@ -207,6 +207,7 @@ if(HIP_PLATFORM MATCHES "amd")
     hipHccModuleLaunchKernel.cc
     hipLinkCreate.cc
     hipModuleLoadMalformedFatBinary.cc
+    hipModuleLoadManagedVarSlotSize.cc
     hipModulePrintf.cc
     hipModuleFunctionHandle.cc)
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_CUSTOM_TARGETS

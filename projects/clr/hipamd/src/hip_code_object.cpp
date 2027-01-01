@@ -230,8 +230,16 @@ hipError_t DynCO::initDynManagedVars(const std::string& managedVar) {
             status, managedVar.c_str());
     return status;
   }
+  // The managed device variable holds one pointer. The size comes from the code object symbol,
+  // so it must not be used as the length of the copy from the host pointer.
+  if (mem->getSize() != sizeof(pointer)) {
+    ClPrint(amd::LOG_ERROR, amd::LOG_API,
+            "Managed device variable:%s has size %zu, expected %zu", managedVar.c_str(),
+            mem->getSize(), sizeof(pointer));
+    return hipErrorInvalidImage;
+  }
   // copy managed memory pointer to the managed device variable
-  status = ihipMemcpy(reinterpret_cast<address>(memDevPtr(mem)), &pointer, mem->getSize(),
+  status = ihipMemcpy(reinterpret_cast<address>(memDevPtr(mem)), &pointer, sizeof(pointer),
                       hipMemcpyHostToDevice, *stream);
   if (status != hipSuccess) {
     ClPrint(amd::LOG_ERROR, amd::LOG_API, "Status %d, failed to copy device ptr:%s", status,
@@ -265,6 +273,9 @@ hipError_t DynCO::populateDynGlobalVars() {
       std::string managedVar = elem;
       managedVar.erase(managedVar.length() - managedVarExt.length(), managedVarExt.length());
       err = initDynManagedVars(managedVar);
+      if (err != hipSuccess) {
+        return err;
+      }
     }
   }
   return err;
