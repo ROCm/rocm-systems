@@ -63,6 +63,12 @@ rtc:
   Unit_RTC_LinkDestroy_Negative:
     <<: *level_default
     tags: [link]
+  Unit_RTC_LinkCreate_Negative_NoLeak:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, asan]
+      reason: "Measures resident memory through /proc: compiled only for Linux, and the asan quarantine keeps freed memory resident."
+    tags: [link]
   Unit_RTC_LinkDestroy_Default:
     <<: *level_default
     disabled:

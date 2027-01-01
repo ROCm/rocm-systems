@@ -14,6 +14,10 @@
 #include <iterator>
 #include <vector>
 
+#if HT_LINUX
+#include <unistd.h>
+#endif
+
 #pragma clang diagnostic ignored "-Wuninitialized"
 
 static constexpr auto src{
@@ -56,6 +60,58 @@ HIP_TEST_CASE(Unit_RTC_LinkDestroy_Negative) {
     REQUIRE(hiprtcLinkDestroy(linkstate) == HIPRTC_ERROR_INVALID_INPUT);
   }
 }
+
+#if HT_LINUX
+/**
+ * Test Description
+ * ------------------------
+ *  - Calls hiprtcLinkCreate with options that are rejected many times. A failed call does not
+ *    hand a link state to the caller, so it has to free the state itself. The test checks that
+ *    the resident memory of the process does not grow with the number of failed calls.
+ * Test source
+ * ------------------------
+ *  - unit/rtc/linker.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_RTC_LinkCreate_Negative_NoLeak) {
+  auto residentBytes = []() {
+    std::ifstream statm("/proc/self/statm");
+    size_t total_pages = 0, resident_pages = 0;
+    statm >> total_pages >> resident_pages;
+    return resident_pages * static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  };
+
+  // A log buffer option without a buffer is an invalid option
+  hiprtcJIT_option options[] = {HIPRTC_JIT_INFO_LOG_BUFFER};
+  void* values[] = {nullptr};
+  auto failedCreate = [&]() {
+    hiprtcLinkState linkstate = nullptr;
+    return hiprtcLinkCreate(1, options, values, &linkstate);
+  };
+
+  // Warm up, so that one time allocations are not counted
+  for (int i = 0; i < 1000; ++i) {
+    REQUIRE(failedCreate() == HIPRTC_ERROR_INVALID_OPTION);
+  }
+
+  static constexpr size_t kCalls = 50000;
+  const size_t before = residentBytes();
+  REQUIRE(before > 0);
+  for (size_t i = 0; i < kCalls; ++i) {
+    if (failedCreate() != HIPRTC_ERROR_INVALID_OPTION) {
+      FAIL("hiprtcLinkCreate accepted an invalid option");
+    }
+  }
+  const size_t after = residentBytes();
+  const size_t growth = after > before ? after - before : 0;
+  INFO("resident memory grew by " << growth << " bytes over " << kCalls << " failed calls");
+
+  // A leaked link state is several hundred bytes. Allow 64 bytes per call for noise.
+  REQUIRE(growth < kCalls * 64);
+}
+#endif
 
 HIP_TEST_CASE(Unit_RTC_LinkDestroy_Default) {
   SECTION("link destroy - nullptr") {
