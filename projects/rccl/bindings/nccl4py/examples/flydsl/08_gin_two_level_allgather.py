@@ -46,9 +46,11 @@ default (``auto``) does that up to ``ONE_STEP_RANKS`` ranks over SDMA.
 Checks, per size: every sub-slot against the sender's pattern, and every
 signal counter of each device communicator against what the host expects.
 
-One node, as two hosts of 4 (no NCCL_HOSTID, so both levels stay on SDMA)::
+One node, in one step, then in two as two hosts of 4 (no NCCL_HOSTID, so both
+levels stay on SDMA)::
 
-    python 08_gin_two_level_allgather.py --nranks 8 --local 4
+    python 08_gin_two_level_allgather.py --nranks 8
+    python 08_gin_two_level_allgather.py --nranks 8 --steps 2 --local 4
 
 Hosts of an MI450 fabric pod, one launcher per node, the same arguments on
 each::
@@ -177,7 +179,8 @@ def launch_two_level_allgather(p0: fx.Int32, p1: fx.Int32, c0: fx.Int32, c1: fx.
 
 class TwoLevelRank:
     """World communicator, its rail and host splits, one window over both, two devcomms. With
-    one step, the world communicator is the host one and there is no rail."""
+    one step, ``local`` is ``nranks``: the world communicator is the host one and there is no
+    rail."""
 
     calibrate_clock = GinRank.calibrate_clock
 
@@ -186,8 +189,6 @@ class TwoLevelRank:
         # Before any communicator, so every rank stops here and none waits on a peer.
         for gin_type in dict.fromkeys((cross_type, SDMA)):
             rccl_fly.check_gin_backend(gin_type)
-        if steps == 1:
-            local = nranks
         self.rank, self.nranks, self.local = rank, nranks, local
         self.hosts = nranks // local
         self.h, self.l = divmod(rank, local)
@@ -336,7 +337,8 @@ def main():
     ap.add_argument("--nranks", type=int, default=min(8, torch.cuda.device_count()),
                     help="world size, over every node")
     ap.add_argument("--local", type=int, default=None,
-                    help="ranks per host (default: ranks per node / --fake-hosts)")
+                    help="ranks per host in two steps (default: ranks per node / --fake-hosts); "
+                         "in one step all ranks are one host")
     ap.add_argument("--fake-hosts", type=int, default=1,
                     help="split each node into this many hosts by setting NCCL_HOSTID per rank")
     ap.add_argument("--cross", choices=sorted(CROSS), default="sdma",
@@ -362,11 +364,21 @@ def main():
     if args.fake_hosts < 1 or per_node % args.fake_hosts:
         print(f"--fake-hosts {args.fake_hosts} does not divide the {per_node} ranks of a node")
         return 1
-    local = args.local or per_node // args.fake_hosts
-    if local < 2 or per_node % local or args.nranks // local < 2:
-        print(f"needs 2 or more hosts of 2 or more ranks, each host on one node; got "
+    steps = steps_for(args.steps, args.nranks, args.cross)
+    if steps == 1 and args.cross != "sdma":
+        print("--steps 1 puts to every rank over SDMA, so it needs --cross sdma")
+        return 1
+    if args.nranks < 2:
+        print(f"needs 2 or more ranks, got {args.nranks}")
+        return 1
+    split = args.local or per_node // args.fake_hosts
+    # One step runs all ranks as one host, whatever the split.
+    local = args.nranks if steps == 1 else split
+    if steps == 2 and (local < 2 or per_node % local or args.nranks // local < 2):
+        print(f"two steps need 2 or more hosts of 2 or more ranks, each host on one node; got "
               f"{args.nranks} ranks over {args.nodes} node(s), {local} per host (see --local)")
         return 1
+    hosts = args.nranks // local
     if not 1 <= args.max_blocks <= MAX_BLOCKS:
         print(f"--max-blocks must be in [1, {MAX_BLOCKS}]")
         return 1
@@ -375,22 +387,19 @@ def main():
     if any(s < 8 or s & (s - 1) for s in sizes):
         print("sizes must be powers of two of at least 8 bytes")
         return 1
-    hosts = args.nranks // local
-    steps = steps_for(args.steps, args.nranks, args.cross)
-    if steps == 1 and args.cross != "sdma":
-        print("--steps 1 puts to every rank over SDMA, so it needs --cross sdma")
-        return 1
 
     def rank_env(r):
         if args.fake_hosts == 1:
             return {}
-        return {"NCCL_HOSTID": f"two-level-host-{r // local}"}
+        return {"NCCL_HOSTID": f"two-level-host-{r // split}"}
 
     # List only the backends this run uses (see 04): one that cannot connect turns GIN off.
     gin_types = dict.fromkeys((CROSS[args.cross], SDMA))
     env = {"RCCL_GIN_TYPE_LIST": ",".join(str(int(t)) for t in gin_types)}
-    print(f"\n===== two-level all-gather: {args.nranks} ranks, {hosts} hosts of {local}, "
-          f"across hosts over {args.cross}, inside over sdma, {steps} step(s) =====", flush=True)
+    layout = (f"one host of {local}, over sdma" if steps == 1 else
+              f"{hosts} hosts of {local}, across hosts over {args.cross}, inside over sdma")
+    print(f"\n===== two-level all-gather: {args.nranks} ranks, {layout}, {steps} step(s) =====",
+          flush=True)
     res = run_ranks(rank_main, args.nranks, None, timeout=args.timeout, env=env,
                     rank_env=rank_env, local=local, cross=args.cross, sizes=sizes,
                     max_blocks=args.max_blocks, budget=args.budget, steps=steps,

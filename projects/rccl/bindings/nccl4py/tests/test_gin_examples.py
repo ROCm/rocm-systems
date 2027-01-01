@@ -240,12 +240,13 @@ TWO_LEVEL_AG = os.path.join(EXAMPLES_DIR, "08_gin_two_level_allgather.py")
 
 @pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
 @pytest.mark.parametrize("layout", ["halves", "pairs", "fake-hosts-proxy",
-                                    "halves-host-ops", "one-step"])
-def test_two_level_allgather(layout):
+                                    "halves-host-ops", "one-step", "one-step-local"])
+def test_two_level_allgather(layout, tmp_path):
     """Example 08 on one node. In two steps: two hosts of half the GPUs and hosts of two, both
     levels on SDMA (--local, no NCCL_HOSTID); two emulated hosts whose rail crosses the NIC over
-    proxy; and the halves with GIN_HOST_OPS=1. In one step, which --steps auto picks: the
-    halves."""
+    proxy; and the halves with GIN_HOST_OPS=1. In one step, which --steps auto picks: no layout
+    option, and --local, which one step ignores. The banner and --out report the layout that
+    ran."""
     nranks = 8 if torch.cuda.device_count() >= 8 else 4
     if layout == "pairs" and nranks == 4:
         pytest.skip("with 4 ranks, hosts of two are the halves")
@@ -255,24 +256,40 @@ def test_two_level_allgather(layout):
         "fake-hosts-proxy": (["--fake-hosts", "2", "--cross", "proxy"], {}),
         "halves-host-ops": (["--local", str(nranks // 2), "--steps", "2", "--max", str(1 << 16)],
                             {"GIN_HOST_OPS": "1"}),
-        "one-step": (["--local", str(nranks // 2)], {}),
+        "one-step": ([], {}),
+        "one-step-local": (["--local", str(nranks // 2)], {}),
     }[layout]
     _require_gin_backends(*(("proxy", "sdma") if "proxy" in args else ("sdma",)))
     cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", str(nranks), "--max", str(1 << 20),
-           *args, "--require", "--timeout", str(EXAMPLE_TIMEOUT_S)]
+           *args, "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
+           "--out", str(tmp_path / "out.json")]
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
                        timeout=EXAMPLE_TIMEOUT_S + 300, env=dict(os.environ, **env))
     assert r.returncode == 0 and "PASS: two-level all-gather" in r.stdout, \
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
-    steps = 1 if layout == "one-step" else 2
+    steps = 1 if layout.startswith("one-step") else 2
+    local = nranks if steps == 1 else 2 if layout == "pairs" else nranks // 2
+    hosts = "one host" if steps == 1 else f"{nranks // local} hosts"
+    assert f"{nranks} ranks, {hosts} of {local}, " in r.stdout, r.stdout[-6000:]
     assert f"{steps} step(s) =====" in r.stdout, r.stdout[-6000:]
+    out = json.loads((tmp_path / "out.json").read_text())
+    assert (out["hosts"], out["local"], out["steps"]) == (nranks // local, local, steps)
 
 
 def test_two_level_allgather_needs_two_hosts():
-    """One host of every rank is a direct all-gather (07); 08 refuses it before init."""
-    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "4", "--local", "4", "--timeout", "120"]
+    """Two steps with one host of every rank have no rail; 08 refuses them before init."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "4", "--local", "4", "--steps", "2",
+           "--timeout", "120"]
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
-    assert r.returncode == 1 and "needs 2 or more hosts" in r.stdout, \
+    assert r.returncode == 1 and "two steps need 2 or more hosts" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_needs_two_ranks():
+    """One rank has nobody to gather from, in one step either; 08 refuses it before init."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "1", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "needs 2 or more ranks" in r.stdout, \
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
