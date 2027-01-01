@@ -477,16 +477,23 @@ __device__ __forceinline__ uint32_t QueuePairIONIC::commit_sq(uint32_t my_sq_pro
   uint32_t dbprod = my_sq_prod + num_wqes;
 
   if constexpr (PostOptions::RingDB) {
+    auto ring = [&] {
+      // ring doorbell if some other wave farther ahead hasn't already done so
+      if ((sq.dbpos - dbprod) & (1u << 31)) {
+        sq.dbpos = dbprod;
+        ring_doorbell(dbprod);
+      }
+    };
     if constexpr (PostOptions::ThreadSafe) {
-      spin_lock_acquire_unique(&sq.lock);
-    }
-    // ring doorbell if some other wave farther ahead hasn't already done so
-    if ((sq.dbpos - dbprod) & (1u << 31)) {
-      sq.dbpos = dbprod;
-      ring_doorbell(dbprod);
-    }
-    if constexpr (PostOptions::ThreadSafe) {
-      spin_lock_release_unique(&sq.lock);
+      // the active lanes hold different QPs: try, don't spin, on each lock (see for_each_locked_group)
+      for_each_locked_group<0>(
+          1ull << __lane_id(), true, [&] { return spin_lock_try_acquire_unique(&sq.lock); },
+          [&] {
+            ring();
+            spin_lock_release_unique(&sq.lock);
+          });
+    } else {
+      ring();
     }
   }
 

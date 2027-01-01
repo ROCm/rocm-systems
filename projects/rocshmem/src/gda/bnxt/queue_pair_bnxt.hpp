@@ -100,8 +100,12 @@ class QueuePairBNXT : public QueuePairDevice<QueuePairBNXT> {
   __device__ void ring_doorbell(uint32_t slot_idx);
   __device__ void poll_cq_until(uint32_t requested_available_slots);
 
-  static __device__ void acquire_lock(uint32_t* lock);
+  static __device__ bool try_acquire_lock(uint32_t* lock);
   static __device__ void release_lock(uint32_t* lock);
+
+  // Runs body with the SQ lock held by leader if PostOptions is ThreadSafe; body releases it.
+  template <typename PostOptions, typename Body>
+  __device__ void with_sq_lock(uint64_t group, bool leader, Body&& body);
 
   template <OpCode Op, bool CheckSQ>
   __device__ void write_rma_wqe(uintptr_t laddr, uint32_t lkey, uintptr_t raddr, uint32_t rkey,
@@ -195,37 +199,36 @@ __device__ __noinline__ void QueuePairBNXT::post_wqe_rma(uintptr_t laddr, uint32
                                                          size_t size, const ActiveWFInfo& wf_info,
                                                          PostOpt<Options...>) {
   using PostOptions = PostOpt<Options...>;
-  if constexpr (PostOptions::ThreadSafe) {
-    if (wf_info.is_pe_group_first) {
-      acquire_lock(&sq.lock);
+  // the PE group's first lane holds the SQ lock
+  with_sq_lock<PostOptions>(wf_info.qp_group_mask(), wf_info.is_pe_group_first, [&] {
+    if constexpr (!PostOptions::ThreadSafe && !PostOptions::CheckSQ) {
+      // need to at least acquire so that tail is visible
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
     }
-  } else if constexpr (!PostOptions::CheckSQ) {
-    // need to at least acquire so that tail is visible
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
-  }
 
-  bool signaled = PostOptions::signal_completion(wf_info);
+    bool signaled = PostOptions::signal_completion(wf_info);
 
-  for (int i = 0; i < wf_info.num_pe_group_lanes; i++) {
-    if (i == wf_info.pe_group_logical_lane_id) {
-      /* Write WQE to SQ */
-      write_rma_wqe<Op, PostOptions::CheckSQ>(laddr, lkey, raddr, rkey, size, signaled);
+    for (int i = 0; i < wf_info.num_pe_group_lanes; i++) {
+      if (i == wf_info.pe_group_logical_lane_id) {
+        /* Write WQE to SQ */
+        write_rma_wqe<Op, PostOptions::CheckSQ>(laddr, lkey, raddr, rkey, size, signaled);
 
-      /* Ring Doorbell */
-      if constexpr (PostOptions::RingDB) {
-        ring_doorbell(sq.tail);
+        /* Ring Doorbell */
+        if constexpr (PostOptions::RingDB) {
+          ring_doorbell(sq.tail);
+        }
       }
     }
-  }
 
-  if constexpr (PostOptions::ThreadSafe) {
-    if (wf_info.is_pe_group_first) {
-      release_lock(&sq.lock);
+    if constexpr (PostOptions::ThreadSafe) {
+      if (wf_info.is_pe_group_first) {
+        release_lock(&sq.lock);
+      }
+    } else if constexpr (!PostOptions::RingDB) {
+      // need to at least release so that tail is available
+      __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
     }
-  } else if constexpr (!PostOptions::RingDB) {
-    // need to at least release so that tail is available
-    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-  }
+  });
 }
 
 // precondition: called with all active lanes using different QPs
@@ -234,29 +237,29 @@ __device__ __noinline__ void QueuePairBNXT::post_wqe_rma_single(uintptr_t laddr,
                                                                 uintptr_t raddr, uint32_t rkey,
                                                                 size_t size, PostOpt<Options...>) {
   using PostOptions = PostOpt<Options...>;
-  if constexpr (PostOptions::ThreadSafe) {
-    acquire_lock(&sq.lock);
-  } else if constexpr (!PostOptions::CheckSQ) {
-    // need to at least acquire so that tail is visible
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
-  }
+  with_sq_lock<PostOptions>(1ull << __lane_id(), true, [&] {
+    if constexpr (!PostOptions::ThreadSafe && !PostOptions::CheckSQ) {
+      // need to at least acquire so that tail is visible
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+    }
 
-  bool signaled = PostOptions::signal_completion_single();
+    bool signaled = PostOptions::signal_completion_single();
 
-  /* Write WQE to SQ */
-  write_rma_wqe<Op, PostOptions::CheckSQ>(laddr, lkey, raddr, rkey, size, signaled);
+    /* Write WQE to SQ */
+    write_rma_wqe<Op, PostOptions::CheckSQ>(laddr, lkey, raddr, rkey, size, signaled);
 
-  /* Ring Doorbell */
-  if constexpr (PostOptions::RingDB) {
-    ring_doorbell(sq.tail);
-  }
+    /* Ring Doorbell */
+    if constexpr (PostOptions::RingDB) {
+      ring_doorbell(sq.tail);
+    }
 
-  if constexpr (PostOptions::ThreadSafe) {
-    release_lock(&sq.lock);
-  } else if constexpr (!PostOptions::RingDB) {
-    // need to at least release so that tail is available
-    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-  }
+    if constexpr (PostOptions::ThreadSafe) {
+      release_lock(&sq.lock);
+    } else if constexpr (!PostOptions::RingDB) {
+      // need to at least release so that tail is available
+      __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+    }
+  });
 }
 
 template <QueuePairBNXT::OpCode Op, AMOFetchType Fetch, bool CheckSQ>
@@ -330,38 +333,37 @@ __device__ __noinline__ QueuePairBNXT::amo_ret_t<Fetch> QueuePairBNXT::post_wqe_
   using PostOptions      = PostOpt<Options...>;
   uint64_t* atomic_laddr = nullptr;
 
-  if constexpr (PostOptions::ThreadSafe) {
-    if (wf_info.is_pe_group_first) {
-      acquire_lock(&sq.lock);
+  // the PE group's first lane holds the SQ lock
+  with_sq_lock<PostOptions>(wf_info.qp_group_mask(), wf_info.is_pe_group_first, [&] {
+    if constexpr (!PostOptions::ThreadSafe && !PostOptions::CheckSQ) {
+      // need to at least acquire so that tail is visible
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
     }
-  } else if constexpr (!PostOptions::CheckSQ) {
-    // need to at least acquire so that tail is visible
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
-  }
 
-  bool signaled = PostOptions::signal_completion(wf_info);
+    bool signaled = PostOptions::signal_completion(wf_info);
 
-  for (int i = 0; i < wf_info.num_pe_group_lanes; i++) {
-    if (i == wf_info.pe_group_logical_lane_id) {
-      /* Write WQE to SQ */
-      atomic_laddr =
-          write_amo_wqe<Op, Fetch, PostOptions::CheckSQ>(raddr, rkey, swap_add, compare, signaled);
+    for (int i = 0; i < wf_info.num_pe_group_lanes; i++) {
+      if (i == wf_info.pe_group_logical_lane_id) {
+        /* Write WQE to SQ */
+        atomic_laddr = write_amo_wqe<Op, Fetch, PostOptions::CheckSQ>(raddr, rkey, swap_add,
+                                                                      compare, signaled);
 
-      /* Ring Doorbell */
-      if constexpr (PostOptions::RingDB) {
-        ring_doorbell(sq.tail);
+        /* Ring Doorbell */
+        if constexpr (PostOptions::RingDB) {
+          ring_doorbell(sq.tail);
+        }
       }
     }
-  }
 
-  if constexpr (PostOptions::ThreadSafe) {
-    if (wf_info.is_pe_group_first) {
-      release_lock(&sq.lock);
+    if constexpr (PostOptions::ThreadSafe) {
+      if (wf_info.is_pe_group_first) {
+        release_lock(&sq.lock);
+      }
+    } else if constexpr (!PostOptions::RingDB) {
+      // need to at least release so that tail is available
+      __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
     }
-  } else if constexpr (!PostOptions::RingDB) {
-    // need to at least release so that tail is available
-    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-  }
+  });
 
   if constexpr (Fetch == AMOFetchType::Blocking) {
     quiet(wf_info);
@@ -377,30 +379,30 @@ __device__ __noinline__ QueuePairBNXT::amo_ret_t<Fetch> QueuePairBNXT::post_wqe_
   using PostOptions      = PostOpt<Options...>;
   uint64_t* atomic_laddr = nullptr;
 
-  if constexpr (PostOptions::ThreadSafe) {
-    acquire_lock(&sq.lock);
-  } else if constexpr (!PostOptions::CheckSQ) {
-    // need to at least acquire so that tail is visible
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
-  }
+  with_sq_lock<PostOptions>(1ull << __lane_id(), true, [&] {
+    if constexpr (!PostOptions::ThreadSafe && !PostOptions::CheckSQ) {
+      // need to at least acquire so that tail is visible
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+    }
 
-  bool signaled = PostOptions::signal_completion_single();
+    bool signaled = PostOptions::signal_completion_single();
 
-  /* Write WQE to SQ */
-  atomic_laddr =
-      write_amo_wqe<Op, Fetch, PostOptions::CheckSQ>(raddr, rkey, swap_add, compare, signaled);
+    /* Write WQE to SQ */
+    atomic_laddr =
+        write_amo_wqe<Op, Fetch, PostOptions::CheckSQ>(raddr, rkey, swap_add, compare, signaled);
 
-  /* Ring Doorbell */
-  if constexpr (PostOptions::RingDB) {
-    ring_doorbell(sq.tail);
-  }
+    /* Ring Doorbell */
+    if constexpr (PostOptions::RingDB) {
+      ring_doorbell(sq.tail);
+    }
 
-  if constexpr (PostOptions::ThreadSafe) {
-    release_lock(&sq.lock);
-  } else if constexpr (!PostOptions::RingDB) {
-    // need to at least release so that tail is available
-    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-  }
+    if constexpr (PostOptions::ThreadSafe) {
+      release_lock(&sq.lock);
+    } else if constexpr (!PostOptions::RingDB) {
+      // need to at least release so that tail is available
+      __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+    }
+  });
 
   if constexpr (Fetch == AMOFetchType::Blocking) {
     quiet_single();
@@ -573,13 +575,21 @@ __device__ __forceinline__ uint64_t QueuePairBNXT::update_msn_tbl(uint32_t st_id
            BNXT_RE_SQ_MSN_SEARCH_START_PSN_MASK));
 }
 
-__device__ __forceinline__ void QueuePairBNXT::acquire_lock(uint32_t* lock) {
-  uint32_t expected;
+template <typename PostOptions, typename Body>
+__device__ __forceinline__ void QueuePairBNXT::with_sq_lock(uint64_t group, bool leader,
+                                                            Body&& body) {
+  if constexpr (PostOptions::ThreadSafe) {
+    // spin without sleeping, as acquire_lock() did
+    for_each_locked_group<0>(group, leader, [&] { return try_acquire_lock(&sq.lock); }, body);
+  } else {
+    body();
+  }
+}
 
-  do {
-    expected = 0;
-  } while (0 == __scoped_atomic_compare_exchange_n(lock, &expected, 1, false, __ATOMIC_ACQUIRE,
-                                                   __ATOMIC_ACQUIRE, __MEMORY_SCOPE_SYSTEM));
+__device__ __forceinline__ bool QueuePairBNXT::try_acquire_lock(uint32_t* lock) {
+  uint32_t expected = 0;
+  return __scoped_atomic_compare_exchange_n(lock, &expected, 1, false, __ATOMIC_ACQUIRE,
+                                            __ATOMIC_ACQUIRE, __MEMORY_SCOPE_SYSTEM);
 }
 
 __device__ __forceinline__ void QueuePairBNXT::release_lock(uint32_t* lock) {

@@ -105,6 +105,8 @@ TesterArguments::TesterArguments(int argc, char* argv[]) {
     } else if (arg == "-x") {
       i++;
       shmem_context = atoi(argv[i]);
+    } else if (arg == "-defaultctx") {
+      default_ctx = true;
     } else if (arg == "-m") {
       int atomics_addr_mode = atoi(argv[i]);
       if (atomics_addr_mode >= static_cast<int>(AddrMode::PerGrid) &&
@@ -292,6 +294,7 @@ void TesterArguments::show_usage(std::string executable_name) {
   std::cout << "\t-o <Operation type for the random_access test>\n";
   std::cout << "\t-ta <Number of Thread Accessing the communication>\n";
   std::cout << "\t-x <shmem context>\n";
+  std::cout << "\t-defaultctx use ROCSHMEM_CTX_DEFAULT instead of creating a context (flood)\n";
   std::cout << "\t-m Atomics Address mode\n";
   std::cout << "\t-n Set both loop and loop_large count\n";
   std::cout << "\t-nloop Set loop count\n";
