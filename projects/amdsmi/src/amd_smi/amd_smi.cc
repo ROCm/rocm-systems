@@ -73,7 +73,8 @@
 std::mutex myMutex;
 
 #define SIZE 10
-char proc_id[SIZE] = "\0";
+// Per thread: a CPU API writes its handle's index here and then parses it.
+static thread_local char proc_id[SIZE] = "\0";
 
 static const std::map<amdsmi_accelerator_partition_type_t, std::string> partition_types_map = {
     {AMDSMI_ACCELERATOR_PARTITION_SPX, "SPX"}, {AMDSMI_ACCELERATOR_PARTITION_DPX, "DPX"},

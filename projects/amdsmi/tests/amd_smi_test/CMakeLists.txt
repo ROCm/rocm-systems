@@ -140,6 +140,14 @@ target_link_libraries(
     ${FILESYSTEM_LIB}
 )
 
+if(ENABLE_ESMI_LIB)
+    # cpu_api_threads_test.cc fakes these ESMI calls.
+    target_link_options(
+        ${TEST}
+        PRIVATE "LINKER:--wrap=esmi_first_online_core_on_socket" "LINKER:--wrap=esmi_socket_power_cap_set"
+    )
+endif()
+
 # NIC telemetry suite: injected fakes and a tmpdir hwmon tree, so it needs no NIC or root. The
 # tools that need a live interface stay in tests/nic/build_tests.sh. -fno-rtti matches amdsminic.
 add_executable(test_nic_telemetry_suite ${CMAKE_CURRENT_SOURCE_DIR}/../nic/test_nic_telemetry_suite.cpp)
