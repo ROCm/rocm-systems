@@ -18,6 +18,95 @@ from configure_rust import cmake_set, rust_flags, validate_host
 
 
 class ConfigureTests(unittest.TestCase):
+    def test_shared_image_install_preserves_aliases(self):
+        runtimes = Path(__file__).resolve().parents[2]
+        for system in ("Linux", "Windows"):
+            with self.subTest(
+                system=system
+            ), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                binary = root / "build"
+                prefix = root / "installed prefix"
+                script = f"""cmake_minimum_required(VERSION 3.25)
+project(InstallFixture LANGUAGES NONE)
+set(CMAKE_INSTALL_LIBDIR custom-lib)
+set(CMAKE_INSTALL_BINDIR custom-bin)
+set(CMAKE_INSTALL_INCLUDEDIR custom-include)
+set(CMAKE_INSTALL_DATADIR custom-share)
+include(GNUInstallDirs)
+include("{runtimes.as_posix()}/cmake/RuntimeRust.cmake")
+add_subdirectory("{runtimes.as_posix()}/api-headers" api-headers)
+set(_runtime_library_dir "${{CMAKE_BINARY_DIR}}/lib")
+set(CMAKE_SHARED_LIBRARY_PREFIX lib)
+set(CMAKE_SHARED_LIBRARY_SUFFIX .so)
+add_custom_target(rocm_runtime_rust)
+include("{runtimes.as_posix()}/cmake/SharedImage.cmake")
+file(GENERATE OUTPUT "$<TARGET_FILE:runtime_shared_image>" CONTENT "runtime fixture\\n")
+if(WIN32)
+    file(GENERATE OUTPUT "$<TARGET_LINKER_FILE:runtime_shared_image>" CONTENT "import fixture\\n")
+endif()
+get_property(links GLOBAL PROPERTY _runtime_link_commands)
+add_custom_target(stage_aliases ALL ${{links}} VERBATIM)
+"""
+                (root / "CMakeLists.txt").write_text(script)
+                for command in (
+                    [
+                        "cmake",
+                        "-S",
+                        str(root),
+                        "-B",
+                        str(binary),
+                        "-G",
+                        "Ninja",
+                        f"-DCMAKE_SYSTEM_NAME={system}",
+                    ],
+                    ["cmake", "--build", str(binary)],
+                    ["cmake", "--install", str(binary), "--prefix", str(prefix)],
+                ):
+                    result = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(
+                        result.returncode, 0, result.stdout + result.stderr
+                    )
+                library = prefix / "custom-lib"
+                if system == "Linux":
+                    expected_links = {
+                        "libhsa-runtime64.so.1": "libhsa-runtime64.so.1.21.0",
+                        "libhsa-runtime64.so": "libhsa-runtime64.so.1",
+                        "libhsa_runtime64.so": "libhsa-runtime64.so.1",
+                        "libamdf.so.0": "libhsa-runtime64.so.1",
+                        "libamdf.so": "libamdf.so.0",
+                    }
+                    self.assertEqual(
+                        {path.name for path in library.iterdir()},
+                        set(expected_links) | {"libhsa-runtime64.so.1.21.0"},
+                    )
+                    for name, destination in expected_links.items():
+                        self.assertTrue((library / name).is_symlink(), name)
+                        self.assertEqual(os.readlink(library / name), destination)
+                        self.assertEqual(
+                            (library / name).read_text(), "runtime fixture\n"
+                        )
+                else:
+                    self.assertEqual(
+                        (prefix / "custom-bin/rocddi_runtime.dll").read_text(),
+                        "runtime fixture\n",
+                    )
+                    self.assertEqual(
+                        (library / "rocddi_runtime.dll.lib").read_text(),
+                        "import fixture\n",
+                    )
+                # Header-only consumers such as rocJITsu do not install this tree.
+                # The complete runtimes project owns public header installation.
+                self.assertFalse((prefix / "custom-include").exists())
+                notice = (
+                    prefix
+                    / "custom-share/licenses/rocm-runtimes/debugger-traps-LICENSE"
+                )
+                self.assertEqual(
+                    notice.read_bytes(),
+                    (runtimes / "ddi/libhsa/src/debugger/traps/LICENSE").read_bytes(),
+                )
+
     def test_configured_paths_survive_working_directory_changes(self):
         helpers = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:

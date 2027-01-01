@@ -20,6 +20,17 @@ target_link_libraries(
     runtime_shared_image
     INTERFACE rocm_runtime::runtime_headers
 )
+install(
+    IMPORTED_RUNTIME_ARTIFACTS runtime_shared_image
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+if(WIN32)
+    install(
+        FILES "$<TARGET_LINKER_FILE:runtime_shared_image>"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    )
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Older AMDF binaries request the former libamdf.so.0 SONAME.
     set_property(GLOBAL APPEND PROPERTY _runtime_link_commands
@@ -41,6 +52,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "${_runtime_library_dir}/libamdf.so.0"
         "${_runtime_library_dir}/libamdf.so"
         "${_runtime_library_dir}/libhsa_runtime64.so"
+    )
+    install(
+        FILES
+            "${_runtime_library_dir}/libhsa-runtime64.so.${_runtime_hsa_abi_major}"
+            "${_runtime_library_dir}/libhsa-runtime64.so"
+            "${_runtime_library_dir}/libhsa_runtime64.so"
+            "${_runtime_library_dir}/libamdf.so.0"
+            "${_runtime_library_dir}/libamdf.so"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     )
 endif()
 

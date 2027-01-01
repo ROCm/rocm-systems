@@ -70,7 +70,14 @@ cmake -S runtimes -B build/runtimes -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DROCM_RUNTIMES_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 cmake --build build/runtimes
 ctest --test-dir build/runtimes --output-on-failure
+cmake --install build/runtimes --prefix /path/to/install
 ```
+
+Installation copies the shared image with its existing aliases, the AMDF static
+archive, the public headers, and the debugger trap license. Destinations follow
+`GNUInstallDirs`; tests remain in the build tree.
+Consumers of `hsa/hsa_api_trace.h` define `AMD_INTERNAL_BUILD` for its existing
+sibling-header layout, as the build-tree profiler fixture does.
 
 Use `ROCM_RUNTIMES_CARGO`, `ROCM_RUNTIMES_RUSTC`, and `ROCM_RUNTIMES_LLD` to
 provide explicit executable paths. An already-installed rustup toolchain also
