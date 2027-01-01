@@ -2618,7 +2618,13 @@ endif()
 # SharedPool handoff, concurrent-close, L2 mutex, and Spinlock wakeup tests are
 # registered separately so CTest can bound a deadlocked child process, including
 # helper destruction.
-rj_add_gtest_tests(rocjitsu_tests TEST_FILTER "${_rj_gtest_exclusions}")
+# With PRE_TEST, CMake 4.4 includes its parsing of the large GoogleTest JSON
+# list in the discovery timeout.
+rj_add_gtest_tests(
+    rocjitsu_tests
+    TEST_FILTER "${_rj_gtest_exclusions}"
+    DISCOVERY_TIMEOUT 60
+)
 if(RJ_INSTALL_TESTS)
     file(
         APPEND "${RJ_INSTALL_CTEST_FILE}"
@@ -3822,6 +3828,16 @@ get_filename_component(
 )
 get_filename_component(RJ_HIP_TEST_CONFIG_NAME "${RJ_HIP_TEST_CONFIG}" NAME)
 set(RJ_CLI "$<TARGET_FILE:rocjitsu_bin>")
+
+rj_add_test(
+    REQUIRES_INTERPOSER
+    NAME RuntimeDirectoryCleanupTest
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_runtime_directory_cleanup.py
+        ${RJ_CLI} ${RJ_CDNA4_KMD_CONFIG}
+    TIMEOUT 30
+)
 
 if(TARGET rocjitsu_test_bin)
     # Only the test launcher and its preload library link the shutdown probe.
