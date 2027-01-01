@@ -18,6 +18,7 @@ import os
 import stat
 import sys
 import unittest
+from typing import Optional
 
 import common.common as common
 import common.runcmd as runcmd
@@ -104,6 +105,19 @@ CLK_LIMIT_METRIC_KEYS = {"SCLK": "gfx_0", "MCLK": "mem_0", "FCLK": "fclk_0"}
 # --clk-limit probe values are rounded up to a multiple of this. Cosmetic only:
 # the driver accepts any MHz within range.
 CLK_LIMIT_MHZ_STEP = 10
+
+# The in-range --perf-determinism value sits this far below the top SCLK level, so
+# the write moves the cap instead of restating it.
+PERF_DETERMINISM_MARGIN_MHZ = 100
+
+# The out-of-range value sits this far above the top SCLK level. The driver takes
+# the determinism mode, then refuses a cap above the top level.
+PERF_DETERMINISM_OVER_MAX_MHZ = 50
+
+NPM_STATUS_ENABLED = amdsmi.amdsmi_wrapper.AMDSMI_NPM_STATUS_ENABLED
+
+# A node power limit above any node's maximum, which the CLI refuses before writing.
+NODE_POWER_LIMIT_OUT_OF_RANGE_W = 1000000
 
 
 class TestCliBase(unittest.TestCase):
@@ -195,6 +209,9 @@ class TestCliBase(unittest.TestCase):
     # this flag guards the first-and-only initialization.
     _initialized = False
 
+    # The node's NPM info read at setup, or None when no processor answers an NPM query.
+    npm_info: Optional[dict] = None
+
     @classmethod
     def setUpClass(cls):
         if TestCliBase._initialized:
@@ -215,6 +232,7 @@ class TestCliBase(unittest.TestCase):
         TestCliBase.clk_freq = baseline["clk_freq"]
         TestCliBase.gpus = baseline["gpus"]
         TestCliBase.sub_args = baseline["sub_args"]
+        TestCliBase.npm_info = baseline["npm_info"]
         TestCliBase._initialized = True
 
     @classmethod
@@ -285,6 +303,7 @@ class TestCliBase(unittest.TestCase):
             #'LEVEL': ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
         }
         baseline["clk_freq"] = cls._read_clk_freq()
+        baseline["npm_info"] = cls._read_npm_info()
         return baseline
 
     @classmethod
@@ -353,6 +372,34 @@ class TestCliBase(unittest.TestCase):
         finally:
             amdsmi.amdsmi_shut_down()
         return per_gpu
+
+    @classmethod
+    def _read_npm_info(cls):
+        """The node's NPM info from the library, or None when no processor answers an NPM query."""
+        cls.common.amdsmi_smart_init()
+        try:
+            for processor in amdsmi.amdsmi_get_processor_handles():
+                try:
+                    return amdsmi.amdsmi_get_npm_info(amdsmi.amdsmi_get_node_handle(processor))
+                except amdsmi.AmdSmiLibraryException:
+                    continue
+            return None
+        finally:
+            amdsmi.amdsmi_shut_down()
+
+    @staticmethod
+    def _npm_limit_settable(npm):
+        """Whether the sweep can write the node maximum and restore the starting limit.
+
+        NPM enabled, limit and max readable, limit within max.
+        """
+        return (
+            bool(npm)
+            and npm["status"] == NPM_STATUS_ENABLED
+            and isinstance(npm["limit"], int)
+            and isinstance(npm["max_node_power_limit"], int)
+            and 0 < npm["limit"] <= npm["max_node_power_limit"]
+        )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -523,6 +570,8 @@ class TestCliBase(unittest.TestCase):
                                     )
                             elif sub_arg == "SCLKMAX":  # arg --perf-determinism
                                 options.append("{perf_determinism}")
+                                options.append("{perf_determinism_over_max}")
+                                options.append("{perf_determinism_over_all}")
                             elif sub_arg == "TYPE/INDEX":  # arg
                                 for compute_partition_mode in self.compute_partition_modes:
                                     options.append(f"{items[item_index]} {compute_partition_mode}")
@@ -532,6 +581,8 @@ class TestCliBase(unittest.TestCase):
                             elif sub_arg == "MODE":  # arg --compute-partition-mem-alloc-mode
                                 for mem_alloc_mode in ["CAPPING", "ALL"]:
                                     options.append(f"{items[item_index]} {mem_alloc_mode}")
+                            elif sub_arg == "WATTS" and items[item_index] == "--node-power-limit":
+                                options.append("{node_power_limit}")
                             elif sub_arg == "WATTS":  # arg --power-cap
                                 for power_type in self.power_types:
                                     options.append(f"--power-cap {{min_power}} {power_type}")
@@ -766,16 +817,38 @@ class TestCliBase(unittest.TestCase):
                         elif nameStr == "{max_power}":
                             cmd = cmd.replace("{max_power}", str(max_power), 1)
                 elif nameStr == "{perf_determinism}":
-                    clock_sys = self.static_data["gpu_data"][gpu_index]["clock"]["sys"]
-                    if clock_sys != "N/A" and len(clock_sys["frequency_levels"]):
-                        num = len(clock_sys["frequency_levels"])
-                        level = f"Level {num - 1}"
-                        clock_freq = int(clock_sys["frequency_levels"][level]["value"])
-                        cmd = cmd.replace(
-                            "{perf_determinism}", f"--perf-determinism {clock_freq + 50}", 1
-                        )
-                    else:
+                    # Without --gpu every GPU takes the value, so it must sit inside
+                    # every GPU's table.
+                    indices = (
+                        [gpu_index] if explicit_gpu else range(len(self.static_data["gpu_data"]))
+                    )
+                    bounds = [sclk for sclk in map(self._sclk_bounds, indices) if sclk]
+                    if not bounds:
                         cmd = ""
+                    else:
+                        bottom = max(sclk[0] for sclk in bounds)
+                        top = min(sclk[1] for sclk in bounds)
+                        value = max(bottom, top - PERF_DETERMINISM_MARGIN_MHZ)
+                        cmd = cmd.replace(nameStr, f"--perf-determinism {value}", 1)
+                elif nameStr in ("{perf_determinism_over_max}", "{perf_determinism_over_all}"):
+                    # over_max is above the target GPU's top only: without --gpu the
+                    # other GPUs may refuse it too or accept it. over_all is above
+                    # every GPU's top.
+                    sclk = self._sclk_bounds(gpu_index)
+                    target = sclk[1] + PERF_DETERMINISM_OVER_MAX_MHZ if sclk else None
+                    value = target
+                    if nameStr == "{perf_determinism_over_all}":
+                        indices = range(len(self.static_data["gpu_data"]))
+                        tops = [bounds[1] for bounds in map(self._sclk_bounds, indices) if bounds]
+                        value = max(tops) + PERF_DETERMINISM_OVER_MAX_MHZ if tops else None
+                        if explicit_gpu or value == target:
+                            value = None
+                    if value is None:
+                        cmd = ""
+                    else:
+                        # The library reports the driver's EINVAL as NOT_SUPPORTED.
+                        cond = [amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+                        cmd = cmd.replace(nameStr, f"--perf-determinism {value}", 1)
                 elif "clk_limit" in nameStr:
                     clk_type, bound = CLK_LIMIT_TARGETS[nameStr]
                     value = self._clk_limit_probe_value(
@@ -805,6 +878,11 @@ class TestCliBase(unittest.TestCase):
                 elif nameStr.startswith("{profile_"):
                     profile = nameStr[len("{profile_") : -1]
                     if self._profile_supported(gpu_index, explicit_gpu, profile):
+                        if profile == "CUSTOM":
+                            # The driver takes CUSTOM only with parameters, which neither
+                            # the CLI nor the API can pass; the library reports its EINVAL
+                            # as NOT_SUPPORTED.
+                            cond = [amdsmi.AmdSmiStatus.NOT_SUPPORTED]
                         cmd = cmd.replace(nameStr, profile, 1)
                     else:
                         cmd = ""
@@ -843,6 +921,16 @@ class TestCliBase(unittest.TestCase):
                             cmd = ""
                     else:
                         cmd = ""
+                elif nameStr == "{node_power_limit}":
+                    if self._npm_limit_settable(self.npm_info):
+                        value = self.npm_info["max_node_power_limit"]
+                    else:
+                        # Refused before any write. Without an NPM node, or when its query
+                        # failed, the CLI may print NOT_SUPPORTED and exit 0.
+                        value = NODE_POWER_LIMIT_OUT_OF_RANGE_W
+                        refused = AmdSmiExitCode.INVALID_PARAMETER_VALUE
+                        cond = [*ok, refused] if self.npm_info is None else [refused]
+                    cmd = cmd.replace(nameStr, f"--node-power-limit {value}", 1)
             # The NIC path prints once and never loops, so the parser rejects --watch with --nic
             words = cmd.split()
             if "--nic" in words and ("--watch" in words):
@@ -1005,6 +1093,14 @@ class TestCliBase(unittest.TestCase):
         """Reply to pipe to a command whose parser prompts, else None."""
         return self._lookup(self.PROMPT_ANSWERS, cmd)
 
+    def _sclk_bounds(self, gpu_index):
+        """The bottom and top SCLK levels from ``static --json``, or None when unreadable."""
+        clock_sys = self.static_data["gpu_data"][gpu_index]["clock"]["sys"]
+        if clock_sys == "N/A" or not clock_sys["frequency_levels"]:
+            return None
+        levels = clock_sys["frequency_levels"]
+        return int(levels["Level 0"]["value"]), int(levels[f"Level {len(levels) - 1}"]["value"])
+
     def _profile_supported(self, gpu_index, explicit_gpu, profile=None):
         """Whether `amd-smi static --profile` lists *profile* on the target devices.
 
@@ -1070,10 +1166,11 @@ class TestCliBase(unittest.TestCase):
 
     @classmethod
     def _clk_limit_probe_value(cls, clocks, clk_type, bound):
-        """A value inside the clock's reported range, or None when there is none.
+        """A value strictly inside the clock's reported range, or the bound when none is.
 
         Replaying the reported bound is a no-op -- the CLI answers "already set"
-        -- so a sweep built from it never shows that a limit can move.
+        without writing -- so it is sent only when no whole MHz lies between MIN
+        and MAX, which still runs the command.
 
         Args:
             clocks: the ``clock`` object from ``metric --json`` for one device.
@@ -1081,24 +1178,26 @@ class TestCliBase(unittest.TestCase):
             bound: ``"MIN"`` or ``"MAX"``.
 
         Returns:
-            int | None: the value to send, or None when the clock is unreadable
-            or its range is too narrow to step into.
+            int | None: the value to send, or None when the clock is unreadable.
         """
         low = cls._clk_limit_value(clocks, clk_type, "MIN")
         high = cls._clk_limit_value(clocks, clk_type, "MAX")
         if low is None or high is None:
             return None
+        if high - low < 2:
+            return low if bound == "MIN" else high
 
-        # A quarter in from each end leaves MIN below MAX whichever is written first.
-        quarter = (high - low) // 4
-        if quarter <= 0:
-            return None
-        target = low + quarter if bound == "MIN" else high - quarter
+        # A quarter in from each end keeps the MIN value at or below the MAX value. On MCLK
+        # and FCLK the CLI snaps MAX down to a DPM level, which can land below MIN, so MIN
+        # may be refused.
+        step_in = max((high - low) // 4, 1)
+        target = low + step_in if bound == "MIN" else high - step_in
 
-        # Rounding up can carry a narrow range past its own ceiling. It cannot fall
-        # below the floor: quarter is at least 1, so target already exceeds it.
-        target = math.ceil(target / CLK_LIMIT_MHZ_STEP) * CLK_LIMIT_MHZ_STEP
-        return min(target, high)
+        # Round up for readability unless that reaches the ceiling. A rounded MIN
+        # never passes MAX: whenever MAX keeps its unrounded target, no multiple of
+        # the step lies between that target and the ceiling.
+        rounded = math.ceil(target / CLK_LIMIT_MHZ_STEP) * CLK_LIMIT_MHZ_STEP
+        return rounded if rounded < high else target
 
     def _accepted_codes(self, cond):
         """Exit codes *cond* names, as a tuple; a bare code becomes a 1-tuple.
