@@ -796,6 +796,9 @@ Set Arguments:
                                                 N/A
   -c, --clk-level CLK_TYPE [FREQ_LEVELS ...]  Set one or more sclk (aka gfxclk), mclk, fclk, pcie, or socclk frequency levels.
                                                 Use `amd-smi static --clock` to find acceptable levels.
+                                                Use `amd-smi static --bus` to find acceptable pcie levels.
+                                                sclk is a frequency range on MI200, MI300 and MI350 series GPUs: use `--clk-limit sclk` there.
+                                                On MI450 series GPUs, set clocks through an AMPP profile (`--ampp-configure`).
   -L, --clk-limit CLK_TYPE LIM_TYPE VALUE     Sets the sclk (aka gfxclk), mclk, or fclk minimum and maximum frequencies.
                                                 ex: amd-smi set -L (sclk | mclk | fclk) (min | max) value
                                                 For mclk and fclk ONLY, a max value is rounded down to the nearest selectable DPM level; sclk is honored exactly.
