@@ -18,7 +18,8 @@
 #      rccl-UnitTestsFixtures, the ConnCheck host/device tests, and
 #      rccl-UnitTestsGinSdmaBroadcastPolicy, rccl-UnitTestsGinSdmaAllGatherPolicy -> rccl.env
 #   4. projects/rccl-tests        build rccl-tests (DEVICE_API + GIN)
-#   5. rccl-UnitTestsGinAnvilSdmaFactory  SDMA factory gtest (single-node)
+#   5. rccl-UnitTestsGinAnvilSdmaFactory, rccl-UnitTestsGinRocshmemGdaFactory
+#      factory gtests (single-node)
 #   6. run-gin-ci.sh              run the GIN tests (non-gating)
 #
 # No rocSHMEM build: a GIN librccl.so is self-contained (compiles the GIN host
@@ -200,7 +201,7 @@ assert_conn_check_kernels_in_fatbin() {
 assert_conn_check_kernels_in_fatbin "${librccl}"
 echo "    conn-check kernels present in ${librccl} .hip_fatbin"
 
-echo "==> [3/6] build fixtures, ConnCheck, GinSdmaBroadcastPolicy, GinSdmaAllGatherPolicy, GinAnvilSdmaFactory, and UnitTestsMPI"
+echo "==> [3/6] build fixtures, ConnCheck, GinSdmaBroadcastPolicy, GinSdmaAllGatherPolicy, GinAnvilSdmaFactory, GinRocshmemGdaFactory, and UnitTestsMPI"
 (
   cd "${rccl_build}"
   # ENABLE_MPI_TESTS is what creates the rccl-UnitTestsMPI target (test/
@@ -223,6 +224,7 @@ echo "==> [3/6] build fixtures, ConnCheck, GinSdmaBroadcastPolicy, GinSdmaAllGat
     rccl-UnitTestsGinSdmaBroadcastPolicy \
     rccl-UnitTestsGinSdmaAllGatherPolicy \
     rccl-UnitTestsGinAnvilSdmaFactory \
+    rccl-UnitTestsGinRocshmemGdaFactory \
     rccl-UnitTestsMPI
 )
 if [[ ! -x "${rccl_fixtures_bin}" ]]; then
@@ -381,21 +383,26 @@ for _env in rocm ompi rccl; do
 done
 set +a
 
-# --- unit test: SDMA factory gtest (single-node, no MPI needed). ---
-# Self-contained: compiles factory + anvil.cpp directly, no librccl.so link.
-echo "==> [5/6] run SDMA factory unit tests"
-sdma_factory_test="${RCCL_FIXTURES_BIN_DIR}/rccl-UnitTestsGinAnvilSdmaFactory"
-if [[ -x "${sdma_factory_test}" ]]; then
-  _sysdeps_lib=""
-  for _sp in "${ROCM_PATH}/lib/rocm_sysdeps/lib" "${ROCM_PATH}/core/lib/rocm_sysdeps/lib"; do
-    [[ -d "${_sp}" ]] && _sysdeps_lib="${_sp}"
-  done
-  export LD_LIBRARY_PATH="${RCCL_INSTALL_PREFIX}/lib:${ROCM_PATH}/lib${_sysdeps_lib:+:${_sysdeps_lib}}:${LD_LIBRARY_PATH:-}"
-  "${sdma_factory_test}" --gtest_output="xml:${logs_dir}/sdma-factory-test.xml" \
-    || echo "WARNING: SDMA factory unit tests failed (non-gating)" >&2
-else
-  echo "  SKIP: ${sdma_factory_test} not found (BUILD_TESTS may be off)"
-fi
+# --- unit tests: SDMA and rocSHMEM-GDA factory gtests (single-node, no MPI). ---
+# Self-contained: each compiles its factory directly, no librccl.so link. The
+# GDA factory skips its NIC-dependent cases when no GDA-capable NIC is present.
+echo "==> [5/6] run factory unit tests"
+_sysdeps_lib=""
+for _sp in "${ROCM_PATH}/lib/rocm_sysdeps/lib" "${ROCM_PATH}/core/lib/rocm_sysdeps/lib"; do
+  [[ -d "${_sp}" ]] && _sysdeps_lib="${_sp}"
+done
+export LD_LIBRARY_PATH="${RCCL_INSTALL_PREFIX}/lib:${ROCM_PATH}/lib${_sysdeps_lib:+:${_sysdeps_lib}}:${LD_LIBRARY_PATH:-}"
+for _factory in "SDMA:rccl-UnitTestsGinAnvilSdmaFactory:sdma-factory-test" \
+                "GDA:rccl-UnitTestsGinRocshmemGdaFactory:gda-factory-test"; do
+  IFS=: read -r _label _bin _xml <<< "${_factory}"
+  _factory_test="${RCCL_FIXTURES_BIN_DIR}/${_bin}"
+  if [[ -x "${_factory_test}" ]]; then
+    "${_factory_test}" --gtest_output="xml:${logs_dir}/${_xml}.xml" \
+      || echo "WARNING: ${_label} factory unit tests failed (non-gating)" >&2
+  else
+    echo "  SKIP: ${_factory_test} not found (BUILD_TESTS may be off)"
+  fi
+done
 
 # --- test phase -> test-%j.{out,err}. Don't fail the sbatch on test failures
 # (that would look like a build/infra failure); drop a `tests-failed` sentinel

@@ -187,7 +187,7 @@ if (ENABLE_DEVICE_API)
     # rccl_common and every *_perf test read ncclDevComm and the nccl_device
     # headers, and all of them must see the layout librccl was built with. Keep
     # the install prefix ahead of hip::device's /opt/rocm. Do not add
-    # ${RCCL_SOURCE_DIR}/src/include: it shadows rccl-tests os.h.
+    # the rccl source tree's src/include: it shadows rccl-tests os.h.
     if (_rccl_device_inc)
         get_property(_rccl_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
         list(FILTER _rccl_dir_targets INCLUDE REGEX "_perf$")
@@ -195,18 +195,4 @@ if (ENABLE_DEVICE_API)
             target_include_directories(${_rccl_dev_tgt} BEFORE PRIVATE "${_rccl_device_inc}")
         endforeach()
     endif()
-endif()
-
-if (ENABLE_ROCSHMEM_GIN AND RCCL_SOURCE_DIR)
-    add_executable(gin_rocshmem_gda_factory_test ${CMAKE_CURRENT_SOURCE_DIR}/gin_rocshmem_gda_factory_test.cu)
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/gin_rocshmem_gda_factory_test.cu PROPERTIES LANGUAGE CXX)
-    target_include_directories(gin_rocshmem_gda_factory_test PRIVATE
-        ${ROCM_PATH}/include
-        ${RCCL_SOURCE_DIR}/src/include
-    )
-    target_compile_options(gin_rocshmem_gda_factory_test PRIVATE -xhip)
-    target_link_libraries(gin_rocshmem_gda_factory_test PRIVATE
-        roc::rccl
-        $<TARGET_NAME_IF_EXISTS:MPI::MPI_CXX>)
-    set_target_properties(gin_rocshmem_gda_factory_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
