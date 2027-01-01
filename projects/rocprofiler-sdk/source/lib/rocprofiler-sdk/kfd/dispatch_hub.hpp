@@ -173,6 +173,7 @@ public:
     ~DispatchHub() = default;
 
     DispatchHub(const DispatchHub&) = delete;
+
     DispatchHub& operator=(const DispatchHub&) = delete;
 
     // --- enqueue side -----------------------------------------------------
@@ -189,6 +190,14 @@ public:
     {
         if(m_abandoned.load(std::memory_order_acquire)) return false;
 
+        // Lock-free pre-pass: in-batch duplicates and per-GPU counts.
+        if(!keys_unique(batch.size(),
+                        [&batch](size_t i) -> const correlation_key& { return batch[i].key; }))
+            return false;
+        auto batch_by_gpu = std::unordered_map<uint32_t, size_t>{};
+        for(const auto& reg : batch)
+            ++batch_by_gpu[reg.key.gpu_id];
+
         auto lk = std::lock_guard<std::mutex>{m_mu};
         // reject on the process-wide disable latch, checked under
         // m_mu (NOT m_mode, which is teardown-only and must keep admitting
@@ -197,21 +206,14 @@ public:
         // swept by the drain; one that acquires m_mu after it observes the latch.
         if(signal_less_disabled()) return false;
 
-        for(size_t i = 0; i < batch.size(); ++i)
-        {
-            if(!key_admissible_locked(batch[i].key)) return false;
-            for(size_t j = 0; j < i; ++j)
-                if(batch[j].key == batch[i].key) return false;
-        }
+        for(const auto& reg : batch)
+            if(!key_admissible_locked(reg.key)) return false;
 
         // Per-GPU cap, evaluated for the WHOLE batch in this one critical section
         // so two batches cannot each observe headroom only one has. Eligibility uses
         // the same clock domain (steady_now_ns) as gc_deadline_ns / gc_closed_windows.
-        const size_t   cap          = hub_max_pending_per_gpu();
-        const uint64_t now_ns       = steady_now_ns();
-        auto           batch_by_gpu = std::unordered_map<uint32_t, size_t>{};
-        for(const auto& reg : batch)
-            ++batch_by_gpu[reg.key.gpu_id];
+        const size_t   cap    = hub_max_pending_per_gpu();
+        const uint64_t now_ns = steady_now_ns();
 
         // Read-only victim selection across ALL GPUs first; evict only once every
         // GPU's shortfall is satisfied, so a shortfall on a later GPU leaves the
@@ -241,10 +243,31 @@ public:
             e.window         = std::move(reg.window);
             e.payload        = std::move(reg.payload);
             e.seq            = m_next_seq++;
+            const auto* _w   = e.window.get();
             m_entries.emplace(reg.key, std::move(e));
             ++m_pending_by_gpu[reg.key.gpu_id];
+            if(_w != nullptr) ++m_pending_by_window[_w];
         }
         return true;
+    }
+
+    // Per-batch enqueue hint for one (gpu, doorbell slot): disable latch, session
+    // mode and slot quarantine. Lock-free while no slot is quarantined; advisory
+    // only -- register_batch() stays authoritative (keys, cap) and its refusal
+    // replays the signal path.
+    bool can_register_batch(uint32_t gpu_id, uint32_t doorbell_slot) const
+    {
+        if(m_abandoned.load(std::memory_order_acquire)) return false;
+        if(signal_less_disabled() ||
+           m_mode.load(std::memory_order_acquire) != session_mode::running)
+            return false;
+        if(m_quarantined_count.load(std::memory_order_acquire) == 0) return true;
+
+        auto lk = std::lock_guard<std::mutex>{m_mu};
+        if(signal_less_disabled() ||
+           m_mode.load(std::memory_order_acquire) != session_mode::running)
+            return false;
+        return m_quarantined.count({gpu_id, doorbell_slot}) == 0;
     }
 
     // Would register_batch() accept these keys right now? Advisory only: the
@@ -252,23 +275,22 @@ public:
     bool can_register_batch(const std::vector<correlation_key>& keys) const
     {
         if(m_abandoned.load(std::memory_order_acquire)) return false;
+        if(!keys_unique(keys.size(),
+                        [&keys](size_t i) -> const correlation_key& { return keys[i]; }))
+            return false;
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
         if(signal_less_disabled()) return false;
-        if(m_mode != session_mode::running) return false;
-        for(size_t i = 0; i < keys.size(); ++i)
-        {
-            if(!key_admissible_locked(keys[i])) return false;
-            for(size_t j = 0; j < i; ++j)
-                if(keys[j] == keys[i]) return false;
-        }
+        if(m_mode.load(std::memory_order_acquire) != session_mode::running) return false;
+        for(const auto& key : keys)
+            if(!key_admissible_locked(key)) return false;
         return true;
     }
 
     // --- reader side ------------------------------------------------------
 
-    // Time-as-generation resolution. The drain already paired START<->EOP
-    // and hands one record here, so there is one hub call and one lock per record.
+    // Time-as-generation resolution. The drain already paired START<->EOP and
+    // hands one record here; record_kernel_ends() applies this rule to a run.
     // With a known START tick, select the entry whose window STRICTLY contains it
     // (containment applied even for a sole candidate -- a stale pending entry could
     // be the sole candidate while the record's true owner is an unregistered later
@@ -287,7 +309,47 @@ public:
         if(m_abandoned.load(std::memory_order_acquire)) return std::nullopt;
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
+        return record_kernel_end_locked(key, start_ticks_opt, end_ticks, region);
+    }
 
+    // One drained completion record, as handed to record_kernel_ends().
+    struct kernel_end
+    {
+        correlation_key         key         = {};
+        std::optional<uint64_t> start_ticks = {};
+        uint64_t                end_ticks   = 0;
+        uint32_t                region      = 0;
+    };
+
+    // record_kernel_end() for a whole run under ONE acquisition of m_mu, so the
+    // processor contends with enqueuing threads once per run, not once per kernel.
+    // Proven completions are appended to `out` in input order; returns how many.
+    // Reserve `out` beforehand so no payload is moved by a reallocation under the lock.
+    size_t record_kernel_ends(const std::vector<kernel_end>& ends, std::vector<proven>& out)
+    {
+        if(ends.empty() || m_abandoned.load(std::memory_order_acquire)) return 0;
+
+        auto   lk     = std::lock_guard<std::mutex>{m_mu};
+        size_t proved = 0;
+        for(const auto& _end : ends)
+        {
+            if(auto _proven = record_kernel_end_locked(
+                   _end.key, _end.start_ticks, _end.end_ticks, _end.region))
+            {
+                out.emplace_back(std::move(*_proven));
+                ++proved;
+            }
+        }
+        return proved;
+    }
+
+private:
+    // Caller holds m_mu. The resolution rule documented on record_kernel_end().
+    std::optional<proven> record_kernel_end_locked(const correlation_key&         key,
+                                                   const std::optional<uint64_t>& start_ticks_opt,
+                                                   uint64_t                       end_ticks,
+                                                   uint32_t                       region)
+    {
         auto [first, last] = m_entries.equal_range(key);
         if(first == last) return std::nullopt;
 
@@ -340,6 +402,7 @@ public:
         return take(first);
     }
 
+public:
     // --- loss side --------------------------------------------------------
 
     // Structural-ambiguity poison ONLY: two live owners on one
@@ -350,6 +413,7 @@ public:
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
         m_quarantined.insert({gpu_id, doorbell_slot});
+        m_quarantined_count.store(m_quarantined.size(), std::memory_order_release);
         auto out = std::vector<leaked>{};
         for(auto it = m_entries.begin(); it != m_entries.end();)
         {
@@ -369,19 +433,21 @@ public:
     // deferred GC: leak+ledger every entry of a window that closed at least
     // close_grace_ns ago. Called on the processor's periodic tick. Returns the
     // payloads for the caller to release OUTSIDE the lock (the hub's standing
-    // contract), plus the loss stats.
+    // contract), plus the loss stats. O(windows with pending entries) per tick; the
+    // O(entries) walk runs only when some window is actually due.
     std::pair<std::vector<leaked>, loss_stats> gc_closed_windows(uint64_t now_ns)
     {
         if(m_abandoned.load(std::memory_order_acquire)) return {};
 
-        auto lk  = std::lock_guard<std::mutex>{m_mu};
+        auto lk = std::lock_guard<std::mutex>{m_mu};
+        if(!any_window_due_locked(now_ns)) return {};
+
         auto out = std::vector<leaked>{};
         auto ids = correlation_id_set{};
         for(auto it = m_entries.begin(); it != m_entries.end();)
         {
             const auto& w = it->second.window;
-            if(w && w->t_close.load(std::memory_order_acquire) != kWindowOpen &&
-               now_ns >= w->gc_deadline_ns)
+            if(w && window_due(*w, now_ns))
             {
                 ids.insert(it->second.correlation_id);
                 out.emplace_back(leak_locked(it));
@@ -405,7 +471,8 @@ public:
         if(m_abandoned.load(std::memory_order_acquire)) return {};
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
-        if(m_mode == session_mode::running) m_mode = session_mode::stopping;
+        if(m_mode.load(std::memory_order_acquire) == session_mode::running)
+            m_mode.store(session_mode::stopping, std::memory_order_release);
         return leak_all_locked();
     }
 
@@ -444,6 +511,14 @@ public:
         return m_entries.size();
     }
 
+    // Distinct owner windows that still hold PENDING entries (the GC index).
+    size_t pending_window_count() const
+    {
+        if(m_abandoned.load(std::memory_order_acquire)) return 0;
+        auto lk = std::lock_guard<std::mutex>{m_mu};
+        return m_pending_by_window.size();
+    }
+
     // Next insertion seq to be assigned. D9 cap eviction orders victims by it. Under m_mu.
     uint64_t current_seq() const
     {
@@ -456,14 +531,14 @@ public:
     {
         if(m_abandoned.load(std::memory_order_acquire)) return session_mode::child_stale;
         auto lk = std::lock_guard<std::mutex>{m_mu};
-        return m_mode;
+        return m_mode.load(std::memory_order_acquire);
     }
 
     void set_mode(session_mode m)
     {
         if(m_abandoned.load(std::memory_order_acquire)) return;
         auto lk = std::lock_guard<std::mutex>{m_mu};
-        m_mode  = m;
+        m_mode.store(m, std::memory_order_release);
     }
 
     // --- fork -------------------------------------------------------------
@@ -496,6 +571,43 @@ private:
 
     // Cap on the loss ledger. Past it, is_ledgered() answers true always.
     static constexpr size_t kLedgerCap = 1u << 20;
+
+    // Small batches compare pairwise (no allocation); large (graph) batches hash.
+    static constexpr size_t kPairwiseDedupLimit = 32;
+
+    // Lock-free: false if any two of the n keys (key_at(i)) are equal.
+    template <typename KeyAt>
+    static bool keys_unique(size_t n, KeyAt&& key_at)
+    {
+        if(n <= kPairwiseDedupLimit)
+        {
+            for(size_t i = 0; i < n; ++i)
+                for(size_t j = 0; j < i; ++j)
+                    if(key_at(j) == key_at(i)) return false;
+            return true;
+        }
+        auto seen = std::unordered_set<correlation_key, correlation_key_hash>{};
+        seen.reserve(n);
+        for(size_t i = 0; i < n; ++i)
+            if(!seen.insert(key_at(i)).second) return false;
+        return true;
+    }
+
+    // A closed window past its GC grace. gc_deadline_ns is read only after the
+    // acquire load observed a closed t_close (published by the destroy path).
+    static bool window_due(const owner_window& w, uint64_t now_ns)
+    {
+        return w.t_close.load(std::memory_order_acquire) != kWindowOpen &&
+               now_ns >= w.gc_deadline_ns;
+    }
+
+    // Caller holds m_mu. O(windows), independent of the number of pending entries.
+    bool any_window_due_locked(uint64_t now_ns) const
+    {
+        for(const auto& _itr : m_pending_by_window)
+            if(window_due(*_itr.first, now_ns)) return true;
+        return false;
+    }
 
     // Caller holds m_mu. A key may be registered onto a quarantined slot never,
     // and onto a slot that already has an OPEN-window entry for this key3 never
@@ -537,9 +649,7 @@ private:
         {
             if(it->first.gpu_id != gpu_id) continue;
             const auto& w = it->second.window;
-            if(w && w->t_close.load(std::memory_order_acquire) != kWindowOpen &&
-               now_ns >= w->gc_deadline_ns)
-                eligible.push_back(it);
+            if(w && window_due(*w, now_ns)) eligible.push_back(it);
         }
         if(eligible.size() < need) return false;
         std::sort(eligible.begin(), eligible.end(), [](const auto& a, const auto& b) {
@@ -581,6 +691,7 @@ private:
         }
         m_entries.clear();
         m_pending_by_gpu.clear();
+        m_pending_by_window.clear();
         auto stats            = loss_stats{};
         stats.dispatches      = out.size();
         stats.correlation_ids = ids.size();
@@ -591,21 +702,27 @@ private:
     // Checked before m_mu on every operation, so a forked child never touches the
     // inherited mutex or map.
     std::atomic<bool> m_abandoned = {false};
+    // Written only under m_mu; atomic so can_register_batch(gpu, slot) reads it lock-free.
+    std::atomic<session_mode> m_mode = {session_mode::running};
+    // m_quarantined.size(), published under m_mu for the same hint.
+    std::atomic<size_t> m_quarantined_count = {0};
 
-    session_mode       m_mode             = session_mode::running;
     pending_entry_map  m_entries          = {};
     correlation_id_set m_ledger           = {};
     bool               m_ledger_saturated = false;
     // A single GPU's queue destroy must not quarantine another GPU's live slot.
     slot_set m_quarantined = {};
-    // Next insertion seq, and live PENDING count per gpu_id (the cap is per-GPU).
-    // Incremented at insert, decremented on every erase path via erase_entry_locked.
-    uint64_t                             m_next_seq       = 0;
-    std::unordered_map<uint32_t, size_t> m_pending_by_gpu = {};
+    // Next insertion seq, and live PENDING count per gpu_id (the cap is per-GPU)
+    // and per owner window (GC's O(windows) due check). Incremented at insert,
+    // decremented on every erase path via erase_entry_locked. A window key stays
+    // valid while counted: each counted entry holds a window_ptr to it.
+    uint64_t                                        m_next_seq          = 0;
+    std::unordered_map<uint32_t, size_t>            m_pending_by_gpu    = {};
+    std::unordered_map<const owner_window*, size_t> m_pending_by_window = {};
 
-    // Caller holds m_mu. Erase an entry and keep m_pending_by_gpu in step; the
-    // single removal point every path funnels through so the per-GPU count cannot
-    // drift. Returns the iterator following the erased element.
+    // Caller holds m_mu. Erase an entry and keep the per-GPU and per-window counts
+    // in step; the single removal point every path funnels through so neither count
+    // can drift. Returns the iterator following the erased element.
     typename pending_entry_map::iterator erase_entry_locked(typename pending_entry_map::iterator it)
     {
         auto _g = m_pending_by_gpu.find(it->first.gpu_id);
@@ -613,8 +730,51 @@ private:
         {
             if(--_g->second == 0) m_pending_by_gpu.erase(_g);
         }
+        if(const auto* _w = it->second.window.get())
+        {
+            auto _c = m_pending_by_window.find(_w);
+            if(_c != m_pending_by_window.end() && _c->second > 0)
+            {
+                if(--_c->second == 0) m_pending_by_window.erase(_c);
+            }
+        }
         return m_entries.erase(it);
     }
+};
+
+// Processor-side buffer of drained EOPs, resolved against the hub in runs of up
+// to kLength under one hub lock each. on_run(std::vector<proven>&&, size_t ends)
+// receives each run's proven completions (input order) and how many EOPs it
+// resolved. Single-threaded: owned by the processor.
+template <typename HubT>
+class kernel_end_run
+{
+public:
+    static constexpr size_t kLength = 256;
+
+    template <typename OnRunFn>
+    void add(HubT& hub, typename HubT::kernel_end end, OnRunFn&& on_run)
+    {
+        m_ends.emplace_back(std::move(end));
+        if(m_ends.size() >= kLength) flush(hub, on_run);
+    }
+
+    template <typename OnRunFn>
+    void flush(HubT& hub, OnRunFn&& on_run)
+    {
+        if(m_ends.empty()) return;
+        auto _proven = std::vector<typename HubT::proven>{};
+        _proven.reserve(m_ends.size());
+        hub.record_kernel_ends(m_ends, _proven);
+        const size_t _ends = m_ends.size();
+        m_ends.clear();
+        on_run(std::move(_proven), _ends);
+    }
+
+    size_t size() const { return m_ends.size(); }
+
+private:
+    std::vector<typename HubT::kernel_end> m_ends = {};
 };
 }  // namespace kfd
 }  // namespace rocprofiler

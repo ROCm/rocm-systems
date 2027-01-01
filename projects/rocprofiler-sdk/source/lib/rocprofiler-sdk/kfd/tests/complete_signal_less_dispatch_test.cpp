@@ -29,9 +29,11 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -496,4 +498,62 @@ TEST(complete_signal_less_dispatch, uint64_max_adjacent_inputs_never_wrap)
                     std::nullopt, end, enqueue, now, conv.fn(), obs.emit_fn(), obs.retire_fn());
                 check(obs, oc, enqueue, now);
             }
+}
+
+// AIPROFSDK-1315: the batch finalizer moves every record to `complete` once, in
+// order, and an empty batch calls nothing.
+TEST(complete_signal_less_dispatch, batch_moves_every_payload_once)
+{
+    auto batch     = std::vector<std::unique_ptr<unsigned>>{};
+    auto completed = std::vector<std::unique_ptr<unsigned>>{};
+    for(unsigned index = 0; index < 4; ++index)
+        batch.emplace_back(std::make_unique<unsigned>(index));
+    run_complete_signal_less_batch(batch, [&](std::unique_ptr<unsigned>&& value) {
+        completed.emplace_back(std::move(value));
+    });
+    ASSERT_EQ(completed.size(), 4u);
+    for(unsigned index = 0; index < 4; ++index)
+    {
+        EXPECT_EQ(batch[index], nullptr) << "ownership left the batch, index=" << index;
+        ASSERT_NE(completed[index], nullptr);
+        EXPECT_EQ(*completed[index], index) << "completed in order";
+    }
+    batch.clear();
+    run_complete_signal_less_batch(batch, [](std::unique_ptr<unsigned>&&) { FAIL(); });
+}
+
+// A throwing completion must not strand later records: every record is retired
+// exactly once, then the FIRST exception is rethrown.
+TEST(complete_signal_less_dispatch, batch_callback_errors_do_not_strand_other_records)
+{
+    auto batch     = std::vector<size_t>{0, 1, 2, 3};
+    auto observers = std::vector<observer>(batch.size());
+    auto conv      = converter{};
+    try
+    {
+        run_complete_signal_less_batch(batch, [&](size_t&& index) {
+            auto& current = observers[index];
+            run_complete_signal_less_dispatch(
+                std::optional<uint64_t>{500},
+                900,
+                0,
+                10'000'000,
+                conv.fn(),
+                [&](uint64_t, uint64_t) {
+                    ++current.emits;
+                    if(index == 0) throw std::runtime_error("first callback");
+                    if(index == 2) throw std::logic_error("third callback");
+                },
+                current.retire_fn());
+        });
+        FAIL() << "the first callback error must be rethrown";
+    } catch(const std::runtime_error& e)
+    {
+        EXPECT_STREQ(e.what(), "first callback");
+    }
+    for(size_t i = 0; i < observers.size(); ++i)
+    {
+        EXPECT_EQ(observers[i].emits, 1) << i;
+        EXPECT_EQ(observers[i].retires, 1) << i;
+    }
 }
