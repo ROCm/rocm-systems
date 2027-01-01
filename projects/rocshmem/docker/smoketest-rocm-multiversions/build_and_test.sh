@@ -77,10 +77,10 @@ ROCM_VERSIONS=("${RESOLVED[@]}")
 
 SRC="${ROCSHMEM_SRC:-/app/rocshmem}"
 # The rocshmem4py Python project is a standalone project that now lives outside
-# the rocSHMEM C++ tree (rocm-systems/python/rocshmem). Default to its location
+# the rocSHMEM C++ tree (rocm-systems/bindings/python/rocshmem4py). Default to its location
 # relative to $SRC; the wheel step below is skipped when this path is absent
 # (e.g. when only the rocSHMEM project is mounted).
-PYSRC="${ROCSHMEM_PY_SRC:-$SRC/../../python/rocshmem}"
+PYSRC="${ROCSHMEM_PY_SRC:-$SRC/../../bindings/python/rocshmem4py}"
 OMPI="${OMPI_INSTALL:-/opt/ompi}"
 
 HAS_GPU=false

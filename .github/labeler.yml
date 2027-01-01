@@ -96,7 +96,9 @@
 
 "project: rocshmem":
 - changed-files:
-  - any-glob-to-any-file: 'projects/rocshmem/**/*'
+  - any-glob-to-any-file:
+    - 'projects/rocshmem/**/*'
+    - 'bindings/python/rocshmem4py/**/*'
 
 "project: roctracer":
 - changed-files:

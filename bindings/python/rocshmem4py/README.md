@@ -1,7 +1,7 @@
 # rocshmem4py: Python Bindings for rocSHMEM
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
 `rocshmem4py` provides Python bindings for the ROCm OpenSHMEM (rocSHMEM) runtime library, enabling GPU-centric networking through an OpenSHMEM-like interface on AMD ROCm platforms.
 
@@ -40,7 +40,7 @@ Host-facing symbols are exported directly from the compiled extension module
   The linked version is recorded in the wheel version as a local segment
   (`rocshmem4py-0.1.0+rocshmem<ver>`) and exposed at runtime as
   `rocshmem4py.__rocshmem_version__`.
-- Python 3.8+
+- Python 3.11+
 - CMake 3.20+
 - nanobind 2.12.0+ (binding backend)
 - Distributed launcher: `torchrun` (for `init_with_torch()`, IPC/GDA
@@ -91,9 +91,37 @@ export LD_LIBRARY_PATH=$CMAKE_PREFIX_PATH/lib:$ROCM_PATH/lib:$LD_LIBRARY_PATH
 
 > Note: this package is not published to PyPI yet; install from source only.
 
+### ROCm SDK wheel builds
+
+TheRock builds this project after installing the ROCm SDK wheels. It passes the
+SDK version and its standard binding-version suffix to `pip wheel`:
+
+| Variable | Effect | Example |
+| --- | --- | --- |
+| `ROCSHMEM4PY_VERSION_SUFFIX` | Replaces the `+rocshmem<ver>` version suffix. | `+rocm7.10.0` |
+| `ROCM_SDK_VERSION` | Adds `rocm[libraries]==<version>` and generates the SDK loader hook. | `7.10.0` |
+
+The generated `rocshmem4py/_rocm_init.py` calls
+`rocm_sdk.initialize_process()` before `_rocshmem4py` is imported. A source
+build without `ROCM_SDK_VERSION` generates no hook or SDK dependency and uses
+the system loader path described above. The extension itself carries only a
+`$ORIGIN`-relative run path; distribution-specific loader repair belongs to
+TheRock's shared wheel tooling.
+
+`build_tests/` covers this contract without a GPU:
+`CMAKE_PREFIX_PATH=/opt/rocshmem python -m pytest build_tests`.
+
+Built with CPython 3.12 or newer, the extension uses the Python stable ABI, so
+the wheel is tagged `cp312-abi3` and installs on every later CPython. CPython
+3.11, and free-threaded builds, produce a wheel for that one version. A
+stable-ABI build needs CMake 3.26 or newer.
+
 ### Building against different rocSHMEM backend configurations
 
-The binding statically links `librocshmem.a`, so its build and runtime
+The binding statically links `librocshmem.a` because rocSHMEM does not yet ship
+a shared library. The link hides the archive's symbols from the extension's
+dynamic symbol table, preventing interposition with another rocSHMEM copy in
+the process. Its build and runtime
 requirements follow whatever backends/allocators the rocSHMEM install was
 configured with:
 
@@ -387,7 +415,7 @@ For how to launch the tests see [*Running the tests*](#running-the-tests) above.
 Test source layout, the full launcher &times; backend &times; init-tier
 matrix used by `conftest.py`, and CI-author guidance live in the test
 suite's own README:
-<https://github.com/ROCm/rocm-systems/blob/develop/python/rocshmem/tests/README.md>.
+<https://github.com/ROCm/rocm-systems/blob/develop/bindings/python/rocshmem4py/tests/README.md>.
 
 ## Troubleshooting
 
