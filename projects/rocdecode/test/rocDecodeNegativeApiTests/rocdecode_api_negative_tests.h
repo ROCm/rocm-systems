@@ -58,6 +58,7 @@ class RocDecodeApiNegativeTests {
         int TestinvalidParseVideoData();
         int TestParseVideoDataNotifyEos();
         int TestParseVideoDataFormatChange();
+        int TestParseVideoDataAvcLossless();
         int TestinvalidDestroyVideoParser();
         int TestinvalidCreateBitstreamReader();
         int TestinvalidGetBitstreamCodecType();
