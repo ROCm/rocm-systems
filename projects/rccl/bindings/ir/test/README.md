@@ -1,6 +1,6 @@
 # IR_test — Comprehensive functional test for `librccl_device.bc`
 
-`IR_test` verifies every active API exported by `nccl_device_wrapper__impl.h`,
+`IR_test` verifies the APIs of `nccl_device_wrapper__impl.h` listed below,
 covering the full bitcode path end-to-end: C-ABI thunks → vtable dispatch →
 per-implementation device code. It runs on real GPU hardware as a **GoogleTest**
 binary (`IRDeviceTest.*`), so it integrates with `--gtest_filter`, the RCCL
@@ -11,6 +11,7 @@ binary (`IRDeviceTest.*`), so it integrates with `--gtest_filter`, the RCCL
 | File | Purpose |
 |------|---------|
 | `IR_test.cpp` | GoogleTest source — GPU kernels + `TEST_F(IRDeviceTest, …)` cases |
+| `IR_gin_mpi_test.cpp` | Multi-rank cases (`IRGinBarrierMPITest.*`) that need MPI, the host library and GIN |
 
 The build (`hipcc` at `-O0`, with the bitcode routed to the AMDGPU device-side
 LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
@@ -20,7 +21,8 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | GTest case | API / group |
 |------------|-------------|
 | `A_GetPeerPointerTeam` | `ncclGetPeerPointerTeam` — 20 pointer-arithmetic cases |
-| `A2_SessionSizeGetters` | `ncclLsaBarrierSession_C_size`, `ncclGinBarrierSession_C_size`, `ncclBarrierSession_C_size` match the session struct sizes |
+| `A2_SessionSizeGetters` | `ncclLsaBarrierSession_C_size`, `ncclGinBarrierSession_C_size`, `ncclBarrierSession_C_size` and their `_C_alignof` peers, and `ncclGin_C_sizeof`/`_alignof`, match the struct sizes and alignments |
+| `A3_ResourceBufferPeerPointerShim` | `ncclGetResourceBufferPeerPointer_X` — the flattened team reaches the peer-pointer math in `{nRanks, rank, stride}` order |
 | `B1_CoopInitThread` | `ncclCoopAnyInitThread` + `ncclCoopSize/ThreadRank/NumThreads` |
 | `B2_CoopInitWarp` | `ncclCoopAnyInitWarp` + accessors |
 | `B3a_…/B3b_…/B3c_…/B3d_CoopInitLanes_*` | `ncclCoopAnyInitLanes` — full/sparse/single-bit/lane-63 masks |
@@ -31,6 +33,19 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `B7b_LsaBarrierSessionRuntime` | multi-rank `ncclLsaBarrierSession{Init,Arrive,Wait,Sync}` — **SKIP** (require a live `ncclDevComm`) |
 | `B7c_LsaBarrierSessionDestroyPersistsEpoch` | `ncclLsaBarrierSession{Init,Sync,Destroy}` on a one-rank stand-in `ncclDevComm` — Destroy persists the epoch the next session starts from |
 | `B7d_LsaBarrierSessionDestroyMultiThreadCoop` | B7c with a warp coop and a CTA coop — every thread sees the persisted epoch when Destroy returns |
+| `B7e_LsaBarrierSessionInitHTeamOrder` | `ncclLsaBarrierSessionInitH_P` keeps a four-rank team's `{nRanks, rank, stride}` order and reads the epoch through the handle pointer |
+| `C1c_GinBarrierSessionInitPTeamOrder` | `ncclGinBarrierSessionInit_P` keeps the team's `{nRanks, rank, stride}` and the handle's `{signal0, unused}` order, on a stand-in `ncclDevComm` with one GIN proxy connection |
+| `C2c_BarrierSessionInitPTeamOrder` | `ncclBarrierSessionInit_P` keeps the inner and outer teams' order and builds no dense GIN barrier, on the same stand-in |
+
+`IR_gin_mpi_test` runs under `mpirun` with two or more ranks, one GPU per rank:
+
+| GTest case | API / group |
+|------------|-------------|
+| `C1_GinBarrierSession_TwoRanks` | `ncclGinBarrierSession{Init,Sync}` — rail GIN barrier |
+| `C2_CompositeBarrierSession_TwoRanks` | `ncclBarrierSession{Init,Sync}` — LSA + GIN barrier |
+| `C3_WorldBarrierSessionP_TwoRanks` | `ncclBarrierSessionInitWorld_P`, `ncclBarrierSessionSync_P` — world hybrid barrier with the Put fence |
+| `C4_GinDataPathP_TwoRanks` | `ncclGinPut_P`, `PutValue_P` (including sizes other than 1, 2, 4 and 8, which send nothing), `Signal_P`, `Flush_P`, the signal and counter `Read`/`Wait`/`Reset` shims, and the `ncclGin_C_*` context shims |
+| `C5_GinBarrierSessionP_TwoRanks` | `ncclGinBarrierSession{Init,Sync}_P`, `ncclDevComm_WorldGinBarrier_P` — world GIN barrier, with and without the Put fence |
 
 ## Prerequisites
 

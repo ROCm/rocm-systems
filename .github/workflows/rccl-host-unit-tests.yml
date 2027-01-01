@@ -61,7 +61,8 @@ jobs:
           "$RUNNER_TEMP/rccl-ci-tests-venv/bin/python" -m pytest -q \
             projects/rccl/test/test_accl_profiler_ci.py \
             projects/rccl/test/test_plan_rccl_ci.py \
-            projects/rccl/ci/scripts/tests
+            projects/rccl/ci/scripts/tests \
+            projects/rccl/bindings/nccl4py/tests/test_flydsl_ir_export_lists.py
 
   rccl-host-unit-tests:
     name: Host unit tests (CPU-only)

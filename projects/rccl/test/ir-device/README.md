@@ -3,8 +3,10 @@
 ## Description
 
 This directory contains a pytest harness that builds and runs the GoogleTest
-binary defined in `bindings/ir/test/IR_test.cpp`. That test exercises every
-active API exported by `nccl_device_wrapper__impl.h` on real GPU hardware:
+binaries defined in `bindings/ir/test/`: `IR_test.cpp`, and `IR_gin_mpi_test.cpp`
+under `mpirun`. They cover these groups of the API that
+`nccl_device_wrapper__impl.h` exports, on real GPU hardware;
+`bindings/ir/test/README.md` describes the cases of both:
 
 | Group | API |
 |-------|-----|
@@ -25,7 +27,7 @@ is built on demand from a session fixture, and the suite is **skipped with a
 clear reason** (rather than failing) when its prerequisites are missing.
 
 The session fixture builds **both** layers on demand:
-1. If `librccl_device.bc` is absent, it is emitted via the standalone
+1. If `librccl_device.bc` is absent or out of date, it is emitted via the standalone
    `bindings/ir` Makefile (`make NCCL_EMIT_LLVM_IR=1 …`) — the equivalent of a
    `-DNCCL_EMIT_LLVM_IR=ON` build, but reusing the hipify-staged headers from an
    earlier RCCL build instead of recompiling RCCL.

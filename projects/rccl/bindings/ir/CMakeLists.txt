@@ -239,15 +239,26 @@ add_custom_command(
 # explicitly instead. As in the LTO IR step below, NCCL_IR_EXPORT's
 # `used, retain` already puts every thunk in @llvm.used, which internalize
 # never internalizes, so a name missing here is still exported: the list
-# records the surface, and test_barrier_session_exports checks it. Keep this
-# set in sync with the NCCL_IR_EXPORT entries in nccl_device_wrapper.h.
+# records the surface, and test_barrier_session_exports and nccl4py's
+# test_flydsl_ir_export_lists check it.
+#
+# Keep this set equal to the NCCL_IR_EXPORT definitions in
+# nccl_device_wrapper{,__impl}.h and to RCCL_DEVICE_BC_PUBLIC_API in the
+# standalone Makefile. Groups follow the [A]/[B]/[C] sections of
+# nccl_device_wrapper.h; the pointer-taking (_P) and explicit-argument (_X)
+# shims exist because a scalar FFI (FlyDSL) cannot pass ncclCoopAny, handles
+# or ncclTeam by value.
 set(RCCL_DEVICE_BC_PUBLIC_API
-    # [A] Always-on
+    # [A] Session sizes and alignments, peer pointers (no ncclCoopAny)
     ncclLsaBarrierSession_C_size
     ncclGinBarrierSession_C_size
     ncclBarrierSession_C_size
+    ncclLsaBarrierSession_C_alignof
+    ncclGinBarrierSession_C_alignof
+    ncclBarrierSession_C_alignof
     ncclGetPeerPointerTeam
-    # [B] ncclCoopAny + LSA barrier session
+
+    # [B] ncclCoopAny: initialise a coop in caller storage, query, sync
     ncclCoopAnyInitThread
     ncclCoopAnyInitWarp
     ncclCoopAnyInitLanes
@@ -257,12 +268,15 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclCoopSize
     ncclCoopNumThreads
     ncclCoopSync
+
+    # [B] LSA barrier session, upstream by-value signatures
     ncclLsaBarrierSessionInit
     ncclLsaBarrierSessionArrive
     ncclLsaBarrierSessionWait
     ncclLsaBarrierSessionSync
     ncclLsaBarrierSessionDestroy
-    # [C] GIN + composite barrier session
+
+    # [C] GIN and composite barrier sessions, upstream by-value signatures
     ncclGinBarrierSessionInit
     ncclGinBarrierSessionInitAllContexts
     ncclGinBarrierSessionSync
@@ -270,6 +284,71 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclBarrierSessionInit
     ncclBarrierSessionSync
     ncclBarrierSessionDestroy
+
+    # [C] ncclDevComm field accessors (world team flattened to scalars)
+    ncclDevComm_Rank
+    ncclDevComm_NRanks
+    ncclDevComm_LsaRank
+    ncclDevComm_LsaSize
+    ncclDevComm_sizeof
+    ncclDevComm_WorldTeam_NRanks_P
+    ncclDevComm_WorldTeam_Rank_P
+    ncclDevComm_WorldTeam_Stride_P
+
+    # [C] LSA barrier session, pointer-taking shims + handle.
+    # Destroy (above) writes the session epoch back to the barrier resource
+    # buffer; without it the barrier stops synchronising from the second launch.
+    ncclLsaBarrierHandle_sizeof
+    ncclDevComm_LsaBarrier_P
+    ncclLsaBarrierSessionInitH_P
+    ncclLsaBarrierSessionArrive_P
+    ncclLsaBarrierSessionWait_P
+    ncclLsaBarrierSessionSync_P
+
+    # [C] Multimem
+    ncclDevComm_LsaMultimem_P
+
+    # [C] Resource buffers
+    ncclGetResourceBufferLocalPointer_X
+    ncclGetResourceBufferLsaPointer_X
+    ncclGetResourceBufferPeerPointer_X
+
+    # [C] GIN context (ncclGin_C in caller storage)
+    ncclGin_C_sizeof
+    ncclGin_C_alignof
+    ncclGin_BackendMaskAll
+    ncclGin_C_init_P
+    ncclGin_C_initRSM_P
+    ncclGin_C_connectionId_P
+    ncclGin_C_contextId_P
+    ncclGin_C_ginHandle_P
+    ncclGin_C_signalShadows_P
+
+    # [C] GIN data path
+    ncclGinPut_P
+    ncclGinPutValue_P
+    ncclGinSignal_P
+    ncclGinFlush_P
+
+    # [C] GIN signals and counters
+    ncclGinReadSignal_P
+    ncclGinReadCounter_P
+    ncclGinResetSignal_P
+    ncclGinResetCounter_P
+    ncclGinWaitSignal_P
+    ncclGinWaitCounter_P
+    ncclGinGetSignalShadowPtr_P
+
+    # [C] GIN and composite (LSA + GIN) barrier sessions, pointer-taking shims
+    ncclDevComm_WorldGinBarrier_P
+    ncclDevComm_RailGinBarrier_P
+    ncclDevComm_HybridRailGinBarrier_P
+    ncclDevComm_HybridLsaBarrier_P
+    ncclGinBarrierSessionInit_P
+    ncclGinBarrierSessionSync_P
+    ncclBarrierSessionInit_P
+    ncclBarrierSessionInitWorld_P
+    ncclBarrierSessionSync_P
 )
 # [D] ReduceCopy: one thunk per op and type, matching NCCL_IR_TYPES /
 # NCCL_IR_MULTIMEM_TYPES in src/util.h.
