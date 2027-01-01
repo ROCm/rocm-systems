@@ -4021,7 +4021,8 @@ Output: Dictionary with fields
 
 Field | Description
 ---|---
-`num_supported` | The number of supported frequencies
+`has_deep_sleep` | `True` when the first entry of `frequency` is the deep-sleep frequency, which is not a settable level
+`num_supported` | The number of supported frequencies, including the deep-sleep frequency when present
 `current` | The index of the currently active frequency
 `frequency` | List of frequencies in Hz
 

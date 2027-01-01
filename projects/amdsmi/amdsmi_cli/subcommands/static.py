@@ -1485,25 +1485,30 @@ class StaticCommands:
                             freq_dict = "N/A"
                             continue
                         freq_dict = {}
+                        # The deep-sleep row is not a level: leave it out so the numbers
+                        # match the ones `set --clk-level` takes, asleep or awake.
+                        level_offset = 1 if frequencies.get("has_deep_sleep") else 0
+                        level_frequencies = frequencies["frequency"][level_offset:]
                         current_level = frequencies["current"]
                         # The C library reports current = (uint32_t)-1 when the
                         # kernel exposes the pp_dpm_* table without a '*'
                         # current-level marker (e.g. SMU power-gated domains
                         # on gfx1151 APUs at idle). Surface that as N/A so
                         # the CLI doesn't show 4294967295 to users.
-                        if current_level == 0xFFFFFFFF:
+                        if current_level == 0xFFFFFFFF or current_level < level_offset:
                             current_level = "N/A"
+                        else:
+                            current_level -= level_offset
                         # Add current_level first for proper output ordering
                         freq_dict.update({"current_level": current_level})
                         # Add frequency_levels second
                         freq_dict.update({"frequency_levels": {}})
                         if frequencies["num_supported"] != 0:
-                            for level in range(len(frequencies["frequency"])):
-                                if frequencies["frequency"][level] != "N/A":
+                            for level in range(len(level_frequencies)):
+                                if level_frequencies[level] != "N/A":
                                     freq = str(
                                         self.helpers.convert_SI_unit(
-                                            frequencies["frequency"][level],
-                                            AMDSMIHelpers.SI_Unit.MICRO,
+                                            level_frequencies[level], AMDSMIHelpers.SI_Unit.MICRO
                                         )
                                     )
                                     if self.logger.is_json_format():
@@ -1524,6 +1529,19 @@ class StaticCommands:
                             "Failed to get clock info for gpu %s | %s", gpu_id, e.get_error_info()
                         )
                     clk_dict[clk] = freq_dict
+
+                if self.logger.is_csv_format():
+                    # CSV: name the level columns per clock; flattened as nested
+                    # levels, every clock would write to the same "Level N" columns.
+                    csv_clk_dict = {}
+                    for clk, freq_dict in clk_dict.items():
+                        if isinstance(freq_dict, dict):
+                            csv_clk_dict[f"{clk}_current_level"] = freq_dict["current_level"]
+                            for level, freq in enumerate(freq_dict["frequency_levels"].values()):
+                                csv_clk_dict[f"{clk}_level_{level}"] = freq
+                        else:
+                            csv_clk_dict[clk] = freq_dict
+                    clk_dict = csv_clk_dict
 
                 static_dict["clock"] = clk_dict
             else:

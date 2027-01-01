@@ -1405,6 +1405,11 @@ amdsmi_status_t smi_amdgpu_read_clk_freq_from_pp_dpm(amd::smi::AMDSmiGPUDevice* 
       continue;
     }
 
+    // The deep-sleep row comes first and is labeled "S:" in place of a level index.
+    if (level_index == 0 && line[0] == 'S') {
+      f->has_deep_sleep = true;
+    }
+
     std::string freq_str = line.substr(colon_pos + 1);
 
     // Check if this is the current level (marked with *)

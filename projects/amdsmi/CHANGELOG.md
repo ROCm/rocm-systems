@@ -6,10 +6,18 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added `has_deep_sleep` to the Python `amdsmi_get_clk_freq()` result**.  
+  - `True` when the first entry of `frequency` is the deep-sleep frequency, which is not a settable level. The C API now sets the flag for VCLK and DCLK as well.
+
 ### Changed
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
+
+- **`amd-smi static --clock --csv` names its frequency level columns per clock** (breaking).  
+  - `<clock>_level_N`, for example `sys_level_0`, replaces the shared `Level N` columns. A single-clock request now uses the same names as a multi-clock one: `sys_current_level` and `sys_level_N` in place of `current_level` and `frequency_levels_Level N`. Scripts that read the old column names need updating.
 
 ### Resolved Issues
 
@@ -39,6 +47,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
+
+- **Fixed `amd-smi set --clk-level` and `amd-smi static --clock` counting the deep-sleep frequency as a clock level**.  
+  - While the GPU was idle, both showed one level too many (for example `sclk` 0-2 instead of 0-1 on MI455X), and a request for the extra level failed or was ignored. Both now use the same level numbers idle or busy, and `static --clock` reports no current level for a clock in deep sleep (`N/A` in JSON).
+
+- **Fixed `amd-smi static --clock --csv` mixing the frequency levels of different clocks**.  
+  - All clocks shared one set of `Level N` columns, so each column showed only the last clock that has that level. Each clock now has its own columns; the column names changed, see Changed.
+
+- **Fixed CSV columns changing order between runs when devices report different columns**.  
+  - The header could differ from run to run, for example `amd-smi metric --csv` on MI455X or `amd-smi static --csv` on a host with more than one GPU model. Columns that only some devices report now follow the first device's columns in a fixed order.
 
 ## amd_smi_lib for ROCm 10.3.0
 
