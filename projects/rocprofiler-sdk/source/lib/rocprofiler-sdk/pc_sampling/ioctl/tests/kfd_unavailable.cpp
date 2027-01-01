@@ -51,14 +51,39 @@ TEST(pc_sampling_kfd_unavailable, kfd_ioctl_rejects_invalid_fd)
     EXPECT_EQ(::testing::internal::GetCapturedStdout(), std::string{});
 }
 
-// Outside WSL2/DXG a /dev/kfd that cannot be opened is reported through ROCP_CI_LOG, which is
-// fatal in CI builds, so only WSL2/DXG and hosts with a usable /dev/kfd are checked here.
+// A /dev/kfd that cannot be opened must not abort, also in CI builds: counter collection calls
+// get_kfd_fd() on hosts without KFD (HSA models, containers).
 TEST(pc_sampling_kfd_unavailable, kfd_fd_matches_kfd_device_availability)
 {
-    if(!platform::wsl::is_available() && !agent::kfd_device_available())
-        GTEST_SKIP() << "/dev/kfd cannot be opened and this is not WSL2/DXG";
-
+    // The open warning may contain "Permission denied", which ctest's fail regex matches.
+    ::testing::internal::CaptureStderr();
     EXPECT_EQ(pc_sampling::ioctl::get_kfd_fd() >= 0, agent::kfd_device_available());
+    ::testing::internal::GetCapturedStderr();
+}
+
+// Without /dev/kfd outside WSL2/DXG (HSA models, containers), a PC sampling request aborts CI
+// builds and reports NOT_AVAILABLE otherwise.
+TEST(pc_sampling_kfd_unavailable, pc_sampling_request_reports_missing_kfd)
+{
+    if(platform::wsl::is_available() || agent::kfd_device_available())
+        GTEST_SKIP() << "/dev/kfd is usable or this is WSL2/DXG";
+
+    rocprofiler_agent_t agent{};
+    agent.name   = "gfx1100";
+    agent.gpu_id = 1;
+
+    pc_sampling::ioctl::rocp_pcs_cfgs_vec_t configs{};
+    auto query = [&] { return pc_sampling::ioctl::ioctl_query_pcs_configs(&agent, configs); };
+
+#if defined(ROCPROFILER_CI)
+    EXPECT_DEATH(query(), "PC sampling is unavailable");
+#else
+    ::testing::internal::CaptureStderr();
+    EXPECT_EQ(query(), ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
+    EXPECT_NE(::testing::internal::GetCapturedStderr().find("PC sampling is unavailable"),
+              std::string::npos);
+    EXPECT_TRUE(configs.empty());
+#endif
 }
 
 // WSL2/DXG does not expose KFD: PC sampling must report NOT_AVAILABLE without aborting or
