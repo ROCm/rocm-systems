@@ -1055,6 +1055,7 @@ class TestAmdSmiCliExitCodes(unittest.TestCase):
         if _CLI_DRIVE_SKIP:
             self.skipTest(_CLI_DRIVE_SKIP)
         import argparse
+        from unittest import mock
 
         class _Host:
             class helpers:
@@ -1068,11 +1069,15 @@ class TestAmdSmiCliExitCodes(unittest.TestCase):
         parser: Any = None
         action_cls = AMDSMIParser._level_select(host)
         action = action_cls(option_strings=["-c", "--clk-level"], dest="clk_level")
-        with self.assertRaises(cli_exc.AmdSmiInvalidParameterException) as ctx:
-            action(parser, argparse.Namespace(), ["badclk", "0"])
+        # The action names the subcommand from sys.argv[1], so the runner's own
+        # argv must not leak in.
+        with mock.patch.object(sys, "argv", ["amd-smi", "set"]):
+            with self.assertRaises(cli_exc.AmdSmiInvalidParameterException) as ctx:
+                action(parser, argparse.Namespace(), ["badclk", "0"])
         self.assertEqual(ctx.exception.value, int(self.ExitCode.INVALID_PARAMETER))
         message = str(ctx.exception)
         self.assertIn("badclk", message)
+        self.assertIn("'amd-smi set -h'", message)
         for valid in ("sclk", "mclk", "pcie", "fclk", "socclk"):
             self.assertIn(valid, message)
 
