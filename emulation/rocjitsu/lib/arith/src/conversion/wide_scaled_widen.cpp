@@ -39,7 +39,7 @@ template <ScaledSource Src> float decode(uint32_t code) {
 // ByteScale selects gfx1250 PK8/PK16 E8M0; otherwise use gfx950 PK32/FP32 scales.
 template <int Lanes, ScaledSource Src, ScaledDestination Dst, bool ByteScale = false>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *const *a, const uint32_t *b) {
+            const uint32_t *const *a, const uint32_t *b, uint32_t *trapsts = nullptr) {
   constexpr uint64_t allowed_mode = ByteScale ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : 0;
   constexpr uint64_t allowed_flags = ByteScale ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   if (int error = validate(flags, mode & ~allowed_mode, allowed_flags)) {
@@ -49,11 +49,12 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
       (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  // MI350X Wave 4A: PK32 F32/F16 scaled widening latches OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS,
-  // whereas PK32 BF16 widening leaves TRAPSTS unchanged across all 8 guest MODE presets.
+  // MI350X Wave 7: PK32 F32/F16 scaled widening latches OVERFLOW | INEXACT (0x28) and
+  // UNDERFLOW | INEXACT (0x30) in TRAPSTS across all DX10_CLAMP settings (0x00 when scale
+  // exponent is 255 or source code magnitude is zero), whereas PK32 BF16 leaves TRAPSTS unchanged.
   if constexpr (!ByteScale && Dst != ScaledDestination::Bf16) {
-    if (reports_fp_status(flags)) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (missing_fp_status(flags, exec_mask, trapsts)) {
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
   }
   constexpr int bits = Src == ScaledSource::Fp4                                 ? 4
@@ -67,10 +68,56 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   const bool saturate = ByteScale && (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
   const bool flush_output =
       !ByteScale && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
+  uint32_t causes = 0;
+  if constexpr (!ByteScale && Dst != ScaledDestination::Bf16) {
+    if (reports_fp_status(flags)) {
+      // Accumulate MI350X TRAPSTS causes before any SIMD/scalar destination stores so
+      // aliased A/B/D ranges are inspected intact across all CPU dispatch levels.
+      for (uint64_t active = exec_mask; active; active &= active - 1) {
+        int lane = __builtin_ctzll(active);
+        uint32_t exponent = (b[lane] >> 23) & 255;
+        if (exponent == 255) {
+          continue;
+        }
+        float scale = as_float(exponent ? exponent << 23 : 0x00400000U);
+        for (int element = 0; element < elements; ++element) {
+          int bit = bits * element, word = bit / 32, shift = bit % 32;
+          uint32_t code = a[word][lane] >> shift;
+          if (shift + bits > 32) {
+            code |= a[word + 1][lane] << (32 - shift);
+          }
+          code &= (1U << bits) - 1;
+          if ((code & ((1U << (bits - 1)) - 1)) == 0U) {
+            continue;
+          }
+          float prod = decode<Src>(code) * scale;
+          uint32_t encoded = encode_scaled_widen<Dst>(prod, false, flush_output);
+          if constexpr (Dst == ScaledDestination::F32) {
+            if ((encoded & 0x7fffffffU) == 0x7f800000U) {
+              causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+            } else if ((encoded & 0x7fffffffU) == 0U) {
+              causes |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+            }
+          } else {
+            if ((encoded & 0x7fffU) == 0x7c00U) {
+              causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+            } else if ((encoded & 0x7c00U) == 0U && f16_to_float(uint16_t(encoded)) != prod) {
+              causes |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+            }
+          }
+        }
+      }
+    }
+  }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if ((exec_mask & (exec_mask - 1)) && cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     wide_scaled_widen_x86_64_v4<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
                                                 scale_shift, d, a, b);
+    if constexpr (!ByteScale && Dst != ScaledDestination::Bf16) {
+      if (reports_fp_status(flags)) {
+        *trapsts |= causes;
+      }
+    }
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -78,6 +125,11 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     wide_scaled_widen_x86_64_v3<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
                                                 scale_shift, d, a, b);
+    if constexpr (!ByteScale && Dst != ScaledDestination::Bf16) {
+      if (reports_fp_status(flags)) {
+        *trapsts |= causes;
+      }
+    }
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -120,6 +172,11 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
       }
     }
   }
+  if constexpr (!ByteScale && Dst != ScaledDestination::Bf16) {
+    if (reports_fp_status(flags)) {
+      *trapsts |= causes;
+    }
+  }
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
@@ -129,9 +186,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f32_fp6_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
-                                                                d, a, b);
+                                                                d, a, b, trapsts);
 }
 
 // Scale and widen 32 FP6 values per active lane to F32.
@@ -139,9 +196,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f32_fp6_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<64, ScaledSource::Fp6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
-                                                                d, a, b);
+                                                                d, a, b, trapsts);
 }
 
 // Scale and widen 32 FP6 values per active lane to F16.
@@ -149,9 +206,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f16_fp6_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
-                                                                d, a, b);
+                                                                d, a, b, trapsts);
 }
 
 // Scale and widen 32 FP6 values per active lane to F16.
@@ -159,9 +216,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f16_fp6_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<64, ScaledSource::Fp6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
-                                                                d, a, b);
+                                                                d, a, b, trapsts);
 }
 
 // Scale and widen 32 FP6 values per active lane to BF16.
@@ -189,9 +246,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f32_bf6_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
-                                                                d, a, b);
+                                                                d, a, b, trapsts);
 }
 
 // Scale and widen 32 BF6 values per active lane to F32.
@@ -199,9 +256,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f32_bf6_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<64, ScaledSource::Bf6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
-                                                                d, a, b);
+                                                                d, a, b, trapsts);
 }
 
 // Scale and widen 32 BF6 values per active lane to F16.
@@ -209,9 +266,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f16_bf6_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
-                                                                d, a, b);
+                                                                d, a, b, trapsts);
 }
 
 // Scale and widen 32 BF6 values per active lane to F16.
@@ -219,9 +276,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f16_bf6_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<64, ScaledSource::Bf6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
-                                                                d, a, b);
+                                                                d, a, b, trapsts);
 }
 
 // Scale and widen 32 BF6 values per active lane to BF16.

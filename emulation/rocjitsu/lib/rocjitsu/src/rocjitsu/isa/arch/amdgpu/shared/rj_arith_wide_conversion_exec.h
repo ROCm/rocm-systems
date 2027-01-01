@@ -106,16 +106,12 @@ inline void execute_scaled_conversion(Wavefront &wave, Wave32 wave32, Wave64 wav
 // without reading source-A data on exponent-255 lanes. Decoded E8M0 lane/byte
 // selection is gathered here so the arithmetic API consumes one selected scale per data lane.
 // Decoders provide at most six input registers and 32 output registers.
-template <bool ByteScale = false, typename Source>
-inline void execute_wide_scaled_widen(
-    Wavefront &wave,
-    int (*wave32)(uint64_t, uint32_t, uint64_t, uint32_t *const *, Source, const uint32_t *),
-    std::type_identity_t<int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, Source,
-                                 const uint32_t *)>
-        wave64,
-    uint64_t flags, uint32_t destination, uint32_t source, const Operand &scale,
-    uint32_t output_words, uint64_t mode = 0, uint32_t input_words = ByteScale ? 3 : 6,
-    CvtScaleSelection selection = {}) {
+template <bool ByteScale = false, typename Wave32, typename Wave64>
+inline void execute_wide_scaled_widen(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint64_t flags,
+                                      uint32_t destination, uint32_t source, const Operand &scale,
+                                      uint32_t output_words, uint64_t mode = 0,
+                                      uint32_t input_words = ByteScale ? 3 : 6,
+                                      CvtScaleSelection selection = {}) {
   uint64_t exec_mask =
       wave.exec() & wave.vgpr_write_mask() & (wave.wf_size() == 32 ? 0xffffffffULL : ~0ULL);
   RegisterAccess registers(wave);
@@ -174,9 +170,20 @@ inline void execute_wide_scaled_widen(
       a[reg] = zero_words.data();
     }
   }
+  uint32_t causes = 0;
   auto invoke = [&](uint32_t *const *d) {
-    if constexpr (std::is_same_v<Source, const uint32_t *>) {
+    causes = 0;
+    if constexpr (std::is_invocable_v<Wave32, uint64_t, uint32_t, uint64_t, uint32_t *const *,
+                                      const uint32_t *, const uint32_t *>) {
       return wave32(flags, uint32_t(exec_mask), mode, d, a[0], scale_data);
+    } else if constexpr (ByteScale) {
+      return wave32(flags, uint32_t(exec_mask), mode, d, a.data(), scale_data);
+    } else if constexpr (std::is_invocable_v<Wave32, uint64_t, uint32_t, uint64_t,
+                                             uint32_t *const *, const uint32_t *const *,
+                                             const uint32_t *, uint32_t *>) {
+      return wave.wf_size() == 32
+                 ? wave32(flags, uint32_t(exec_mask), mode, d, a.data(), scale_data, &causes)
+                 : wave64(flags, exec_mask, mode, d, a.data(), scale_data, &causes);
     } else {
       return wave.wf_size() == 32
                  ? wave32(flags, uint32_t(exec_mask), mode, d, a.data(), scale_data)
@@ -186,6 +193,9 @@ inline void execute_wide_scaled_widen(
   if (auto status = registers.try_bulk_write_vgprs<32>(destination, output_words, invoke)) {
     if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+    } else if (causes && !wave.instruction_execution_failed()) {
+      wave.set_trapsts(wave.trapsts() | causes);
+      wave.raise_alu_causes(causes);
     }
     return;
   }
@@ -207,6 +217,10 @@ inline void execute_wide_scaled_widen(
         output.set_lane(reg, lane, result[reg][lane]);
       }
     }
+  }
+  if (causes && !wave.instruction_execution_failed()) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
   }
 }
 // Narrow 32 elements into six registers. Interleaved FP32 RNE consumes A16/B16;
@@ -266,7 +280,9 @@ void execute_wide_scaled_narrow(Wavefront &wave, Wave32 wave32, Wave64 wave64, u
   if (wave.instruction_execution_failed()) {
     return;
   }
+  uint32_t causes = 0;
   auto invoke = [&](uint32_t *const *words) {
+    causes = 0;
     auto d = [&] {
       if constexpr (OutputWords == 1) {
         return words[0];
@@ -276,12 +292,26 @@ void execute_wide_scaled_narrow(Wavefront &wave, Wave32 wave32, Wave64 wave64, u
     }();
     auto run = [&](auto function, auto mask) {
       if constexpr (!Ternary) {
-        return function(flags, mask, 0, d, a.data(), scale.data);
+        if constexpr (std::is_invocable_v<decltype(function), uint64_t, decltype(mask), uint64_t,
+                                          decltype(d), decltype(a.data()), const uint32_t *,
+                                          uint32_t *>) {
+          return function(flags, mask, 0, d, a.data(), scale.data, &causes);
+        } else {
+          return function(flags, mask, 0, d, a.data(), scale.data);
+        }
+      } else if constexpr (std::is_invocable_v<decltype(function), uint64_t, decltype(mask),
+                                               uint64_t, decltype(d), decltype(a.data()),
+                                               decltype(b.data()), const uint32_t *, uint32_t *>) {
+        // Interleaved FP32 consumes a second data tuple and reports status.
+        return function(flags, mask, 0, d, a.data(), b.data(), scale.data, &causes);
       } else if constexpr (std::is_invocable_v<decltype(function), uint64_t, decltype(mask),
                                                uint64_t, decltype(d), decltype(a.data()),
                                                decltype(b.data()), const uint32_t *>) {
-        // Interleaved FP32 consumes a second data tuple.
         return function(flags, mask, 0, d, a.data(), b.data(), scale.data);
+      } else if constexpr (std::is_invocable_v<decltype(function), uint64_t, decltype(mask),
+                                               uint64_t, decltype(d), decltype(a.data()),
+                                               const uint32_t *, const uint32_t *, uint32_t *>) {
+        return function(flags, mask, 0, d, a.data(), b[0], scale.data, &causes);
       } else {
         return function(flags, mask, 0, d, a.data(), b[0], scale.data);
       }
@@ -296,6 +326,9 @@ void execute_wide_scaled_narrow(Wavefront &wave, Wave32 wave32, Wave64 wave64, u
           registers.try_bulk_write_vgprs<output_words>(destination, output_words, invoke)) {
     if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+    } else if (causes && !wave.instruction_execution_failed()) {
+      wave.set_trapsts(wave.trapsts() | causes);
+      wave.raise_alu_causes(causes);
     }
     return;
   }
@@ -317,6 +350,10 @@ void execute_wide_scaled_narrow(Wavefront &wave, Wave32 wave32, Wave64 wave64, u
         output.set_lane(reg, lane, result[reg][lane]);
       }
     }
+  }
+  if (causes && !wave.instruction_execution_failed()) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
   }
 }
 } // namespace rocjitsu::amdgpu::arith

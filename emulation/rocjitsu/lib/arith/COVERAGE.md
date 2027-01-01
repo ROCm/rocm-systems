@@ -633,20 +633,18 @@ with `PK_BF16_FP8` also replayed as a `0x55`-seeded control across all `30`
 Wave 5 presets × `512` lanes), the 14 BF16 forms
 (`PK_BF16_{FP8,BF8,FP4}`, `PK32_BF16_{FP6,BF6}`, `PK_{FP8,BF8,FP4}_BF16`,
 `SR_{FP8,BF8}_BF16`, `PK32_{FP6,BF6}_BF16`, `SR_PK32_{FP6,BF6}_BF16`) leave
-`TRAPSTS` unchanged and accept `bit_exact_strict_with_fp_status`, and all 23
-status-raising short forms (`{,PK_}{F32,F16}_{FP8,BF8}`, `PK_{F32,F16}_FP4`,
-`{PK,SR}_{FP8,BF8}_{F32,F16}`, `{PK,SR_PK}_FP4_{F32,F16}`, and
-`SR_PK_FP4_BF16`) report exact sticky `TRAPSTS` causes in
-`bit_exact_strict_with_fp_status` (`OVERFLOW | INEXACT` and
-`UNDERFLOW | INEXACT` on F32/F16 widening across all `DX10_CLAMP` settings,
-with no causes on `exponent(scale) == 255`, FP8/BF8 `NaN`, BF8 `±Inf`, or
-subnormal-rounding `INEXACT` alone;
-`INVALID` and `INPUT_DENORM` on narrowing, including scale exponent `255`
-lanes, gated on `DX10_CLAMP == 0` for FP8/BF8 narrowing and unconditional
-across `DX10_CLAMP` for FP4 narrowing). The 12 status-raising wide `PK32`
-F32/F16 widening and `2XPK16`/`PK32`/`SR_PK32` FP6/BF6 F32/F16 narrowing forms
-remain status-less and return `RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS`
-in `bit_exact_strict_with_fp_status`. The gfx1250 (`_gfx1250`) E8M0 scaled
+`TRAPSTS` unchanged and accept `bit_exact_strict_with_fp_status`, and all 35
+status-raising short and wide forms (`{,PK_}{F32,F16}_{FP8,BF8}`,
+`PK_{F32,F16}_FP4`, `PK32_{F32,F16}_{FP6,BF6}`, `{PK,SR}_{FP8,BF8}_{F32,F16}`,
+`{PK,SR_PK}_FP4_{F32,F16}`, `SR_PK_FP4_BF16`,
+`{2XPK16,SR_PK32}_{FP6,BF6}_F32`, and `{PK32,SR_PK32}_{FP6,BF6}_F16`) report
+exact sticky `TRAPSTS` causes in `bit_exact_strict_with_fp_status`
+(`OVERFLOW | INEXACT` and `UNDERFLOW | INEXACT` on F32/F16 widening across all
+`DX10_CLAMP` settings, with no causes on `exponent(scale) == 255`, FP8/BF8
+`NaN`, BF8 `±Inf`, or subnormal-rounding `INEXACT` alone; `INVALID` and
+`INPUT_DENORM` on narrowing, including scale exponent `255` lanes, gated on
+`DX10_CLAMP == 0` for FP8/BF8 narrowing and unconditional across `DX10_CLAMP`
+for FP4 and wide FP6/BF6 narrowing). The gfx1250 (`_gfx1250`) E8M0 scaled
 `PK8`/`PK16` entry points remain loose-only.
 
 ### Floating-point selection
