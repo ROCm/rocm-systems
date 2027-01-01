@@ -427,6 +427,15 @@ if(THREAD_SANITIZER OR THEROCK_SANITIZER STREQUAL "TSAN" OR
   # Example: export TSAN_OPTIONS="halt_on_error=0:history_size=7:second_deadlock_stack=1"
 endif()
 
+# UndefinedBehaviorSanitizer flags
+if(UNDEFINED_SANITIZER OR THEROCK_SANITIZER STREQUAL "UBSAN" OR
+   DEFINED ENV{UNDEFINED_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "UBSAN")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=undefined -fsanitize-recover=undefined -g")
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=undefined -fsanitize-recover=undefined -g")
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=undefined")
+  message(STATUS "UndefinedBehaviorSanitizer (UBSAN) enabled for rocrtst")
+endif()
+
 #
 # Add compiler flags to include symbol information for debug builds
 #
@@ -742,6 +751,15 @@ unset(CMAKE_REQUIRED_LINK_OPTIONS)
 if(COMPILER_HAS_TSAN AND (CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread" OR CMAKE_C_FLAGS MATCHES "-fsanitize=thread"))
   target_compile_definitions(${ROCRTST} PRIVATE ROCRTST_TSAN=1)
   message(STATUS "ThreadSanitizer detected - defining ROCRTST_TSAN")
+endif()
+
+# Detect UndefinedBehaviorSanitizer and define ROCRTST_UBSAN
+set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=undefined")
+check_cxx_compiler_flag("-fsanitize=undefined" COMPILER_HAS_UBSAN)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+if(COMPILER_HAS_UBSAN AND (CMAKE_CXX_FLAGS MATCHES "-fsanitize=undefined" OR CMAKE_C_FLAGS MATCHES "-fsanitize=undefined"))
+  target_compile_definitions(${ROCRTST} PRIVATE ROCRTST_UBSAN=1)
+  message(STATUS "UndefinedBehaviorSanitizer detected - defining ROCRTST_UBSAN")
 endif()
 
 # Link libraries - CMake will automatically handle RPATH for imported targets
