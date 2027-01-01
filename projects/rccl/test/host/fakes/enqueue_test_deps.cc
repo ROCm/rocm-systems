@@ -57,6 +57,7 @@ void ResetEnqueueTestDeps() {
   ResetMgmtTaskEnqFakes();
   ResetProfilerFakes();
   ResetProxyFakes();
+  ResetRcclArchThresholdsFakes();
   ResetRcclWrapFakes();
   ResetRecorderFakes();
   ResetRegisterStubs();

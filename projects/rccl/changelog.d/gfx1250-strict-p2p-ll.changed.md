@@ -1,0 +1,1 @@
+* Changed SendRecv, Scatter and Gather on `gfx1250-strict` within one scale-up domain to use legacy LL only up to 128 KiB per peer in SPX mode, and only up to `NCCL_P2P_LL_THRESHOLD` multiplied by the channel count in DPX mode. Above that, legacy LL is slower than Simple. Setting `NCCL_P2P_LL_THRESHOLD` restores the previous range. Other gfx1250 parts are unchanged.

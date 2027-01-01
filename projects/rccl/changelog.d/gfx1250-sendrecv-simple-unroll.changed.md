@@ -1,0 +1,1 @@
+* Changed gfx1250 SendRecv, Scatter and Gather on the Simple protocol to copy in 8 KiB and then 2 KiB hunks per warp instead of 32 KiB. Sizes between 32 KiB multiples per peer no longer fall to a slow 512-byte pass.
