@@ -77,6 +77,7 @@ enum MemcpyType {
 
 class Graph;
 class GraphNode;
+struct GraphRecapture;
 class GraphExecBase;
 class GraphExecSegmented;
 class UserObject;
@@ -462,10 +463,25 @@ namespace hip {
     hip::Graph* GetCaptureGraph() const {
       return captureOwner_ != nullptr ? captureOwner_->captureGraph_.get() : nullptr;
     }
+    /// Origin of the capture this stream belongs to, or null when it is not capturing.
+    hip::Stream* GetCaptureOwner() const { return captureOwner_; }
+    /// Recapture state for this capture, stored on the origin. Null for a normal capture.
+    hip::GraphRecapture* GetGraphRecapture() const {
+      return captureOwner_ != nullptr ? captureOwner_->graphRecapture_.get() : nullptr;
+    }
+    /// Locks the capture state shared by the origin and its participants.
+    std::unique_lock<std::recursive_mutex> LockCaptureState() {
+      return std::unique_lock<std::recursive_mutex>(lock_);
+    }
+    void SetGraphRecapture(std::unique_ptr<hip::GraphRecapture> state);
+    void ClearGraphRecapture();
+    /// True while the calling thread runs the recapture callback of this stream's capture.
+    bool InRecaptureCallback();
     /// Returns last captured graph node
     const std::vector<hip::GraphNode*>& GetLastCapturedNodes() const { return lastCapturedNodes_; }
-    /// Set last captured graph node; copies stream priority onto kernel nodes.
-    void SetLastCapturedNode(hip::GraphNode* graphNode);
+    /// Set last captured graph node; copies stream priority onto kernel nodes unless
+    /// inheritPriority is false.
+    void SetLastCapturedNode(hip::GraphNode* graphNode, bool inheritPriority = true);
     /// Returns dependencies removed during capture
     const std::vector<hip::GraphNode*>& GetRemovedDependencies() const {
       return removedDependencies_;
@@ -578,7 +594,7 @@ namespace hip {
     std::atomic<hipStreamCaptureStatus> captureStatus_{hipStreamCaptureStatusNone};
     /// Graph being constructed by the capture this stream started, and set on no other
     /// stream. EndCapture hands it to the caller, or destroys it if the capture was
-    /// invalidated.
+    /// invalidated. A graph embedded in a ChildGraphNode is released instead, never deleted.
     std::unique_ptr<hip::Graph> captureGraph_;
     hipStreamCaptureMode captureMode_{hipStreamCaptureModeGlobal}; //!< API restriction mode
     bool originStream_ = false;                           //!< True if this stream started capture
@@ -591,6 +607,9 @@ namespace hip {
     std::unordered_set<hipEvent_t> captureEvents_;        //!< Events tied to this capture
     uint64_t captureID_ = 0;                              //!< Unique ID for this capture sequence
     uint64_t captureSeq_ = 0;                             //!< Nodes captured on this stream so far
+    /// Set on the origin while recapturing into an existing graph. Participants reach it
+    /// through captureOwner_. Null during a normal capture.
+    std::unique_ptr<hip::GraphRecapture> graphRecapture_;
 
     // ----- Execution context (green context) state -----
     std::atomic<bool> detached_{false};  //!< True once the owning ExecutionCtx has been destroyed
