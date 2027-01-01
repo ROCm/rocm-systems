@@ -123,3 +123,66 @@ class TestAmdSmiGetCperJson(unittest.TestCase):
             with self.assertRaises(amdsmi.AmdSmiLibraryException) as ctx:
                 amdsmi.amdsmi_get_cper_json(b"CPER-record")
         self.assertEqual(ctx.exception.get_error_code(), _wrapper.AMDSMI_STATUS_NOT_SUPPORTED)
+
+
+def _afid_signature(cper_buffer, buf_size, afid_array, num_afids):
+    """Signature stub for ``create_autospec``."""
+
+
+def _fake_afids(total):
+    """Follow the C contract: write up to the capacity, always report the full count."""
+
+    def fake(cper_buffer, buf_size, afid_array, num_afids):
+        capacity = num_afids._obj.value
+        for i in range(min(capacity, total)):
+            afid_array[i] = 100 + i
+        num_afids._obj.value = total
+        return _wrapper.AMDSMI_STATUS_SUCCESS
+
+    return fake
+
+
+class TestAmdSmiGetAfidsFromCper(unittest.TestCase):
+    def _call(self, total):
+        fake = mock.create_autospec(_afid_signature, side_effect=_fake_afids(total))
+        with mock.patch.object(_wrapper, "amdsmi_get_afids_from_cper", fake):
+            result = amdsmi.amdsmi_get_afids_from_cper(b"CPER-record")
+        return result, fake
+
+    def test_returns_afids_within_the_default_capacity(self):
+        (afids, count), fake = self._call(3)
+        self.assertEqual(afids, [100, 101, 102])
+        self.assertEqual(count, 3)
+        self.assertEqual(fake.call_count, 1)
+
+    def test_grows_the_array_when_the_library_reports_a_larger_count(self):
+        total = amdsmi.amdsmi_interface.AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD + 5
+        (afids, count), fake = self._call(total)
+        self.assertEqual(afids, [100 + i for i in range(total)])
+        self.assertEqual(count, total)
+        self.assertEqual(fake.call_count, 2)
+
+    def test_second_overrun_raises_instead_of_looping(self):
+        # A library that reports a larger count on every call is misbehaving.
+        calls = []
+
+        def always_larger(cper_buffer, buf_size, afid_array, num_afids):
+            calls.append(1)
+            num_afids._obj.value = num_afids._obj.value + 1
+            return _wrapper.AMDSMI_STATUS_SUCCESS
+
+        fake = mock.create_autospec(_afid_signature, side_effect=always_larger)
+        with mock.patch.object(_wrapper, "amdsmi_get_afids_from_cper", fake):
+            with self.assertRaises(amdsmi.AmdSmiLibraryException) as ctx:
+                amdsmi.amdsmi_get_afids_from_cper(b"CPER-record")
+        self.assertEqual(ctx.exception.get_error_code(), _wrapper.AMDSMI_STATUS_INTERNAL_EXCEPTION)
+        self.assertEqual(len(calls), 2)
+
+    def test_library_failure_raises_with_its_status(self):
+        fake = mock.create_autospec(
+            _afid_signature, side_effect=lambda *_: _wrapper.AMDSMI_STATUS_UNEXPECTED_DATA
+        )
+        with mock.patch.object(_wrapper, "amdsmi_get_afids_from_cper", fake):
+            with self.assertRaises(amdsmi.AmdSmiLibraryException) as ctx:
+                amdsmi.amdsmi_get_afids_from_cper(b"CPER-record")
+        self.assertEqual(ctx.exception.get_error_code(), _wrapper.AMDSMI_STATUS_UNEXPECTED_DATA)

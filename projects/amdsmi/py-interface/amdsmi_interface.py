@@ -4342,18 +4342,25 @@ def amdsmi_get_afids_from_cper(
         buf = ctypes.create_string_buffer(raw_bytes, record_size)
         buf_ptr = ctypes.cast(buf, POINTER(ctypes.c_char))
 
-        afid_array = (ctypes.c_uint64 * AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD)()
-        num_afids_ct = ctypes.c_uint32(AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD)
-
-        # Call the wrapper function
-        status = amdsmi_wrapper.amdsmi_get_afids_from_cper(
-            buf_ptr, ctypes.c_uint32(record_size), afid_array, ctypes.byref(num_afids_ct)
-        )
-        if status != amdsmi_wrapper.AMDSMI_STATUS_SUCCESS:
-            raise AmdSmiLibraryException(status)
+        capacity = AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD
+        # The library reports the full count even when the array was too small, so one
+        # retry with that count is enough; a second overrun means the library misreported.
+        for attempt in range(2):
+            afid_array = (ctypes.c_uint64 * capacity)()
+            num_afids_ct = ctypes.c_uint32(capacity)
+            status = amdsmi_wrapper.amdsmi_get_afids_from_cper(
+                buf_ptr, ctypes.c_uint32(record_size), afid_array, ctypes.byref(num_afids_ct)
+            )
+            if status != amdsmi_wrapper.AMDSMI_STATUS_SUCCESS:
+                raise AmdSmiLibraryException(status)
+            count = num_afids_ct.value
+            if count <= capacity:
+                break
+            capacity = count
+        else:
+            raise AmdSmiLibraryException(amdsmi_wrapper.AMDSMI_STATUS_INTERNAL_EXCEPTION)
 
         # Collect exactly the decoded AFIDs
-        count = num_afids_ct.value
         all_afids.extend(afid_array[i] for i in range(count))
 
     return all_afids, len(all_afids)
