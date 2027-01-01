@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cstdint>
 #include <cstdlib>
@@ -20,6 +21,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "ScopedHook.h"
@@ -30,6 +32,7 @@
 #include "fakes/dda_fakes.h"
 #include "fakes/dev_runtime_fakes.h"
 #include "fakes/enqueue_fakes.h"
+#include "fakes/gin_sdma_fakes.h"
 #include "fakes/group_fakes.h"
 #include "fakes/hier_host_fakes.h"
 #include "fakes/hip_fakes.h"
@@ -279,20 +282,6 @@ ncclResult_t ncclBroadcast(const void* sendbuff, void* recvbuff, size_t count, n
   fake.broadcasts.push_back({sendbuff, recvbuff, count, root});
   return ncclSuccess;
 }
-
-#if defined(ENABLE_ROCSHMEM_GIN)
-// The GIN-SDMA launchers (src/algorithms/gin/sdma/*.cu) have no fakes file yet.
-ncclResult_t ncclAllGatherGinSdma(const void* s, void* r, size_t n, ncclDataType_t t, ncclComm* c, hipStream_t st) {
-  return RecordAddon("ncclAllGatherGinSdma", s, r, n, t, ncclNumOps, c, st);
-}
-ncclResult_t ncclAllToAllGinSdma(const void* s, void* r, size_t n, ncclDataType_t t, ncclComm* c, hipStream_t st) {
-  return RecordAddon("ncclAllToAllGinSdma", s, r, n, t, ncclNumOps, c, st);
-}
-ncclResult_t ncclAllReduceGinSdma(const void* s, void* r, size_t n, ncclDataType_t t, ncclRedOp_t o, ncclComm* c,
-                                  hipStream_t st) {
-  return RecordAddon("ncclAllReduceGinSdma", s, r, n, t, o, c, st);
-}
-#endif
 
 namespace {
 
@@ -619,6 +608,7 @@ struct SharedHooks {
   // src/algorithms/dda launchers
   ADDON_HOOK(allGatherDdaFabricLL, "ncclAllGatherDdaFabricLL")
   ADDON_HOOK(allGatherDdaFabricLL128, "ncclAllGatherDdaFabricLL128")
+  ADDON_HOOK(allGatherDdaFabricHier, "ncclAllGatherDdaFabricHier")
   ADDON_HOOK(allGatherDdaFabric, "ncclAllGatherDdaFabric")
   ADDON_HOOK(allGatherDdaIpc, "ncclAllGatherDdaIpc")
   ADDON_HOOK(allToAllDdaFabricLL, "ncclAllToAllDdaFabricLL")
@@ -640,6 +630,13 @@ struct SharedHooks {
   ADDON_OP_HOOK(hostHierAllReduce, "rcclHostHierAllReduce")
   // src/algorithms/direct_a2a
   ADDON_OP_HOOK(allReduceDirectA2a, "rcclDirectA2aAllReduce")
+
+#if defined(ENABLE_ROCSHMEM_GIN)
+  // src/algorithms/gin/sdma launchers
+  ADDON_HOOK(allGatherGinSdma, "ncclAllGatherGinSdma")
+  ADDON_HOOK(allToAllGinSdma, "ncclAllToAllGinSdma")
+  ADDON_OP_HOOK(allReduceGinSdma, "ncclAllReduceGinSdma")
+#endif
 };
 #undef ADDON_HOOK
 #undef ADDON_ROOT_HOOK
@@ -701,65 +698,6 @@ class CollectivesMicrotest : public ::testing::Test {
   }
 
   void Decide(int algo) { fake.decision.algo = algo; }
-
-  // Expected trace, based on ncclProfilerPluginLoaded() and result
-  std::vector<std::string> ExpectTrace(const char* fn, const std::string& coll, ncclResult_t result) {
-    if (!ncclProfilerPluginLoaded()) {
-      // No profiler plugin loaded, so profiler events are not logged.
-      return {"record", "select", "log " + coll, "begin", fn, "end"};
-    }
-    if (result == ncclSuccess) {
-      // Launch is successful (addonResult = ncclSuccess), so Group and Coll events are logged.
-      return {"record", "select", "log " + coll, "begin",
-              "profGroupApiStart", "profCollApiStart "+ coll, fn,
-              "profGroupStart", "profCollStart " + coll, "profCollStop", "profGroupStop",
-              "profCollApiStop", "end", "profGroupApiStop"};
-    } else {
-      // Launch is unsuccessful (addonResult = ncclRemoteError), so Group and Coll events are not logged.
-      return {"record", "select", "log " + coll, "begin",
-              "profGroupApiStart", "profCollApiStart "+ coll, fn,
-              "profCollApiStop", "end", "profGroupApiStop"};
-    }
-  }
-
-  // Each addon arm of one collective: bracketed by the launch prologue/epilogue, no enqueue.
-  struct AddonArm {
-    int algo;
-    const char* fn;
-  };
-  void ExpectAddonArms(const std::vector<AddonArm>& arms, const std::function<ncclResult_t()>& call, ncclRedOp_t op,
-                       const std::string& coll) {
-    for (const AddonArm& arm : arms) {
-      SCOPED_TRACE(arm.fn);
-      Decide(arm.algo);
-      for (auto&& result : {ncclRemoteError, ncclSuccess}) {
-        SCOPED_TRACE(result);
-
-        // Reset fake and comm_
-        fake.trace.clear();
-        fake.addons.clear();
-        fake.enqueued.clear();
-        fake.addonEndSeen = ncclInternalError;
-        comm_->opCount = 0u;
-
-        fake.addonResult = result;
-        EXPECT_EQ(result, call());
-        EXPECT_EQ(ExpectTrace(arm.fn, coll, result), fake.trace);
-        EXPECT_EQ((result == ncclSuccess ? 1u : 0u), comm_->opCount);  // only a successful launch advances it
-        EXPECT_EQ(result, fake.addonEndSeen);
-        ASSERT_EQ(1u, fake.addons.size());
-        EXPECT_EQ(send_.data(), fake.addons[0].sendbuff);
-        EXPECT_EQ(recv_.data(), fake.addons[0].recvbuff);
-        EXPECT_EQ(kCount, fake.addons[0].count);
-        EXPECT_EQ(ncclFloat32, fake.addons[0].datatype);
-        EXPECT_EQ(op, fake.addons[0].op);
-        EXPECT_EQ(comm_.get(), fake.addons[0].comm);
-        EXPECT_EQ(stream_, fake.addons[0].stream);
-        EXPECT_TRUE(fake.enqueued.empty());
-      }
-    }
-    fake.addonResult = ncclSuccess;
-  }
 
   char arch_[16] = "gfx942";
   std::unique_ptr<ncclComm> comm_;
@@ -972,6 +910,212 @@ TEST_F(CollectivesMicrotest, HierarchicalShuffleBlocks_StepAt64KiBAnd16MiB) {
   EXPECT_EQ(16, hierarchicalShuffleNumBlocks(16 << 20));
   EXPECT_EQ(32, hierarchicalShuffleNumBlocks((16 << 20) + 1));
 }
+
+// Addon collectives (DDA and GIN-SDMA). Hierarchical and CE collectives primarily tested elsewhere.
+
+class CollectivesAddonMicrotest : public CollectivesMicrotest,
+                                  public ::testing::WithParamInterface<std::tuple<ncclFunc_t, int>> {
+ public:
+  static constexpr ncclRedOp_t FuncOp(ncclFunc_t func) {
+    switch (func) {
+    case ncclFuncAllReduce:     return ncclProd;
+    case ncclFuncReduceScatter: return ncclMin;
+    default:                    return ncclNumOps;
+    }
+  }
+  static constexpr const char* FuncCallFunc(ncclFunc_t func) {
+    switch (func) {
+    case ncclFuncAllGather:     return "ncclAllGather";
+    case ncclFuncAlltoAll:      return "ncclAllToAll";  // NOT "ncclAlltoAll"
+    case ncclFuncAllReduce:     return "ncclAllReduce";
+    case ncclFuncBroadcast:     return "ncclBroadcast";
+    case ncclFuncReduceScatter: return "ncclReduceScatter";
+    default:                    return "Invalid";
+    }
+  }
+  static constexpr const char* FuncCallAlgo(int algo) {
+    switch (algo) {
+    case RCCL_DDA_FABRIC_LL:       return "DdaFabricLL";
+    case RCCL_DDA_FABRIC_LL128:    return "DdaFabricLL128";
+    case RCCL_DDA_FABRIC_HIER:     return "DdaFabricHier";
+    case RCCL_DDA_FABRIC_VMM:      return "DdaFabric";
+    case RCCL_DDA_IPC:             return "DdaIpc";
+#if defined(ENABLE_ROCSHMEM_GIN)
+    case RCCL_AG_GIN_SDMA:         return "GinSdma";
+    case RCCL_A2A_GIN_SDMA:        return "GinSdma";
+    case RCCL_GIN_SDMA:            return "GinSdma";
+#endif
+    case RCCL_HOST_HIER_ALLREDUCE: return "HostHier";
+    case RCCL_DIRECT_A2A:          return "DirectA2a";
+    default:                       return "Invalid";
+    }
+  }
+  static std::string FuncCallName(ncclFunc_t func, int algo) {
+    switch (algo) {
+    case RCCL_HOST_HIER_ALLREDUCE: return "rcclHostHierAllReduce";
+    case RCCL_DIRECT_A2A:          return "rcclDirectA2aAllReduce";
+    default:                       return std::string(FuncCallFunc(func)) + FuncCallAlgo(algo);
+    }
+  }
+  static std::string ParamName(const ::testing::TestParamInfo<std::tuple<ncclFunc_t, int>>& info) {
+    auto [func, algo] = info.param;
+    // return e.g. "AlltoAllDdaFabricLL" for param {ncclFuncAlltoAll, RCCL_DDA_FABRIC_LL}
+    return std::string(ncclFuncToString(func)) + FuncCallAlgo(algo);
+  }
+  static bool SkipProfilerTest(ncclFunc_t func, int algo) {
+    static constexpr std::array FuncAlgoNoProfilerEvents{
+        std::tuple{ncclFuncAllGather,     RCCL_HIERARCHICAL_ALLGATHER},
+        std::tuple{ncclFuncAllReduce,     RCCL_CE_2SHOT},
+        std::tuple{ncclFuncAllReduce,     RCCL_DIRECT_A2A},
+        std::tuple{ncclFuncAllReduce,     RCCL_HOST_HIER_ALLREDUCE},
+        std::tuple{ncclFuncReduceScatter, RCCL_HIERARCHICAL_REDUCESCATTER},
+        std::tuple{ncclFuncReduceScatter, RCCL_CE_2SHOT},
+        std::tuple{ncclFuncReduceScatter, RCCL_FP8_WIDEN_REDUCESCATTER},
+      };
+    return std::any_of(FuncAlgoNoProfilerEvents.begin(), FuncAlgoNoProfilerEvents.end(),
+                       [func, algo](auto&& val) { return std::tuple{func, algo} == val; });
+  }
+
+ protected:
+  ncclResult_t CallFunc(ncclFunc_t func) {
+    switch (func) {
+    case ncclFuncAllGather:     return AllGather();
+    case ncclFuncAlltoAll:      return AlltoAll();
+    case ncclFuncAllReduce:     return AllReduce();
+    case ncclFuncBroadcast:     return Broadcast();
+    case ncclFuncReduceScatter: return ReduceScatter();
+    default:
+      ADD_FAILURE() << "Invalid Collective.";
+      return ncclInternalError;
+    }
+  }
+  void ExpectArm(ncclFunc_t func, int algo, ncclResult_t result, const std::vector<std::string>& trace) {
+    comm_->rank = 0;  // rank 0 also runs the dispatcher's "impl selected" logging branch (coverage only)
+    Decide(algo);
+    fake.addonResult = result;
+    EXPECT_EQ(result, CallFunc(func));
+    EXPECT_EQ(trace, fake.trace);
+    EXPECT_EQ((result == ncclSuccess ? 1u : 0u), comm_->opCount);  // only a successful launch advances it
+    EXPECT_EQ(result, fake.addonEndSeen);
+    ASSERT_EQ(1u, fake.addons.size());
+    EXPECT_EQ(send_.data(), fake.addons[0].sendbuff);
+    EXPECT_EQ(recv_.data(), fake.addons[0].recvbuff);
+    EXPECT_EQ(kCount, fake.addons[0].count);
+    EXPECT_EQ(ncclFloat32, fake.addons[0].datatype);
+    EXPECT_EQ(FuncOp(func), fake.addons[0].op);
+    EXPECT_EQ(comm_.get(), fake.addons[0].comm);
+    EXPECT_EQ(stream_, fake.addons[0].stream);
+    EXPECT_TRUE(fake.enqueued.empty());
+    // Other addons keep following RCCL_ADDON_DONE_EVENT_ORDERING; only the fp8 widened ReduceScatter forces it.
+    EXPECT_FALSE(fake.addonForceOrdering.empty());
+    if (algo != RCCL_FP8_WIDEN_REDUCESCATTER)
+      EXPECT_TRUE(std::none_of(fake.addonForceOrdering.begin(), fake.addonForceOrdering.end(),
+                               [](bool f) { return f; }));
+  }
+};
+
+TEST_P(CollectivesAddonMicrotest, LaunchesAsAddon) {
+  auto [func, algo] = GetParam();
+  std::string coll = ncclFuncToString(func);
+  std::string fn = FuncCallName(func, algo);
+  // No profiler plugin loaded, so profiler events are not logged.
+  std::vector<std::string> trace{"record", "select", "log " + coll, "begin", fn, "end"};
+  ExpectArm(func, algo, ncclSuccess, trace);
+}
+
+TEST_P(CollectivesAddonMicrotest, LaunchesAsAddon_LaunchErrorOpCountZero) {
+  auto [func, algo] = GetParam();
+  std::string coll = ncclFuncToString(func);
+  std::string fn = FuncCallName(func, algo);
+  // No profiler plugin loaded, so profiler events are not logged. ncclRemoteError does not impact trace.
+  std::vector<std::string> trace{"record", "select", "log " + coll, "begin", fn, "end"};
+  ExpectArm(func, algo, ncclRemoteError, trace);
+}
+
+TEST_P(CollectivesAddonMicrotest, RunsInsideAProfilerEvent) {
+  ScopedHook<bool()> pluginLoaded{g_profilerPluginLoaded, []() { return true; }};
+  auto [func, algo] = GetParam();
+  if (SkipProfilerTest(func, algo)) GTEST_SKIP() << "Skipped: algorithm doesn't generate Addon profiler events.";
+  std::string coll = ncclFuncToString(func);
+  std::string fn = FuncCallName(func, algo);
+  // Launch is successful (addonResult = ncclSuccess), so Group and Coll events are logged.
+  std::vector<std::string> trace{"record", "select", "log " + coll, "begin", "profGroupApiStart",
+                                 "profCollApiStart "+ coll, fn, "profGroupStart", "profCollStart " + coll,
+                                 "profCollStop", "profGroupStop", "profCollApiStop", "end", "profGroupApiStop"};
+  ExpectArm(func, algo, ncclSuccess, trace);
+}
+
+TEST_P(CollectivesAddonMicrotest, RunsInsideAProfilerEvent_LaunchErrorProfilerApiEventsOnly) {
+  ScopedHook<bool()> pluginLoaded{g_profilerPluginLoaded, []() { return true; }};
+  auto [func, algo] = GetParam();
+  if (SkipProfilerTest(func, algo)) GTEST_SKIP() << "Skipped: algorithm doesn't generate Addon profiler events.";
+  std::string coll = ncclFuncToString(func);
+  std::string fn = FuncCallName(func, algo);
+  // Launch is unsuccessful (addonResult = ncclRemoteError), so Group and Coll events are not logged.
+  std::vector<std::string> trace{"record", "select", "log " + coll, "begin", "profGroupApiStart",
+                                 "profCollApiStart "+ coll, fn, "profCollApiStop", "end", "profGroupApiStop"};
+  ExpectArm(func, algo, ncclRemoteError, trace);
+}
+
+TEST_P(CollectivesAddonMicrotest, FailedPrologueSkipsLaunch) {
+  auto [func, algo] = GetParam();
+  Decide(algo);
+  fake.addonBeginResult = ncclSystemError;
+  EXPECT_EQ(ncclSystemError, CallFunc(func));
+  EXPECT_TRUE(fake.addons.empty());
+  EXPECT_EQ(ncclSystemError, fake.addonEndSeen);
+}
+
+TEST_P(CollectivesAddonMicrotest, CheckModeDivertsAddon) {
+  auto [func, algo] = GetParam();
+  comm_->checkMode = ncclCheckModeDebugLocal;
+  comm_->rank = 0;
+  Decide(algo);
+  EXPECT_EQ(ncclSuccess, CallFunc(func));
+  ASSERT_EQ(1u, fake.enqueued.size());
+  EXPECT_EQ(func, Info().coll);
+  if (func == ncclFuncBroadcast) {
+    // Broadcast diverts before algorithm selection.
+    EXPECT_FALSE(Info().decisionValid);
+  } else {
+    // Other collectives divert after algorithm selection.
+    EXPECT_EQ(algo, Info().decision.algo);
+  }
+  EXPECT_TRUE(fake.addons.empty());
+}
+
+// Instantiate { AllGather, AlltoAll, AllReduce, ReduceScatter } x { DdaFabricLL, DdaFabricLL128, DdaFabric, DdaIpc }
+INSTANTIATE_TEST_SUITE_P(CollectivesAddonDda, CollectivesAddonMicrotest,
+  ::testing::Combine(::testing::Values(ncclFuncAllGather, ncclFuncAlltoAll, ncclFuncAllReduce, ncclFuncReduceScatter),
+                     ::testing::Values(RCCL_DDA_FABRIC_LL, RCCL_DDA_FABRIC_LL128, RCCL_DDA_FABRIC_VMM, RCCL_DDA_IPC)),
+  CollectivesAddonMicrotest::ParamName);
+
+// Broadcast only supports RCCL_DDA_FABRIC_LL and RCCL_DDA_FABRIC_LL128
+INSTANTIATE_TEST_SUITE_P(CollectivesAddonDdaBroadcast, CollectivesAddonMicrotest,
+  ::testing::Combine(::testing::Values(ncclFuncBroadcast),
+                     ::testing::Values(RCCL_DDA_FABRIC_LL, RCCL_DDA_FABRIC_LL128)),
+  CollectivesAddonMicrotest::ParamName);
+
+// RCCL_DDA_FABRIC_HIER only supports AllGather
+INSTANTIATE_TEST_SUITE_P(CollectivesAddonDdaFabricHier, CollectivesAddonMicrotest,
+  ::testing::Values(std::tuple{ncclFuncAllGather, RCCL_DDA_FABRIC_HIER}),
+  CollectivesAddonMicrotest::ParamName);
+
+INSTANTIATE_TEST_SUITE_P(CollectivesAddonHostHier, CollectivesAddonMicrotest,
+  ::testing::Values(std::tuple{ncclFuncAllReduce, RCCL_HOST_HIER_ALLREDUCE}),
+  CollectivesAddonMicrotest::ParamName);
+
+INSTANTIATE_TEST_SUITE_P(CollectivesAddonDirect, CollectivesAddonMicrotest,
+  ::testing::Values(std::tuple{ncclFuncAllReduce, RCCL_DIRECT_A2A}),
+  CollectivesAddonMicrotest::ParamName);
+
+#if defined(ENABLE_ROCSHMEM_GIN)
+INSTANTIATE_TEST_SUITE_P(CollectivesAddonGinSdma, CollectivesAddonMicrotest,
+  ::testing::Values(std::tuple{ncclFuncAllGather, RCCL_AG_GIN_SDMA},
+                    std::tuple{ncclFuncAlltoAll, RCCL_A2A_GIN_SDMA},
+                    std::tuple{ncclFuncAllReduce, RCCL_GIN_SDMA}),
+  CollectivesAddonMicrotest::ParamName);
+#endif
 
 // Symmetric-kernel request
 
@@ -1459,31 +1603,6 @@ TEST_F(CollectivesMicrotest, AllGather_FailuresBeforeDispatchStopIt) {
   EXPECT_TRUE(fake.enqueued.empty());
 }
 
-TEST_F(CollectivesMicrotest, AllGather_DdaArmsLaunchAsAddons) {
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllGatherDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclAllGatherDdaFabricLL128"},
-                   {RCCL_DDA_FABRIC_VMM, "ncclAllGatherDdaFabric"},
-                   {RCCL_DDA_IPC, "ncclAllGatherDdaIpc"}},
-                  [&] { return AllGather(); }, ncclNumOps, "AllGather");
-}
-
-TEST_F(CollectivesMicrotest, AllGather_DdaArmsRunInsideAProfilerEvent) {
-  ScopedHook<bool()> pluginLoaded{g_profilerPluginLoaded, []() { return true; }};
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllGatherDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclAllGatherDdaFabricLL128"},
-                   {RCCL_DDA_FABRIC_VMM, "ncclAllGatherDdaFabric"},
-                   {RCCL_DDA_IPC, "ncclAllGatherDdaIpc"}},
-                  [&] { return AllGather(); }, ncclNumOps, "AllGather");
-}
-
-TEST_F(CollectivesMicrotest, AllGather_FailedPrologueSkipsTheAddon) {
-  Decide(RCCL_DDA_IPC);
-  fake.addonBeginResult = ncclSystemError;
-  EXPECT_EQ(ncclSystemError, AllGather());
-  EXPECT_TRUE(fake.addons.empty());
-  EXPECT_EQ(ncclSystemError, fake.addonEndSeen);
-}
-
 TEST_F(CollectivesMicrotest, AllGather_CeAndSymmetricEnqueueTheirDecision) {
   for (int algo : {RCCL_CE_REGISTERED, RCCL_CE_SCRATCH, RCCL_SYMMETRIC}) {
     SCOPED_TRACE(algo);
@@ -1511,35 +1630,16 @@ TEST_F(CollectivesMicrotest, AllGather_EmptyDirectCallIsANoOp) {
   EXPECT_TRUE(fake.enqueued.empty());
 }
 
-TEST_F(CollectivesMicrotest, AllGather_CheckModeDivertsAddonsButKeepsDirect) {
+TEST_F(CollectivesMicrotest, AllGather_DirectCheckModeKeepsDirect) {
   comm_->checkMode = ncclCheckModeDebugGlobal;
   comm_->rank = 0;
-  Decide(RCCL_DDA_IPC);
-  EXPECT_EQ(ncclSuccess, AllGather());
-  ASSERT_EQ(1u, fake.enqueued.size());
-  EXPECT_EQ(RCCL_DDA_IPC, Info().decision.algo);
-  EXPECT_TRUE(fake.addons.empty());
-
   Decide(RCCL_DIRECT_ALLGATHER);
   EXPECT_EQ(ncclSuccess, AllGather());
-  ASSERT_EQ(2u, fake.enqueued.size());
-  EXPECT_TRUE(Info(1).useDirect);
+  ASSERT_EQ(1u, fake.enqueued.size());
+  EXPECT_TRUE(Info().useDirect);
 }
 
 // Broadcast
-
-TEST_F(CollectivesMicrotest, Broadcast_DdaArmsLaunchAsAddons) {
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclBroadcastDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclBroadcastDdaFabricLL128"}},
-                  [&] { return Broadcast(); }, ncclNumOps, "Broadcast");
-}
-
-TEST_F(CollectivesMicrotest, Broadcast_DdaArmsRunInsideAProfilerEvent) {
-  ScopedHook<bool()> pluginLoaded{g_profilerPluginLoaded, []() { return true; }};
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclBroadcastDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclBroadcastDdaFabricLL128"}},
-                  [&] { return Broadcast(); }, ncclNumOps, "Broadcast");
-}
 
 TEST_F(CollectivesMicrotest, Broadcast_DdaLaunchReceivesRoot) {
   for (int algo : {RCCL_DDA_FABRIC_LL, RCCL_DDA_FABRIC_LL128}) {
@@ -2094,36 +2194,6 @@ TEST_F(CollectivesMicrotest, AlltoAll_PivotEnqueuesItsOwnInfoEvenInCheckMode) {
   EXPECT_FALSE(info.decisionValid);
 }
 
-TEST_F(CollectivesMicrotest, AlltoAll_DdaArmsLaunchAsAddons) {
-  comm_->rank = 0;
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllToAllDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclAllToAllDdaFabricLL128"},
-                   {RCCL_DDA_FABRIC_VMM, "ncclAllToAllDdaFabric"},
-                   {RCCL_DDA_IPC, "ncclAllToAllDdaIpc"}},
-                  [&] { return AlltoAll(); }, ncclNumOps, "AlltoAll");
-}
-
-TEST_F(CollectivesMicrotest, AlltoAll_DdaArmsRunInsideAProfilerEvent) {
-  ScopedHook<bool()> pluginLoaded{g_profilerPluginLoaded, []() { return true; }};
-  comm_->rank = 0;
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllToAllDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclAllToAllDdaFabricLL128"},
-                   {RCCL_DDA_FABRIC_VMM, "ncclAllToAllDdaFabric"},
-                   {RCCL_DDA_IPC, "ncclAllToAllDdaIpc"}},
-                  [&] { return AlltoAll(); }, ncclNumOps, "AlltoAll");
-}
-
-TEST_F(CollectivesMicrotest, AlltoAll_CheckModeDivertsDda) {
-  comm_->checkMode = ncclCheckModeDebugLocal;
-  comm_->rank = 0;
-  Decide(RCCL_DDA_FABRIC_LL);
-  EXPECT_EQ(ncclSuccess, AlltoAll());
-  ASSERT_EQ(1u, fake.enqueued.size());
-  EXPECT_EQ(ncclFuncAlltoAll, Info().coll);
-  EXPECT_EQ(RCCL_DDA_FABRIC_LL, Info().decision.algo);
-  EXPECT_TRUE(fake.addons.empty());
-}
-
 // AllReduce dispatch
 
 TEST_F(CollectivesMicrotest, AllReduce_RecordsSelectsAndEnqueuesTheDecision) {
@@ -2166,52 +2236,6 @@ TEST_F(CollectivesMicrotest, AllReduce_RecordOrSelectFailureStops) {
   EXPECT_TRUE(fake.enqueued.empty());
 }
 
-TEST_F(CollectivesMicrotest, AllReduce_DdaArmsLaunchAsAddons) {
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllReduceDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclAllReduceDdaFabricLL128"},
-                   {RCCL_DDA_FABRIC_VMM, "ncclAllReduceDdaFabric"},
-                   {RCCL_DDA_IPC, "ncclAllReduceDdaIpc"}},
-                  [&] { return AllReduce(); }, ncclProd, "AllReduce");
-}
-
-TEST_F(CollectivesMicrotest, AllReduce_DdaArmsRunInsideAProfilerEvent) {
-  ScopedHook<bool()> pluginLoaded{g_profilerPluginLoaded, []() { return true; }};
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclAllReduceDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclAllReduceDdaFabricLL128"},
-                   {RCCL_DDA_FABRIC_VMM, "ncclAllReduceDdaFabric"},
-                   {RCCL_DDA_IPC, "ncclAllReduceDdaIpc"}},
-                  [&] { return AllReduce(); }, ncclProd, "AllReduce");
-}
-
-// DIRECT_A2A's sum kernel and copies follow its internal P2P launch, so the addon prologue and epilogue bracket it:
-// the epilogue records doneEvent after them. Its internal send/recv raise their own profiler events, so the arm opens
-// no group and raises none, like the hierarchical arms; it still logs and counts the parent call once.
-TEST_F(CollectivesMicrotest, AllReduce_DirectA2aLaunchesInsideTheAddonBracket) {
-  Decide(RCCL_DIRECT_A2A);
-  for (auto&& result : {ncclRemoteError, ncclSuccess}) {
-    SCOPED_TRACE(result);
-    fake.trace.clear();
-    fake.addons.clear();
-    comm_->opCount = 0u;
-    fake.addonResult = result;
-    EXPECT_EQ(result, AllReduce());
-    EXPECT_EQ((std::vector<std::string>{"record", "select", "log AllReduce", "begin", "rcclDirectA2aAllReduce", "end"}),
-              fake.trace);
-    EXPECT_EQ((result == ncclSuccess ? 1u : 0u), comm_->opCount);
-    EXPECT_EQ(result, fake.addonEndSeen);
-    ASSERT_EQ(1u, fake.addons.size());
-    EXPECT_EQ(send_.data(), fake.addons[0].sendbuff);
-    EXPECT_EQ(recv_.data(), fake.addons[0].recvbuff);
-    EXPECT_EQ(kCount, fake.addons[0].count);
-    EXPECT_EQ(ncclFloat32, fake.addons[0].datatype);
-    EXPECT_EQ(ncclProd, fake.addons[0].op);
-    EXPECT_EQ(comm_.get(), fake.addons[0].comm);
-    EXPECT_EQ(stream_, fake.addons[0].stream);
-    EXPECT_TRUE(fake.enqueued.empty());
-  }
-  fake.addonResult = ncclSuccess;
-}
-
 // The decision's DDA cap (a re-routed call's, else none) reaches the fabric AllReduce launcher of each arm.
 TEST_F(CollectivesMicrotest, AllReduce_FabricArmsPassTheDecisionsCap) {
   for (int algo : {RCCL_DDA_FABRIC_LL, RCCL_DDA_FABRIC_LL128, RCCL_DDA_FABRIC_VMM}) {
@@ -2228,20 +2252,12 @@ TEST_F(CollectivesMicrotest, AllReduce_FabricArmsPassTheDecisionsCap) {
   }
 }
 
-TEST_F(CollectivesMicrotest, AllReduce_HostHierLaunchesAsAddon) {
-  ExpectAddonArms({{RCCL_HOST_HIER_ALLREDUCE, "rcclHostHierAllReduce"}}, [&] { return AllReduce(); }, ncclProd,
-                  "AllReduce");
-}
-
-TEST_F(CollectivesMicrotest, AllReduce_CheckModeDivertsAddons) {
+TEST_F(CollectivesMicrotest, AllReduce_CeTwoShotCheckModeDivertsAddons) {
   comm_->checkMode = ncclCheckModeDebugLocal;
-  for (int algo : {RCCL_CE_2SHOT, RCCL_DDA_IPC, RCCL_HOST_HIER_ALLREDUCE}) {
-    Decide(algo);
-    fake.enqueued.clear();
-    EXPECT_EQ(ncclSuccess, AllReduce());
-    ASSERT_EQ(1u, fake.enqueued.size());
-    EXPECT_EQ(algo, Info().decision.algo);
-  }
+  Decide(RCCL_CE_2SHOT);
+  EXPECT_EQ(ncclSuccess, AllReduce());
+  ASSERT_EQ(1u, fake.enqueued.size());
+  EXPECT_EQ(RCCL_CE_2SHOT, Info().decision.algo);
   EXPECT_TRUE(fake.addons.empty());
   EXPECT_TRUE(fake.ceArs.empty());
 }
@@ -2339,29 +2355,7 @@ TEST_F(CollectivesMicrotest, ReduceScatter_FailuresBeforeDispatchStopIt) {
   EXPECT_TRUE(fake.enqueued.empty());
 }
 
-TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsLaunchAsAddons) {
-  comm_->rank = 0;
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclReduceScatterDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclReduceScatterDdaFabricLL128"},
-                   {RCCL_DDA_FABRIC_VMM, "ncclReduceScatterDdaFabric"},
-                   {RCCL_DDA_IPC, "ncclReduceScatterDdaIpc"}},
-                  [&] { return ReduceScatter(); }, ncclMin, "ReduceScatter");
-  // Other addons keep following RCCL_ADDON_DONE_EVENT_ORDERING; only the fp8 widened ReduceScatter forces it.
-  EXPECT_FALSE(fake.addonForceOrdering.empty());
-  EXPECT_TRUE(std::none_of(fake.addonForceOrdering.begin(), fake.addonForceOrdering.end(), [](bool f) { return f; }));
-}
-
-TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsRunInsideAProfilerEvent) {
-  ScopedHook<bool()> pluginLoaded{g_profilerPluginLoaded, []() { return true; }};
-  comm_->rank = 0;
-  ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclReduceScatterDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclReduceScatterDdaFabricLL128"},
-                   {RCCL_DDA_FABRIC_VMM, "ncclReduceScatterDdaFabric"},
-                   {RCCL_DDA_IPC, "ncclReduceScatterDdaIpc"}},
-                  [&] { return ReduceScatter(); }, ncclMin, "ReduceScatter");
-}
-
-TEST_F(CollectivesMicrotest, ReduceScatter_CheckModeDivertsAddons) {
+TEST_F(CollectivesMicrotest, ReduceScatter_DirectCheckModeDivertsAddon) {
   comm_->checkMode = ncclCheckModeDebugLocal;
   comm_->rank = 0;
   Decide(RCCL_DIRECT_REDUCESCATTER);
