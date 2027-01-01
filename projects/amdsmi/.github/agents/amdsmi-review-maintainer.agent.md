@@ -36,18 +36,24 @@ passes:
    finding, so they don't crowd out code findings.
 3. **Code walk** — for every changed function (library and examples), read
    the whole function, including lines the hunk doesn't touch, and check AP1,
-   AP3, BR5–BR7, ST1–ST4, CL1–CL3 and CX1–CX8 (PY1–PY4 in Python) against it
+   AP3, BR5–BR7, ST1–ST4, CL1–CL3 and CX1–CX9 (PY1–PY4 in Python) against it
    (the gates decide what untouched lines yield); run the analyses A2–A4 on
    it; look up every new helper in the Helper Index.
-4. **Test walk** — for every new or changed test, check TS1–TS8, EV4 and CX1,
-   and CL4 for a test of a lock or of threads.
+4. **Test walk** — for every new or changed test, check TS1–TS10, EV4, CX1 and
+   CX2 (a new test file keeps the braces and named constants of the test files
+   beside it), and CL4 for a test of a lock or of threads.
 5. **Prose walk** — for every comment, docstring, test name, header doc block,
    CHANGELOG entry, PR-body bullet and commit message the PR adds or changes,
    check DC1–DC3 and PR1 line by line: the names it uses (each status in full,
    the public API and every binding it reaches, the platform or backend), its
    length, one claim per bullet, and the code line behind each claim.
-6. **Falsify** — before a line goes under `Checked clean`, and for each claim
-   in the PR text, commit messages and replies, run A5.
+6. **Falsify** — before a line goes under `Checked clean`, and for each claim in
+   the PR text, commit messages, replies and comments (an OS, kernel or library
+   behavior given as the reason for the code included), run A5. Items the
+   author has decided or declined, listed in the dispatch or the PR, are not
+   a list to skip: A5 tests each reason, and an item whose reason fails is
+   reported again. (#14962: three of the five comments in one maintainer
+   round had been raised in earlier pre-flight reviews and declined.)
 
 Show the walk before the findings: a `Walk notes` block with one line per
 changed function and test, listing only what applies:
@@ -55,6 +61,10 @@ changed function and test, listing only what applies:
 - every global or static the function touches (not only those the diff
   changes), and the lock held at each access
 - each early return, and what the caller receives
+- each side effect with a cost or a lasting effect (a fork, a probe, a
+  once-flag set, a large allocation), including one a callee runs, that comes
+  before a step that can fail: a failure path that did not need it is a
+  finding (A4; move the effect after the step; TS1 for the test)
 - each skip (`continue`, a `return` out of a per-item lambda): every case its
   condition covers (absent, unreadable, exited), and whether the caller can
   see each one without logs (ST3)
@@ -63,6 +73,16 @@ changed function and test, listing only what applies:
 - callee statuses left unchecked
 - casts or copies between types, and whether a `static_assert` guards them
 - what each parse step reads (`sscanf`, `stoi`, `from_chars`; empty lines)
+- each `readdir()` or `getline()` loop, whose end value (`NULL`, `-1`) is also
+  its error value: `errno` cleared before each call and checked at the end, or
+  `!feof()` tested after `getline()`, which in older glibc can fail without
+  setting the error indicator (ST1)
+- each fallback that stats or opens the target of another process's fd or link
+  (`/proc/<pid>/fd`): a network file system that does not answer blocks it, so
+  check the link text first (`readlinkat()`) where only some targets matter, and
+  stat the file through an `O_PATH` pin whose own link is checked again: the
+  check and the stat each resolve the entry, and the process can swap the fd in
+  between (A3, A5)
 - unnamed literals, one-line `if`/loop bodies, and declarations that spell out
   a type `auto` could take (CX1, CX2)
 - sibling code with the same pattern, and any hardcoded ASIC name, ID, count
@@ -74,6 +94,12 @@ changed function and test, listing only what applies:
   and whether it is restored
 - for tests: each assertion that cannot fail, such as an unsigned `>= 0` or an
   expected value the code under test computed (TS2)
+- for tests of shut down, teardown or cleanup: each state the fix cleans up,
+  the next step that would use it (the next init, a `cleanup()`), and what the
+  whole `*Unit*` run does when the fix is undone (a named failure, a crash, a
+  hang); for each helper that frees what the code under test owns, what it
+  does when the code leaves that object freed and listed, freed and unlisted,
+  or kept (TS10)
 - for prose: each changed comment, doc block, test name, CHANGELOG entry,
   PR-body bullet and commit message, the names it uses, and the code line that
   backs it
@@ -134,11 +160,18 @@ review.
   - what invalidates it: init and shutdown, `fork()`, a driver reload, a test
     hook;
   - whether it can keep a failure or a "not yet" that later calls trust.
+  - for a reuse within an age (a read kept for N ms): both a thing created and a
+    thing removed during it show late, and the docs name both.
+  - for a value built from a snapshot that other callers share (one listing for
+    a whole call): it is stamped with the snapshot's time, or not kept.
 
   (#12620: a memo of a process's GPUs was reused for a forked child that had
   dropped root; a function-local static kept "no kfd major" for good when it
   was read before amdgpu loaded; one log-once flag for all GPUs hid every
-  GPU's error but the first.)
+  GPU's error but the first; the notes on a 500 ms reuse named a queue created
+  during it, not `/dev/kfd` closed; a GPU's process list built from the listing
+  another GPU made in the same call was kept as new, so the next call within the
+  cache period missed a process started since that listing.)
 - **A3 Each new outside read, in every environment** — for every new syscall,
   and every new read of `/proc`, `/sys` or the environment, list the
   environments in which it fails or answers differently: seccomp profiles
@@ -153,7 +186,9 @@ review.
   error taken for the environment's? (#12620: a container whose seccomp
   profile refuses `statx()` showed no GPU process; a missing `/proc` read as
   "KFD not loaded"; one fd that both stat calls refused failed every GPU's
-  list.)
+  list; the `fstatat()` that stood in for a refused `statx()` stat'ed every fd's
+  target, so an NFS server that does not answer could hold up a listing that
+  needed only targets under `/dev/`.)
 - **A4 Multiplicity** — for each new read or syscall, count how often one
   public call runs it on its worst path: per process, per GPU, per fd, with
   every cache missing (the first call, a 1 ms cache period, the driver not
@@ -166,7 +201,25 @@ review.
   listed, no lookup made) says nothing about it. (#12620: a cache of
   `/proc/devices`' majors was removed after a benchmark with no process on any
   GPU, so no lookup ran; with 200 processes on the GPU a listing then took 2.2
-  times as long.)
+  times as long.) Code the change moves from `amdsmi_init()` onto every call,
+  or adds to a public call that already did work (a statistics call that now
+  reads the whole RDMA list first), is counted the same way, through each
+  callee into the other library: its stack frame (compile the callee with
+  Clang `-O0 -fstack-usage`: unoptimized Clang reserves a temporary for
+  `*p = {}` on a large struct in the frame, on every call), its allocations
+  and zeroing passes, syscalls, and holds of a process-wide lock. A costly or
+  lasting effect (a fork, a probe, a once-flag) that runs before a step that
+  can fail is counted on that failure path too: move it after the step. A cost
+  the author keeps is reported, as a 💡 with its follow-up. A reason the PR
+  gives at one site (memset, not `= {}`, to keep a temporary off the stack) is
+  checked at every function on that path, callees in other components
+  included; a measurement that weakens it is a finding, not a number to leave
+  out. (#14962: amd-smi cleared the RDMA list with memset to keep a 558 KiB
+  temporary off the stack, while the NIC library getter one call down kept
+  `*info = {}`, a 572,376-byte frame in a Clang Debug build, now reached on
+  every RDMA call; each RDMA statistics call gained a full RDMA read, a
+  558 KiB allocation zeroed twice; `amdsmi_get_ainic_info()` started the MTU
+  probe, which forks per port, before two reads that could fail.)
 - **A5 Falsify before you clear** — for each line you are about to put under
   `Checked clean`, and each claim in the PR text, commit messages, replies,
   the reasons given for declined findings and for code removed as unreachable,
@@ -189,13 +242,19 @@ review.
   one the text names (develop's merge base, not an earlier commit of the PR).
   (#12620: three reviewers cleared the path for a process that exits mid-read,
   but an `ENOENT` it ignored kept the process as a ghost with zero usage,
-  where an exit a moment earlier gave `NOT_FOUND`; "the hooks are not
+  where an exit a moment earlier gave `NOT_FOUND`; a check of an fd's link
+  under `/dev/` was followed by an `fstatat()` that resolved the same
+  `/proc/<pid>/fd/<n>` again, so a process that swapped the fd with `dup2()` in
+  between got a file outside `/dev/` stat'ed; "the hooks are not
   exported" held for the `.so`, not for the shipped static archive; a decline
   said init rebuilt a cache that was a function-local static; a mapping of
   `ENOENT` dropped as unreachable after one review round let a `/proc`
   unmounted between two reads list no process again; a Rust test said to fail
   "on the wrapper from before this PR" had run against an earlier commit of
-  the PR.)
+  the PR. #14948: a test helper that freed a socket unless a destructor
+  counter showed shut down had freed it was cleared in pre-flight; the
+  counter and the socket list come apart when the socket's destructor stops
+  freeing its AI NICs, and the helper then freed the socket again.)
 
 ## Triggers
 
@@ -211,10 +270,13 @@ Scan the diff for these signals first; each one makes its items mandatory.
 | A loop over devices, blocks or handles that skips a member or returns on its status | ST1, ST3 |
 | A check that decides which device or process a result belongs to, or which ones a command acts on | BR7 |
 | A test hook or mock that forces a branch; a stress, churn or retry test | TS1, TS2 |
+| A test that sleeps or times a span, or needs `unshare()`, a namespace or a seccomp filter | TS9 |
+| A test of shut down, teardown or cleanup; a test helper that frees or restores what the code under test owns | TS10, TS6 |
+| C++ in the library or the tests | CX9 |
 | New or changed public entry point (`amdsmi_*`, `rsmi_*`) | AP3, AP7, DC2, TS3 (negative oracle) |
 | Globals, static objects, caches, mutexes or threads in or near the change | CL1–CL4 |
 | Changes who owns or frees objects held in a global or static container | CL1, CL2 |
-| `amdsmi.h`, public enums or structs | AP1, AP2, AP5–AP7, DC2, ST4, PR4 |
+| `amdsmi.h`, public enums or structs | AP1, AP2, AP5–AP8, DC2, ST4, PR4 |
 | `CHANGELOG.md`, comments, docstrings or docs | Prose walk; DC1–DC4 |
 | Files outside `projects/amdsmi`, or generated files | BR3 |
 | Python tests or CLI code | AP4, CX8, TS5, TS6, PY1–PY4 |
@@ -225,6 +287,7 @@ Scan the diff for these signals first; each one makes its items mandatory.
 | A cache, memo, static, once-flag, or any value kept between calls | A2, CL1 |
 | A new syscall, or a new read of `/proc`, `/sys` or the environment | A3, ST2 |
 | A new read or syscall inside a loop over processes, devices or files | A4 |
+| Untouched code the diff runs more often, earlier or from a new public call (an init-time read now made per call) | Exposed (Gates): ST, CL, CX5, A4, TS1; DC3 for its docs |
 
 Gates:
 
@@ -235,8 +298,12 @@ Gates:
   new; code moved into a new function or signature is, and so is any other line
   whose logic the diff rewrites, even to keep its old behavior. Problems in
   untouched code that the change relies on are 📋 FUTURE WORK, reported as
-  follow-ups (siblings of the bug being fixed are BR5); idioms in untouched code
-  are dropped.
+  follow-ups (siblings of the bug being fixed are BR5), unless the change makes
+  that code run more often, earlier or from a new public call (a read that ran
+  once in `amdsmi_init()` now runs on every call): that code is Exposed, and
+  ST, CL, CX5, A4 and TS1 apply to it as to new code. Untouched text that the
+  change makes read as the opposite of a sentence it adds is Exposed too
+  (DC3). Other idioms in untouched code are dropped.
 - **PY** applies to Python diffs, and PY4 also to the CLI callers of a call
   whose statuses the diff changes (ST1); **DC** to docs, comments,
   `amdsmi.h` and `CHANGELOG.md`, or to behavior they describe.
@@ -383,7 +450,17 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   failure test pins a guard only if its input reaches it: trace each one's
   path, since an input that stops at an earlier check (a null pointer) never
   reaches a later guard. (#12901: the only failing call passed a null pointer,
-  so the early return after a failed read had no test.)
+  so the early return after a failed read had no test.) A gap the PR text
+  admits (an undo of the fix that no test catches) is a finding too: try the
+  fixtures the PR adds before accepting it. (#14948: no test failed without
+  the `cleanup()` after a failed init until a NIC-only init was made to fail
+  past the NIC context, with one AI NIC more than the NIC library lists.)
+  Where several public entry points reach the guard and one of them runs a
+  side effect (a probe, a fork) before the guarded step, that one needs its
+  own case (⚠️, not ❌, when another entry point already tests the guard).
+  (#14962: a test showed that a failed RDMA read started no MTU probe through
+  `amdsmi_get_nic_rdma_dev_info()`, while `amdsmi_get_ainic_info()` started
+  the probe before both of its reads.)
 - **TS2 Assertions that can fail** — An expected value computed by the code
   under test, a check that is always true (an unsigned `>= 0`, a helper that
   calls the function it checks), or an `ASSERT_*` inside a `void` lambda (it
@@ -397,7 +474,10 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   listed, the retry path ran): without that positive control it passes when
   nothing was exercised. Likewise a test that builds a condition (two threads at
   once, a seccomp filter, a file the caller may not read) checks that the
-  condition held, not only the outcome it expects from it.
+  condition held, not only the outcome it expects from it. An oracle that parses
+  driver text accepts every unit the format allows, or calls the test helper
+  that does. (#12620: a memory test read every `drm-memory-*` value as KiB,
+  while the PR's own helper also took MiB.)
 - **TS3 Edges and negatives** — For a text parser, cover each line type the
   producer emits (header, levels, the sleep `S:` line, the current marker):
   absent, alone, empty or whitespace-only, malformed, past the type's range
@@ -430,17 +510,57 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   --fan`), not from enum lists; skip set/reset where it reports N/A. Restore
   everything a test changes (device settings such as `amd-smi set --perf-level
   AUTO`, gtest flags such as `death_test_style`, environment variables, the
-  current device, temp files) in a scoped guard or `tearDown`.
+  current device, temp files) in a scoped guard or `tearDown`, and assert the
+  status of each call that restores or cleans up, also in a branch that runs
+  only after an unexpected outcome. (#14948: such a branch discarded
+  `amdsmi_shut_down()`'s status.)
 - **TS7 Hermetic unit tests** — Parser fixes get hardware-free unit tests over
   the captured input (EV2). A unit test fakes every sysfs read on its path; one
-  real `/sys` read makes results depend on the host.
+  real `/sys` read makes results depend on the host. A fake holds only where
+  init reads it: a build with `ENABLE_WSL_BACKEND` takes the WSL backend
+  whenever `/dev/dxg` exists, past every sysfs fake, so a test that fakes GPU
+  discovery skips there with the reason (#14948).
 - **TS8 Right tier, real names** — Suites follow
   `docs/conceptual/test-design.md`: `*Unit` needs no device, `*FunctionalReadOnly`
   no root, `*FunctionalReadWrite` root. `amdsmitst` globs its `unit/` and
   `functional/` sources, so a new test file needs no CMake entry. gtest
   silently ignores filter and exclude entries that match nothing, so renames
   must update them. Deleting a test needs a reason: where is that behavior
-  covered now?
+  covered now? An `amdsmitst` test prints each `amdsmi_*` call it makes the way
+  `test_common.h`'s `DISPLAY_AMDSMI_API` and `DISPLAY_AMDSMI_STATUS` do
+  (`### amdsmi_<api>(...)`, then the status against the expected one), since
+  `tests/api_summary.py` counts only those lines for the API coverage report
+  (#14948).
+- **TS9 Timing and environment premises** — An assertion that holds only if two
+  steps run within a time limit (two reads inside a reuse period) measures the
+  span and skips that assertion, or retries if a retry is cheap, when a stall
+  breaks the premise; check it once with a pause longer than the limit (a
+  sleep where a debugger would stop). A test that needs what a container may
+  refuse (`unshare()`, a namespace, a seccomp filter) skips with the reason
+  where it is refused (Docker's default seccomp profile gives `EPERM` for
+  `unshare()`), and is run once in a container. (#12620: a reuse check failed
+  after a 1.2 s pause; a test that unshared its fd table failed in an AlmaLinux
+  8 container until it skipped there.)
+- **TS10 Fail by name, in the whole run** — CI runs every unit test in one
+  `amdsmitst` process, in link order (`--gtest_filter=*Unit*`). A regression
+  that crashes (a double free, a use-after-free) or hangs ends that process:
+  no gtest summary, every later test lost, and the failure lands on whichever
+  test reaches the bad state first, often an older one in another file. So
+  for each state a fix cleans up (a context, a socket list, a handle set), the
+  test asserts it right after the step that should clean it and before the
+  next step that would use it (the next init, a `cleanup()`), and empties what
+  that step would free again, so later tests start clean. A test helper that
+  frees what the code under test owns decides from the owner's own record
+  (still listed, still alive), not from one proxy such as a destructor
+  counter: list each state the code can leave the object in (freed and listed,
+  freed and unlisted, kept) and follow the helper through each. Name the job
+  that catches each regression: Release crashes or hangs where ASan reports,
+  and LeakSanitizer sees a leak only in the ASan unit job, which is not a
+  required check (CL4 does the same for TSAN). (#14948: with one line undone
+  in `cleanup()` or in the socket destructor, a full `NicUnit.*` run hung in
+  an older RDMA test or crashed in a test helper's destructor, while each new
+  test failed cleanly when run alone; #14962: a clamp that only an ASan run of
+  an oversized count could catch; #16318: a leak only the ASan job caught.)
 
 ### AP — Public contract
 
@@ -485,6 +605,11 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   function, enum value or CLI option goes through deprecation: mark it, name
   the replacement, and remove it only in a major release with the library
   version bumped.
+- **AP8 Unified header** — A change to `amdsmi.h` (a struct, enum, function or
+  the meaning its docs give) needs a matching PR to the unified header
+  (`AMD-ROCm-Internal/amdsmi_unified`) before merge: link it from this PR, or
+  say why the change does not reach that header. (#16352, #17598, #17640: each
+  was asked for the sync before merge.)
 
 ### CL — Concurrency and lifetime
 
@@ -519,7 +644,10 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   methods and locals; `const auto x = static_cast<T>(...)` and
   `constexpr auto kName = std::uint16_t(3)` (the type stated once, in the
   initializer); braces on every `if`/`else`/loop/`case` body; parenthesized
-  compound conditions; `if (auto it = m.find(k); it != m.end())`.
+  compound conditions; `if (auto it = m.find(k); it != m.end())`. A class that
+  keeps a pointer or reference to a constructor argument deletes the
+  `const T&&` overload, or a temporary, even a `const` one, binds and dangles
+  (#14948).
 - **CX2 Named limits** — No magic numbers (named `constexpr`);
   `std::numeric_limits<T>::max()` rather than `SIZE_MAX`-style macros in new
   code.
@@ -557,6 +685,16 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   control flow already guarantees and guards that cannot change the result
   (`x != M ? x : M`), merge duplicated branches, and return early instead of
   nesting.
+- **CX9 Compiler floor** — Library and test C++ builds with the oldest compiler
+  a supported distribution ships: GCC 8.5 on RHEL 8 and AlmaLinux 8
+  (`run_amdsmi_build.py` installs the distribution's `gcc-c++`, and
+  `CMakeLists.txt` links `stdc++fs` for GCC below 9). CI's RHEL 8 and
+  AlmaLinux 8 jobs build with Clang, so only a GCC 8.5 build shows what it
+  rejects, such as `N` deduced for `const T (&)[N]` from a braced list of
+  `int`. Check each changed translation unit with `-fsyntax-only` and its
+  flags from `compile_commands.json` in an AlmaLinux 8 container. (#12620: a
+  seccomp test helper kept the unit tests from building with GCC 8.5 while CI
+  stayed green.)
 
 ### PY — Python CLI and bindings
 
@@ -571,7 +709,12 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   default, `--json`, `--csv` and `--file` outputs and with co-active flags; an
   error path must not clobber output already written. Reuse the existing
   output keys and categories: a new flag changes scope or source, not the
-  schema. The Python interface returns raw values; the CLI formats them.
+  schema. The Python interface returns raw values; the CLI formats them. A fix
+  to an error path is checked in every output of that view (the table,
+  standard error, the exit code, JSON, CSV): none may still say there is
+  nothing where a read failed. (#12620: the default view printed a failed
+  process list to standard error, but its table still said "No running
+  processes found".)
 - **PY3 CLI options follow the house pattern** — A new option joins the
   argparse group for its area (shown only where the feature applies, like the
   CPU options), takes the short flag and help style of its neighbors, lists its
@@ -600,14 +743,25 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   entries do, and every binding the change reaches (C, Python, Rust, Go).
   Changes users can't observe (tests, CI, sanitizer-only fixes) get no entry.
   Entries go under the newest unreleased version; after each develop merge,
-  check that a release cut has not left them in a released section.
+  check that a release cut has not left them in a released section. A "before"
+  clause ("used to", "no longer") is a claim about the merge base (A5): check it
+  there, and check that no two entries describe the same case differently.
+  Each command the entry names has its behavior in the how-to. (#12620: an
+  entry said a program without `/proc` used to find no process, while the base
+  listed KFD's host processes and another entry said so; an entry named
+  `amd-smi monitor -q`, whose errors the how-to did not describe.)
 - **DC2 Header precision** — `amdsmi.h` states units, sign convention, required
   permissions, every returned status, ASIC/platform scope and cardinality
   ("exactly one" vs "at most one"), consistently across the header, in its
   existing `//!<` member-comment form. The bindings' docs match it: the call's
   "Possible Library Exceptions" in `docs/reference/amdsmi-py-api.md` list each
   status the Python wrapper can raise, and the Rust doc comments do not
-  contradict `amdsmi.h`.
+  contradict `amdsmi.h`. For a call the PR changes, they also carry the header's
+  notes on what a caller sees (in a container, fields not available, reuse
+  windows). In a `@return` list of `| ::STATUS` items, no sentence follows the
+  last item's own text: Doxygen 1.9.8 makes no bullets of `|`, so it would read
+  as part of that status; rules go in `@details` or a `@note`. (#12620: two
+  success rules sat after "non-zero on other failures".)
 - **DC3 No contradictions, no stale examples** — A comment must not contradict
   itself or the code. After a change, re-grep every example the comments cite.
   Logic duplicated across layers (C++ and Python) says "keep in sync with ..."
@@ -615,7 +769,20 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   (`.claude/rules/output-conventions.md`). Prose names each status in full
   (`AMDSMI_STATUS_INVAL`, not `INVAL`, which is no enum name) and the platform
   or backend a rule depends on ("the WSL backend", not "depending on the
-  platform").
+  platform"). A doc describes a class by what it does, not through another
+  class built on it, and a cross-reference names its target (a function or
+  section), not "above" (#14948). After an edit, check each changed doc block
+  for words left on a line of their own and for a sentence that now reads as
+  part of another note.
+  After a call or a parser is replaced, grep the comments for its name, and
+  drop the includes it leaves without a user. (#12620: a comment still
+  explained a case through `sscanf()` after the file stopped using it, beside
+  an include whose last user had gone.) A fact added to one of two parallel
+  texts (a guide's port and RDMA sections, a getter's `amdsmi.h` block and its
+  guide section) goes in the other too, or the other reads as the opposite.
+  (#14962: the guide's RDMA section gained "read on every call", while its port
+  section, which `amdsmi.h` describes the same way, did not, so its data read
+  as the copy taken at `amdsmi_init()`.)
 - **DC4 Runnable examples, matching messages** — Doc examples run as written
   (every name defined, no state leaking between snippets), call only public
   APIs, follow the existing example pattern (initialize, get handles, clean up
@@ -642,7 +809,15 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   Result bullet makes one claim (the house rule: one bullet per item) and
   names statuses in full (DC3). Commit messages that a later commit
   contradicts matter only when the PR is not squash-merged: check them, and
-  say which.
+  say which. Test counts and results belong to the head they ran on: a develop
+  merge that brings tests makes them stale. The body keeps the template's
+  section headings. A body that says what a command shows when a call fails
+  names every command that reaches the call (`git grep` its Python name in
+  `amdsmi_cli/`) and what each one shows, given the scope of the `try` around
+  it. (#14962: the body named `amd-smi static --nic`, while
+  `metric --nic --rdma` then emptied that NIC's RDMA block, and
+  `version --nic_version`, with one `try` around its NIC loop, showed the error
+  text for every NIC.)
 - **PR2 Out of scope, on record** — Problems found along the way become a
   follow-up PR or ticket linked in the thread: not silent scope creep, not
   silently dropped.
@@ -708,6 +883,16 @@ Prefer running a check to asserting it.
   the `/proc/devices` cache's mutations depended on test order until each
   test set up its own `/proc` and was run alone against each mutation.)
 
+- **The whole run (TS10)** — Run each undo twice more: the PR's tests as one
+  filter, and the filter CI runs (`--gtest_filter=*Unit*`, one process), in
+  Release and in the ASan build. A crash or hang there is a finding even when
+  the pinning test fails cleanly alone. Judge it by the parent run's summary
+  (`[==========] N tests from M test suites ran.` for the N its first line
+  announced): tests that re-run the binary in a child print their own one-test
+  summaries. PR text about mutation results names the run and build they held
+  in. (#14948: "fails or crashes a test in under a second, with no hang" held
+  for the new tests run alone, not for `NicUnit.*`.)
+
 - **Overlap (BR4)** — List every open PR that touches `projects/amdsmi` (no
   label filter: a new PR may not be labeled yet) and intersect its files with
   this diff's. The listing cuts each PR off at 100 files, so the command also
@@ -749,10 +934,10 @@ finding.
 
 | Marker | Use for |
 |--------|---------|
-| **❌ BLOCKING** | Hardware-specific fix with no failure record, raw input or validation on the affected hardware (EV1–EV3); a driver or firmware cause asserted without ruling out amd-smi, or a supported feature removed instead of fixed (RC1, RC3); behavior changed on paths the bug never reaches (BR2); hand-edited generated files (BR3); `SUCCESS` that hides a failure (ST1); a new guard no test catches (TS1); changed meaning or layout of an existing field, struct, enum or status, or a public item removed without deprecation (AP1, AP7); reachable UB, races or lifetime bugs (CL1, CL2, CX5); title or body that no longer matches the diff (PR1); new policy with no agreed rationale (PR3) |
-| **⚠️ IMPORTANT** | Every other EV, RC, BR, ST, TS, AP and CL finding; PY1–PY4; DC1–DC4; CX4; CX5 without reachable UB; PR2, PR4 |
-| **💡 SUGGESTION** | CX1–CX3, CX6–CX8 |
-| **📋 FUTURE WORK** | Pre-existing problems the diff exposes but doesn't cause, filed per PR2 |
+| **❌ BLOCKING** | Hardware-specific fix with no failure record, raw input or validation on the affected hardware (EV1–EV3); a driver or firmware cause asserted without ruling out amd-smi, or a supported feature removed instead of fixed (RC1, RC3); behavior changed on paths the bug never reaches (BR2); hand-edited generated files (BR3); `SUCCESS` that hides a failure (ST1); a new guard no test catches (TS1; a missing per-entry-point case for a guard another entry point tests is ⚠️); changed meaning or layout of an existing field, struct, enum or status, or a public item removed without deprecation (AP1, AP7); reachable UB, races or lifetime bugs (CL1, CL2, CX5); title or body that no longer matches the diff (PR1); new policy with no agreed rationale (PR3) |
+| **⚠️ IMPORTANT** | Every other EV, RC, BR, ST, TS, AP and CL finding; A1–A5 findings that break no ❌ item, except an A4 cost the author keeps; PY1–PY4; DC1–DC4; CX4; CX5 without reachable UB; CX9; PR2, PR4; a PR1 command list that misses a command |
+| **💡 SUGGESTION** | CX1–CX3, CX6–CX8; an A4 cost the author keeps |
+| **📋 FUTURE WORK** | Pre-existing problems the diff relies on but doesn't cause, filed per PR2 (Exposed code is not one: see the Gates) |
 
 ## Output
 
