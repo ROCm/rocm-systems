@@ -185,8 +185,37 @@ bool Device::agentIsAPU(hsa_agent_t agent) {
 void Device::setupCpuAgent() {
   int32_t numaDistance = std::numeric_limits<int32_t>::max();
   uint32_t index = 0;  // 0 as default
+  bool has_linked_agent = false;
   auto size = cpu_agents_.size();
   for (uint32_t i = 0; i < size; i++) {
+    // A CPU memory pool is never local to a GPU agent, so 0 hops cannot mean "same agent" here:
+    // it means ROCr has no link from this GPU to that CPU node. That happens on multi-socket hosts
+    // where KFD only reports the GPU's direct link (no ACPI CRAT CPU-CPU links, e.g. POWER9), and
+    // findLinkInfo() would turn it into distance 0, making the unlinked (remote) socket look
+    // closest. Skip such nodes; index stays 0 if no CPU node has a link.
+    //
+    // This is decided here and not in findLinkInfo() on purpose: findLinkInfo() takes any pool,
+    // including a GPU pool, where 0 hops really does mean "pool is on this agent" (peer queries on
+    // the same device). Only this loop knows the pool belongs to a CPU agent. If the 0-hop handling
+    // in findLinkInfo() changes, revisit this check with it.
+    int32_t hops = 0;
+    hsa_status_t hsa_status =
+        Hsa::agent_memory_pool_get_info(bkendDevice_, cpu_agents_[i].fine_grain_pool,
+                                        HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS, &hops);
+    if (hsa_status != HSA_STATUS_SUCCESS) {
+      ClPrint(amd::LOG_INFO, amd::LOG_INIT,
+              "Numa skips cpu agent[%u] for gpu agent=0x%zx: cannot get link hops, hsa failed "
+              "with status: %d",
+              i, bkendDevice_.handle, hsa_status);
+      continue;
+    }
+    if (hops <= 0) {
+      ClPrint(amd::LOG_INFO, amd::LOG_INIT,
+              "Numa skips cpu agent[%u] for gpu agent=0x%zx: no link (hops=%d)", i,
+              bkendDevice_.handle, hops);
+      continue;
+    }
+    has_linked_agent = true;
     std::vector<amd::Device::LinkAttrType> link_attrs;
     link_attrs.push_back(std::make_pair(LinkAttribute::kLinkDistance, 0));
     if (findLinkInfo(cpu_agents_[i].fine_grain_pool, &link_attrs)) {
@@ -195,6 +224,12 @@ void Device::setupCpuAgent() {
         index = i;
       }
     }
+  }
+  if (!has_linked_agent) {
+    ClPrint(amd::LOG_INFO, amd::LOG_INIT,
+            "Numa found no cpu agent with a link to gpu agent=0x%zx, using the default cpu "
+            "agent[0]",
+            bkendDevice_.handle);
   }
   std::vector<amd::Device::LinkAttrType> link_attrs;
   link_attrs.push_back(std::make_pair(LinkAttribute::kLinkLinkType, 0));
