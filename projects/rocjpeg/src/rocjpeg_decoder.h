@@ -36,11 +36,13 @@ THE SOFTWARE.
 #include "rocjpeg_hip_kernels.h"
 
 /**
- * @brief Reusable scratch buffer for one batched kernel's per-image parameter array.
+ * @brief Reusable scratch buffer for one batched kernel's per-image (or, for the plane copy, per-plane) parameter array.
  *
- * Accumulates a host vector of per-image parameter structs for a single group,
+ * Accumulates a host vector of parameter structs for a single group,
  * tracks the maximum grid extents across the group, and lazily grows a device
- * buffer that the params are uploaded into before the batched launch.
+ * buffer that the params are uploaded into before the batched launch. A launch
+ * that takes the params as kernel arguments reads them with HostData() instead,
+ * and the device buffer is never allocated.
  */
 template <typename T>
 class BatchedKernelParams {
@@ -56,7 +58,7 @@ public:
 
     void Reset() { host_.clear(); max_gx_ = 0; max_gy_ = 0; }
 
-    // Append one image's params; gx/gy are that image's pre-block-division grid extents.
+    // Append one image's (or plane's) params; gx/gy are its pre-block-division grid extents.
     void Add(const T &params, uint32_t gx, uint32_t gy) {
         host_.push_back(params);
         if (gx > max_gx_) max_gx_ = gx;
@@ -65,6 +67,8 @@ public:
 
     bool Empty() const { return host_.empty(); }
     uint32_t Count() const { return static_cast<uint32_t>(host_.size()); }
+    // The accumulated params, for a launch that passes them as kernel arguments instead of uploading them.
+    const T *HostData() const { return host_.data(); }
     uint32_t MaxGx() const { return max_gx_; }
     uint32_t MaxGy() const { return max_gy_; }
 
@@ -257,7 +261,7 @@ private:
    RocJpegStatus GetChromaHeight(uint32_t surface_format, uint16_t picture_height, uint16_t &chroma_height);
 
    /**
-    * @brief Copies a channel from the HIP interop device memory to the destination image.
+    * @brief Queues the copy of one channel of the decoded surface to the destination image (see b_copy_).
     * @param hip_interop The HIP interop device memory.
     * @param channel_width The width of the channel.
     * @param channel_height The height of the channel.
@@ -267,11 +271,12 @@ private:
     */
    RocJpegStatus CopyChannel(HipInteropDeviceMem& hip_interop, uint16_t channel_width, uint16_t channel_height, uint8_t channel_index, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid);
 
-   // Per-image output producers for the group loop in FinalizeDecodeBatched. Instead of
-   // launching a kernel per image, they append params to the per-kernel scratch buffers
-   // below, which LaunchBatchedParams then issues in one launch each. Memcpy work
-   // (CopyChannel) is still issued inline, except the repack of a YUY2 crop with an odd
-   // left edge, which CopyChannel appends to b_yuyv_odd_left_.
+   // Per-image output producers for the group loop in FinalizeSubBatches. Instead of
+   // launching a kernel or issuing a copy per image, they append params to the per-kernel
+   // scratch buffers below, which LaunchBatchedParams then issues in one launch each (the
+   // plane copies in one launch per kMaxCopyPlanesPerLaunch planes). CopyChannel appends its
+   // plane copies to b_copy_, and the repack of a YUY2 crop with an odd left edge to
+   // b_yuyv_odd_left_.
    RocJpegStatus AccumulateColorConvertToRGB(HipInteropDeviceMem& hip_interop, uint32_t picture_width, uint32_t picture_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid);
    RocJpegStatus AccumulateColorConvertToRGBPlanar(HipInteropDeviceMem& hip_interop, uint32_t picture_width, uint32_t picture_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid);
    RocJpegStatus AccumulatePlanarYUVOutputFormat(HipInteropDeviceMem& hip_interop, uint32_t picture_width, uint32_t picture_height, uint16_t chroma_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid);
@@ -318,6 +323,9 @@ private:
    BatchedKernelParams<YUYVOddLeftBatchParams>            b_yuyv_odd_left_;
    BatchedKernelParams<YUVToRGBBatchParams>               b_yuv_rgb_odd_crop_;
    BatchedKernelParams<YUVToRGBPlanarBatchParams>         b_yuv_rgbp_odd_crop_;
+   // The plane copies of the native, YUV planar and Y outputs, and of the RGB planar output from an RGBP surface.
+   // CopyPlanesBatched passes their params as kernel arguments, so this buffer is never uploaded.
+   BatchedKernelParams<CopyPlaneBatchParams>              b_copy_;
 };
 
 #endif //ROC_JPEG_DECODER_H_

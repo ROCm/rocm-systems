@@ -97,7 +97,9 @@ typedef enum {
  * @brief Structure representing a JPEG image.
  *
  * This structure holds the information about a JPEG image, including the pointers to the image channels
- * and the pitch (stride) of each channel.
+ * and the pitch (stride) of each channel. Each channel that the output format writes must point to device memory
+ * on the device that the handle was created on (the device_id passed to rocJpegCreate()), for example allocated
+ * with hipMalloc().
  */
 typedef struct {
     uint8_t* channel[ROCJPEG_MAX_COMPONENT]; /**< Pointers to the image channels. */
@@ -364,7 +366,8 @@ typedef struct {
  * @param handle Pointer to a RocJpegHandle variable to store the created handle.
  * @return The status of the operation. Returns ROCJPEG_STATUS_INVALID_PARAMETER if handle is nullptr,
  *         ROCJPEG_STATUS_NOT_INITIALIZED if the rocJPEG handle initialization fails, or the status
- *         returned by the InitializeDecoder function of the rocjpeg_decoder.
+ *         returned by the InitializeDecoder function of the rocjpeg_decoder. On a GPU that rocJPEG was not
+ *         built for, it returns ROCJPEG_STATUS_EXECUTION_FAILED.
  */
 RocJpegStatus ROCJPEGAPI rocJpegCreate(RocJpegBackend backend, int device_id, RocJpegHandle *handle);
 

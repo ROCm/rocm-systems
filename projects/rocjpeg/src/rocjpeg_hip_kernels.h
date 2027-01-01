@@ -143,6 +143,29 @@ struct YUYVOddLeftBatchParams {
 void CopyYUYVOddLeftBatched(hipStream_t stream, uint32_t max_gx, uint32_t max_gy,
     const YUYVOddLeftBatchParams *d_params, uint32_t n_images);
 
+// ---- Batched plane copy ----
+
+// One plane to copy: `height` rows of `width_in_bytes` bytes from src to dst, like hipMemcpy2DAsync.
+struct CopyPlaneBatchParams {
+    uint8_t       *dst;
+    const uint8_t *src;
+    uint32_t       dst_stride_in_bytes;
+    uint32_t       src_stride_in_bytes;
+    uint32_t       width_in_bytes;
+    uint32_t       height;
+};
+static_assert(sizeof(CopyPlaneBatchParams) == 32, "kMaxCopyPlanesPerLaunch assumes 32-byte plane params");
+// The params of up to this many planes fit in the kernel arguments of one launch.
+constexpr uint32_t kMaxCopyPlanesPerLaunch = 96;
+// Copies the n_planes planes described by the host array h_params, with one launch per kMaxCopyPlanesPerLaunch planes
+// whose grid is sized for the planes of that launch. The params are passed by value as kernel arguments, so no device
+// buffer or upload is needed. Like hipMemcpy2DAsync, it reads only the bytes it copies. Returns the status of the first
+// launch that fails, or hipSuccess.
+hipError_t CopyPlanesBatched(hipStream_t stream, const CopyPlaneBatchParams *h_params, uint32_t n_planes);
+// Loads the GPU code of the library's kernels for the current device, which HIP otherwise loads at the first kernel
+// launch. Fails when the library has no code for that device.
+hipError_t PreloadRocJpegKernels();
+
 // ---- Unified YUV->RGB batched kernels (cover NV12/YUV444/YUV440/YUYV/YUV400) ----
 
 // Per-image source layout selector for the unified kernels.

@@ -82,16 +82,18 @@ RocJpegDecoder::~RocJpegDecoder() {
 /**
  * @brief Initializes the HIP environment for the RocJpegDecoder.
  *
- * This function initializes the HIP environment for the RocJpegDecoder by retrieving the device properties and
- * creating a HIP stream on the device. The device is made current only until this function returns, so the calling
- * thread's current HIP device is left unchanged whether the initialization succeeds or fails.
+ * This function initializes the HIP environment for the RocJpegDecoder by retrieving the device properties, creating a
+ * HIP stream on the device, and loading the GPU code of the library's kernels for the device. The device is made current
+ * only until this function returns, so the calling thread's current HIP device is left unchanged whether the
+ * initialization succeeds or fails.
  *
  * @param device_id The ID of the device to be used for decoding.
  * @return The status of the initialization process.
  *         - ROCJPEG_STATUS_SUCCESS if the initialization is successful.
  *         - ROCJPEG_STATUS_NOT_INITIALIZED if no GPU device is found.
  *         - ROCJPEG_STATUS_INVALID_PARAMETER if the requested device_id is not found.
- *         - ROCJPEG_STATUS_EXECUTION_FAILED if device_id cannot be made current or a HIP call fails.
+ *         - ROCJPEG_STATUS_EXECUTION_FAILED if device_id cannot be made current, a HIP call fails, or rocJPEG has no GPU
+ *           code for the device.
  */
 RocJpegStatus RocJpegDecoder::InitHIP(int device_id) {
     FunctionEntryLogWithArgs(g_rocjpeg_logger, ROCJPEG_TOSTR(device_id));
@@ -116,6 +118,15 @@ RocJpegStatus RocJpegDecoder::InitHIP(int device_id) {
     }
     CHECK_HIP(hipGetDeviceProperties(&hip_dev_prop_, device_id));
     CHECK_HIP(hipStreamCreate(&hip_stream_));
+    // Load the GPU code of the library's kernels now rather than during the first decode. A library built without code
+    // for this device fails here instead of in a decode.
+    hipError_t preload_status = PreloadRocJpegKernels();
+    if (preload_status != hipSuccess) {
+        CriticalLog(g_rocjpeg_logger, "Failed to load the rocJPEG GPU kernels for " + std::string(hip_dev_prop_.gcnArchName) +
+                    " (" + hipGetErrorName(preload_status) + "). Is this GPU in the GPU_TARGETS that rocJPEG was built for?");
+        FunctionExitLog(g_rocjpeg_logger);
+        return ROCJPEG_STATUS_EXECUTION_FAILED;
+    }
     FunctionExitLog(g_rocjpeg_logger);
     return ROCJPEG_STATUS_SUCCESS;
 }
@@ -489,9 +500,8 @@ RocJpegStatus RocJpegDecoder::FinalizeSubBatches(const VASurfaceID *surface_ids,
             CHECK_ROCJPEG(jpeg_vaapi_decoder_.GetHipInteropMem(surface_ids[i + k], interop_mems[k]));
         }
 
-        // Pass 2: accumulate batched kernel params per format; memcpy work (CopyChannel,
-        // apart from the repack of a YUY2 crop with an odd left edge) is issued inline on
-        // the stream. One batched launch per kernel type follows the loop.
+        // Pass 2: accumulate the batched kernel params of every image, plane copies included.
+        // The batched launches follow the loop.
         ResetBatchedParams();
 
         for (int k = 0; k < current_sub_batch_size; k++) {
@@ -558,7 +568,8 @@ RocJpegStatus RocJpegDecoder::FinalizeSubBatches(const VASurfaceID *surface_ids,
             }
         }
 
-        // One batched launch per kernel type for everything collected in this group.
+        // The batched launches for everything collected in this group: one per kernel type, and one
+        // per kMaxCopyPlanesPerLaunch plane copies.
         CHECK_ROCJPEG(LaunchBatchedParams());
 
         CHECK_HIP(hipStreamSynchronize(hip_stream_));
@@ -864,18 +875,21 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
 }
 
 /**
- * @brief Copies a channel from the `hip_interop_dev_mem` to the `destination` image.
+ * @brief Queues the copy of one channel of the decoded surface to the `destination` image.
  *
- * This function copies the channel specified by `channel_index` from the `hip_interop_dev_mem` to the `destination` image.
- * The `channel_height` parameter specifies the height of the channel. A YUY2 crop with an odd left edge cannot be
- * copied as is, so its params are added to a batched repack kernel that LaunchBatchedParams issues.
+ * The copy of channel `channel_index` from `hip_interop_dev_mem` to `destination` is added to b_copy_, which
+ * LaunchBatchedParams copies with the batched copy kernel. The `channel_height` parameter specifies the height of the
+ * channel. A YUY2 crop with an odd left edge cannot be copied as is, so its params are added to the batched repack
+ * kernel (b_yuyv_odd_left_) instead.
  *
  * @param hip_interop_dev_mem The `HipInteropDeviceMem` object containing the source channel data.
  * @param channel_width The width of the channel to be copied.
  * @param channel_height The height of the channel to be copied.
  * @param channel_index The index of the channel to be copied.
  * @param destination The `RocJpegImage` object representing the destination image.
- * @return The status of the operation. Returns `ROCJPEG_STATUS_SUCCESS` if the channel was copied successfully.
+ * @return `ROCJPEG_STATUS_SUCCESS` if the copy was queued or there is nothing to copy, `ROCJPEG_STATUS_INVALID_PARAMETER`
+ *         for an unknown output or surface format, or `ROCJPEG_STATUS_EXECUTION_FAILED` if the row width is larger than
+ *         the source or destination pitch.
  */
 RocJpegStatus RocJpegDecoder::CopyChannel(HipInteropDeviceMem& hip_interop_dev_mem, uint16_t channel_width, uint16_t channel_height, uint8_t channel_index, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid) {
     if (hip_interop_dev_mem.pitch[channel_index] != 0 && destination->pitch[channel_index] != 0 && destination->channel[channel_index] != nullptr) {
@@ -981,14 +995,30 @@ RocJpegStatus RocJpegDecoder::CopyChannel(HipInteropDeviceMem& hip_interop_dev_m
                 return ROCJPEG_STATUS_INVALID_PARAMETER;
         }
 
-        if (destination->pitch[channel_index] == hip_interop_dev_mem.pitch[channel_index]) {
-            // Compute pitch*height in 64-bit; hipMemcpyDtoDAsync takes size_t.
-            size_t channel_size = static_cast<size_t>(destination->pitch[channel_index]) * static_cast<size_t>(channel_height);
-            CHECK_HIP(hipMemcpyDtoDAsync(destination->channel[channel_index], hip_interop_dev_mem.hip_mapped_device_mem + hip_interop_dev_mem.offset[channel_index] + roi_offset, channel_size, hip_stream_));
-        } else {
-            CHECK_HIP(hipMemcpy2DAsync(destination->channel[channel_index], destination->pitch[channel_index], hip_interop_dev_mem.hip_mapped_device_mem + hip_interop_dev_mem.offset[channel_index] + roi_offset, hip_interop_dev_mem.pitch[channel_index],
-            channel_widths[channel_index], channel_height, hipMemcpyDeviceToDevice, hip_stream_));
+        // Copy whole rows (padding included) when the destination pitch equals the surface pitch and those rows end
+        // inside the surface memory. That writes every byte that a copy of pitch * height bytes would, including the last
+        // chroma sample of an odd-width NV12 or YUY2 row, which channel_widths leaves out. Otherwise copy channel_widths
+        // bytes of each row.
+        uint32_t src_pitch = hip_interop_dev_mem.pitch[channel_index];
+        uint64_t whole_rows_end = static_cast<uint64_t>(hip_interop_dev_mem.offset[channel_index]) + roi_offset +
+                                  static_cast<uint64_t>(src_pitch) * channel_height;
+        bool whole_rows = destination->pitch[channel_index] == src_pitch && whole_rows_end <= hip_interop_dev_mem.size;
+        uint32_t width_in_bytes = whole_rows ? src_pitch : channel_widths[channel_index];
+        if (width_in_bytes == 0 || channel_height == 0) {
+            return ROCJPEG_STATUS_SUCCESS;
         }
+        if (width_in_bytes > destination->pitch[channel_index] || width_in_bytes > src_pitch) {
+            ErrorLog(g_rocjpeg_logger, "The channel width is larger than its pitch!");
+            return ROCJPEG_STATUS_EXECUTION_FAILED;
+        }
+        CopyPlaneBatchParams bp;
+        bp.dst                 = destination->channel[channel_index];
+        bp.src                 = hip_interop_dev_mem.hip_mapped_device_mem + hip_interop_dev_mem.offset[channel_index] + roi_offset;
+        bp.dst_stride_in_bytes = destination->pitch[channel_index];
+        bp.src_stride_in_bytes = src_pitch;
+        bp.width_in_bytes      = width_in_bytes;
+        bp.height              = channel_height;
+        b_copy_.Add(bp, (width_in_bytes + 15) >> 4, channel_height);
     }
     return ROCJPEG_STATUS_SUCCESS;
 }
@@ -1046,12 +1076,17 @@ void RocJpegDecoder::ResetBatchedParams() {
     b_yuyv_odd_left_.Reset();
     b_yuv_rgb_odd_crop_.Reset();
     b_yuv_rgbp_odd_crop_.Reset();
+    b_copy_.Reset();
 }
 
 /**
- * @brief Uploads and launches one batched kernel per non-empty scratch buffer.
+ * @brief Launches the batched kernels of every non-empty scratch buffer: the plane copies with their params passed as
+ *        kernel arguments (one launch per kMaxCopyPlanesPerLaunch planes), the others after uploading their params.
  */
 RocJpegStatus RocJpegDecoder::LaunchBatchedParams() {
+    if (!b_copy_.Empty()) {
+        CHECK_HIP(CopyPlanesBatched(hip_stream_, b_copy_.HostData(), b_copy_.Count()));
+    }
     CHECK_ROCJPEG(LaunchBatchedBuffer(b_rgba_rgb_,     ColorConvertRGBAToRGBBatched));
     CHECK_ROCJPEG(LaunchBatchedBuffer(b_yuyv_yuvp_,    ConvertPackedYUYVToPlanarYUVBatched));
     CHECK_ROCJPEG(LaunchBatchedBuffer(b_nv12_uvp_,     ConvertInterleavedUVToPlanarUVBatched));
@@ -1170,8 +1205,9 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGB(HipInteropDeviceMem& m
 }
 
 /**
- * @brief Appends this image's planar-RGB conversion params. RGBP (already-planar RGB)
- *        stays a per-image memcpy; all convertible formats accumulate kernel params.
+ * @brief Appends this image's planar-RGB conversion params. An RGBP surface (already-planar
+ *        RGB from hardware color conversion) adds its three plane copies to the batched copy
+ *        instead; all convertible formats accumulate kernel params.
  */
 RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGBPlanar(HipInteropDeviceMem& mem, uint32_t picture_width, uint32_t picture_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid) {
     // roi_offset is the generic ROI byte offset, computed against the luma pitch. It is applied to the
@@ -1257,7 +1293,7 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGBPlanar(HipInteropDevice
     }
     switch (mem.surface_format) {
         case VA_FOURCC_RGBP:
-            // Already-planar RGB: three plane copies, no kernel.
+            // Already-planar RGB: three plane copies, added to the batched copy.
             for (uint8_t channel_index = 0; channel_index < 3; channel_index++) {
                 CHECK_ROCJPEG(CopyChannel(mem, picture_width, picture_height, channel_index, destination, decode_params, is_roi_valid));
             }
@@ -1270,8 +1306,8 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGBPlanar(HipInteropDevice
 }
 
 /**
- * @brief Produces the planar YUV output. The luma/chroma plane copies stay
- *        per-image memcpys; the YUY2→planar and NV12 interleaved-UV conversions
+ * @brief Produces the planar YUV output. The luma/chroma plane copies go to the
+ *        batched copy; the YUY2→planar and NV12 interleaved-UV conversions
  *        accumulate kernel params.
  */
 RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMem& mem, uint32_t picture_width, uint32_t picture_height, uint16_t chroma_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid) {
@@ -1348,7 +1384,7 @@ RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMe
 
 /**
  * @brief Produces the Y-only output. YUY2 accumulates the Y-extract kernel;
- *        other formats copy the luma plane per image.
+ *        other formats add the copy of the luma plane to the batched copy.
  */
 RocJpegStatus RocJpegDecoder::AccumulateYOutputFormat(HipInteropDeviceMem& mem, uint32_t picture_width, uint32_t picture_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid) {
     // Only the Y component is produced here, so a single ROI offset into the source luma data suffices.

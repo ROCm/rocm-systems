@@ -340,6 +340,93 @@ void CopyYUYVOddLeftBatched(hipStream_t stream, uint32_t max_gx, uint32_t max_gy
 }
 
 // ============================================================================
+// Batched plane copy. One launch copies up to kMaxCopyPlanesPerLaunch planes,
+// whose params it takes by value as kernel arguments; hipBlockIdx_z selects the
+// plane, and each thread copies a 16-byte chunk of one of its rows.
+// ============================================================================
+
+// A block is 32 threads wide, each copying a 16-byte chunk of a row, so it covers 512 bytes of each of its 8 rows.
+constexpr uint32_t kCopyBlockX = 32;
+constexpr uint32_t kCopyBlockY = 8;
+
+// The params of one launch, passed by value as kernel arguments.
+struct CopyPlanesBatchArgs {
+    CopyPlaneBatchParams planes[kMaxCopyPlanesPerLaunch];
+};
+
+// Copies this thread's 16-byte chunk of one row of the plane selected by hipBlockIdx_z. A plane's alignment is the same
+// for all of its rows, so the branch on it is uniform across the block, apart from the partial last chunk of a row.
+__global__ void __launch_bounds__(kCopyBlockX * kCopyBlockY) CopyPlanesBatchedKernel(const CopyPlanesBatchArgs args, uint32_t n_planes) {
+    if (hipBlockIdx_z >= n_planes) return;
+    const CopyPlaneBatchParams &p = args.planes[hipBlockIdx_z];
+    uint32_t x = (hipBlockDim_x * hipBlockIdx_x + hipThreadIdx_x) << 4;
+    uint32_t y = hipBlockDim_y * hipBlockIdx_y + hipThreadIdx_y;
+    if (x >= p.width_in_bytes || y >= p.height) {
+        return;
+    }
+    const uint8_t *src = p.src + static_cast<size_t>(y) * p.src_stride_in_bytes + x;
+    uint8_t *dst = p.dst + static_cast<size_t>(y) * p.dst_stride_in_bytes + x;
+    uint32_t num_bytes = min(p.width_in_bytes - x, 16u);
+    uint64_t alignment = reinterpret_cast<uint64_t>(p.src) | reinterpret_cast<uint64_t>(p.dst) |
+                         p.src_stride_in_bytes | p.dst_stride_in_bytes;
+    if ((alignment & 15) == 0 && num_bytes == 16) {
+        *reinterpret_cast<uint4 *>(dst) = *reinterpret_cast<const uint4 *>(src);
+    } else if ((alignment & 3) == 0) {
+        // A 4-byte aligned plane, or the partial last chunk of a row of a 16-byte aligned one: words, then the bytes
+        // left. Only the bytes copied are read.
+        uint32_t i = 0;
+        for (; i + 4 <= num_bytes; i += 4) {
+            *reinterpret_cast<uint32_t *>(dst + i) = *reinterpret_cast<const uint32_t *>(src + i);
+        }
+        for (; i < num_bytes; i++) {
+            dst[i] = src[i];
+        }
+    } else {
+        // A plane whose source or destination address or pitch is not a multiple of 4 (for example a software crop with
+        // such a left edge, or a destination pitch equal to an odd image width): bytes only.
+        for (uint32_t i = 0; i < num_bytes; i++) {
+            dst[i] = src[i];
+        }
+    }
+}
+
+hipError_t CopyPlanesBatched(hipStream_t stream, const CopyPlaneBatchParams *h_params, uint32_t n_planes) {
+    for (uint32_t first = 0; first < n_planes; first += kMaxCopyPlanesPerLaunch) {
+        uint32_t count = (n_planes - first < kMaxCopyPlanesPerLaunch) ? n_planes - first : kMaxCopyPlanesPerLaunch;
+        CopyPlanesBatchArgs args = {};
+        // The grid covers the widest plane of this launch, in 16-byte chunks, and its tallest plane.
+        uint32_t max_chunks = 0;
+        uint32_t max_height = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            const CopyPlaneBatchParams &p = h_params[first + i];
+            args.planes[i] = p;
+            uint32_t chunks = (p.width_in_bytes + 15) >> 4;
+            max_chunks = chunks > max_chunks ? chunks : max_chunks;
+            max_height = p.height > max_height ? p.height : max_height;
+        }
+        if (max_chunks == 0 || max_height == 0) {
+            continue;  // Nothing to copy, and a grid with no blocks would be an invalid launch.
+        }
+        dim3 grid((max_chunks + kCopyBlockX - 1) / kCopyBlockX, (max_height + kCopyBlockY - 1) / kCopyBlockY, count);
+        // Unlike a <<<>>> launch, which only records a failure for hipGetLastError(), hipLaunchKernel returns the launch
+        // status (for example when the library has no code for the device).
+        void *kernel_args[] = {&args, &count};
+        hipError_t status = hipLaunchKernel(reinterpret_cast<const void *>(&CopyPlanesBatchedKernel), grid,
+                                            dim3(kCopyBlockX, kCopyBlockY, 1), kernel_args, 0, stream);
+        if (status != hipSuccess) {
+            return status;
+        }
+    }
+    return hipSuccess;
+}
+
+hipError_t PreloadRocJpegKernels() {
+    // All the library's kernels are in one code object, so loading the code of one of them loads all of them.
+    hipFuncAttributes attributes;
+    return hipFuncGetAttributes(&attributes, reinterpret_cast<const void *>(&CopyPlanesBatchedKernel));
+}
+
+// ============================================================================
 // Unified YUV->RGB batched kernels. A per-image `layout` tag (block-uniform,
 // since hipBlockIdx_z fixes the image for a whole block) selects the source-load
 // path; the color-conversion and the write are shared. Together these two kernels

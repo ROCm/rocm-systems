@@ -85,7 +85,7 @@ struct HipInteropDeviceMem {
     uint32_t surface_format; /**< Pixel format fourcc of the whole surface */
     uint32_t width; /**< Width of the surface in pixels. */
     uint32_t height; /**< Height of the surface in pixels. */
-    uint32_t size; /**< Size of the surface in pixels. */
+    uint32_t size; /**< Size in bytes of the surface memory mapped at hip_mapped_device_mem. */
     uint32_t offset[3]; /**< Offset of each plane */
     uint32_t pitch[3]; /**< Pitch of each plane */
     uint32_t num_layers; /**< Number of layers making up the surface */
