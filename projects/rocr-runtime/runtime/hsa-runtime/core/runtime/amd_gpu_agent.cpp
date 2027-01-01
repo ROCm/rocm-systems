@@ -1846,8 +1846,9 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     uint32_t coord_engine,
     uint32_t max_engines,
     const size_t* dst_size_list) {
-  if (profiling_enabled())
-    out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
+  // Single snapshot for this fan-out op, shared by every decision below.
+  const bool profiling = profiling_enabled();
+  if (profiling) out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
 
   // Resolve per-entry SDMA engines.
   FanOutEngine coord{};
@@ -1925,7 +1926,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     }
   }
 
-  const bool need_prologue = !fused || profiling_enabled();
+  const bool need_prologue = !fused || profiling;
 
   // Derive indirection flags from op for SubmitBodies.
   const bool ind_src = (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC) ||
@@ -1986,7 +1987,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   // body packet already carries the one permitted decrement. The classic path
   // always emits an epilogue, so it always rendezvous.
   const bool need_rendezvous = !fused || num_groups > 1 ||
-                               coordinator->FanOutEpilogueRequired(out_signal);
+                               coordinator->FanOutEpilogueRequired(out_signal, profiling);
 
   std::vector<core::unique_signal_ptr> rendezvous_signal_ptrs;
   std::vector<core::Signal*> rendezvous_signals;
@@ -2135,7 +2136,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
         prologue_signal.get(), rendezvous,
         static_cast<uint32_t>(num_remote_groups),
         op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
-        ind_src, ind_dst, body_deps);
+        ind_src, ind_dst, body_deps, profiling);
     if (stat != HSA_STATUS_SUCCESS) return fail(stat);
     packets_live = true;
 
@@ -2151,7 +2152,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
                core::Signal::Convert(&out_signal).handle,
                core::Signal::Convert(prologue_signal.get()).handle);
       stat = coordinator->SubmitPrologue(dep_signals, out_signal,
-                                         *prologue_signal, fused);
+                                         *prologue_signal, fused, profiling);
       if (stat != HSA_STATUS_SUCCESS) return stat;
       packets_live = true;
     }
@@ -2184,7 +2185,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
              "rendezvous_signals=%zu",
              op_name, coord_idx, core::Signal::Convert(&out_signal).handle,
              rendezvous_signals.size());
-    stat = coordinator->SubmitEpilogue(out_signal, rendezvous_signals);
+    stat = coordinator->SubmitEpilogue(out_signal, rendezvous_signals, profiling);
     if (stat != HSA_STATUS_SUCCESS) return fail(stat);
     packets_live = true;
   }
