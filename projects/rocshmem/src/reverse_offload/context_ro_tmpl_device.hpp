@@ -114,16 +114,13 @@ struct GetROType<long double> {
 
 template <typename T, ROCSHMEM_OP Op>
 __device__ int ROContext::reduce_wg(rocshmem_team_t team, T* dest, const T* source, int nreduce) {
-  if (!is_thread_zero_in_block()) {
-    __syncthreads();
-    return ROCSHMEM_SUCCESS;
+  if (is_thread_zero_in_block()) {
+    ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
+
+    build_queue_element(RO_NET_TEAM_REDUCE, dest, const_cast<T*>(source), nreduce, 0, 0, 0, 0,
+                        nullptr, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id, block_handle,
+                        true, get_status_flag(), is_default_ctx, Op, GetROType<T>::Type);
   }
-
-  ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
-
-  build_queue_element(RO_NET_TEAM_REDUCE, dest, const_cast<T*>(source), nreduce, 0, 0, 0, 0,
-                      nullptr, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id, block_handle,
-                      true, get_status_flag(), is_default_ctx, Op, GetROType<T>::Type);
 
   __syncthreads();
   return ROCSHMEM_SUCCESS;
@@ -306,16 +303,14 @@ __device__ void ROContext::amo_xor(void* dst, T value, int pe) {
 template <typename T, ROCSHMEM_OP Op>
 __device__ int ROContext::reduce_scatter_wg(rocshmem_team_t team, T* dest, const T* source,
                                             int nreduce) {
-  if (!is_thread_zero_in_block()) {
-    __syncthreads();
-    return ROCSHMEM_SUCCESS;
+  if (is_thread_zero_in_block()) {
+    ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
+
+    build_queue_element(RO_NET_TEAM_REDUCE_SCATTER, dest, const_cast<T*>(source), nreduce, 0, 0, 0,
+                        0, nullptr, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id,
+                        block_handle, true, get_status_flag(), is_default_ctx, Op,
+                        GetROType<T>::Type);
   }
-
-  ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
-
-  build_queue_element(RO_NET_TEAM_REDUCE_SCATTER, dest, const_cast<T*>(source), nreduce, 0, 0, 0, 0,
-                      nullptr, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id, block_handle,
-                      true, get_status_flag(), is_default_ctx, Op, GetROType<T>::Type);
 
   __syncthreads();
   return ROCSHMEM_SUCCESS;
@@ -333,16 +328,14 @@ __device__ int ROContext::reduce_scatter_wave([[maybe_unused]] rocshmem_team_t t
 template <typename T>
 __device__ void ROContext::broadcast_wg(rocshmem_team_t team, T* dest, const T* source, int nelems,
                                         int pe_root) {
-  if (!is_thread_zero_in_block()) {
-    __syncthreads();
-    return;
+  if (is_thread_zero_in_block()) {
+    ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
+
+    build_queue_element(RO_NET_TEAM_BROADCAST, dest, const_cast<T*>(source), nelems, 0, 0, 0,
+                        pe_root, nullptr, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id,
+                        block_handle, true, get_status_flag(), is_default_ctx, ROCSHMEM_SUM,
+                        GetROType<T>::Type);
   }
-
-  ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
-
-  build_queue_element(RO_NET_TEAM_BROADCAST, dest, const_cast<T*>(source), nelems, 0, 0, 0, pe_root,
-                      nullptr, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id, block_handle,
-                      true, get_status_flag(), is_default_ctx, ROCSHMEM_SUM, GetROType<T>::Type);
 
   __syncthreads();
 }
@@ -358,17 +351,14 @@ __device__ int ROContext::broadcast_wave([[maybe_unused]] rocshmem_team_t team,
 
 template <typename T>
 __device__ void ROContext::alltoall_wg(rocshmem_team_t team, T* dest, const T* source, int nelems) {
-  if (!is_thread_zero_in_block()) {
-    __syncthreads();
-    return;
+  if (is_thread_zero_in_block()) {
+    ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
+
+    build_queue_element(RO_NET_ALLTOALL, dest, const_cast<T*>(source), nelems, 0, 0, 0, 0,
+                        team_obj->ata_buffer, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id,
+                        block_handle, true, get_status_flag(), is_default_ctx, ROCSHMEM_SUM,
+                        GetROType<T>::Type);
   }
-
-  ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
-
-  build_queue_element(RO_NET_ALLTOALL, dest, const_cast<T*>(source), nelems, 0, 0, 0, 0,
-                      team_obj->ata_buffer, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id,
-                      block_handle, true, get_status_flag(), is_default_ctx, ROCSHMEM_SUM,
-                      GetROType<T>::Type);
 
   __syncthreads();
 }
@@ -394,17 +384,14 @@ __device__ void ROContext::alltoallv([[maybe_unused]] rocshmem_team_t team,
 
 template <typename T>
 __device__ void ROContext::fcollect_wg(rocshmem_team_t team, T* dest, const T* source, int nelems) {
-  if (!is_thread_zero_in_block()) {
-    __syncthreads();
-    return;
+  if (is_thread_zero_in_block()) {
+    ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
+
+    build_queue_element(RO_NET_FCOLLECT, dest, const_cast<T*>(source), nelems, 0, 0, 0, 0,
+                        team_obj->ata_buffer, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id,
+                        block_handle, true, get_status_flag(), is_default_ctx, ROCSHMEM_SUM,
+                        GetROType<T>::Type);
   }
-
-  ROTeam* team_obj{reinterpret_cast<ROTeam*>(team)};
-
-  build_queue_element(RO_NET_FCOLLECT, dest, const_cast<T*>(source), nelems, 0, 0, 0, 0,
-                      team_obj->ata_buffer, nullptr, (intptr_t)team_obj->mpi_comm, ro_net_win_id,
-                      block_handle, true, get_status_flag(), is_default_ctx, ROCSHMEM_SUM,
-                      GetROType<T>::Type);
 
   __syncthreads();
 }
