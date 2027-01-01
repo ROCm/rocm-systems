@@ -12,6 +12,46 @@
 
 namespace hip {
 
+namespace {
+
+// Check if the UALink fabric between two devices is active and ready for traffic.
+// Returns 1 if the UALink is active, 0 otherwise.
+//
+// TODO: Plumb actual UALink state from CLR/ROCr once available.
+// When KFD exposes the IOLink "active" flag and ROCr propagates it,
+// this should query that instead of returning a placeholder.
+hipError_t checkUALinkActive(int* active, int srcDevice, int dstDevice) {
+  if (active == nullptr) {
+    return hipErrorInvalidValue;
+  }
+
+  const int numDevices = static_cast<int>(g_devices.size());
+  if (srcDevice < 0 || srcDevice >= numDevices ||
+      dstDevice < 0 || dstDevice >= numDevices) {
+    return hipErrorInvalidDevice;
+  }
+
+  // First check if P2P access is even possible
+  int canAccess = 0;
+  hipError_t err = canAccessPeer(&canAccess, srcDevice, dstDevice);
+  if (err != hipSuccess) {
+    return err;
+  }
+  if (!canAccess) {
+    *active = 0;
+    return hipSuccess;
+  }
+
+  // TODO: Query actual fabric/UALink state from CLR layer.
+  // For now, if P2P access is supported, assume link is active.
+  // This will be replaced with proper CLR integration that reads
+  // the accelerator readiness state from ROCr/KFD.
+  *active = 1;
+  return hipSuccess;
+}
+
+}  // namespace
+
 hipError_t canAccessPeer(int* canAccessPeer, int deviceId, int peerDeviceId) {
   amd::Device* device = nullptr;
   amd::Device* peer_device = nullptr;
@@ -121,13 +161,19 @@ hipError_t hipDeviceGetP2PAttribute(int* value, hipDeviceP2PAttr attr, int srcDe
       }
       break;
     }
+    case hipDevP2PAttrUALinkActive: {
+      // Check if the UALink fabric between the two devices is active and ready for traffic.
+      HIP_RETURN_ONFAIL(checkUALinkActive(value, srcDevice, dstDevice));
+      break;
+    }
     default: {
       LogPrintfError("Invalid attribute attr: %d ", attr);
       HIP_RETURN(hipErrorInvalidValue);
     }
   }
 
-  if ((attr != hipDevP2PAttrAccessSupported) && (attr != hipDevP2PAttrHipArrayAccessSupported)) {
+  if ((attr != hipDevP2PAttrAccessSupported) && (attr != hipDevP2PAttrHipArrayAccessSupported) &&
+      (attr != hipDevP2PAttrUALinkActive)) {
     HIP_RETURN_ONFAIL(findLinkInfo(srcDevice, dstDevice, &link_attrs));
     *value = static_cast<int>(link_attrs[0].second);
   }

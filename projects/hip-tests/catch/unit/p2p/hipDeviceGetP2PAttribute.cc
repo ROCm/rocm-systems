@@ -5,11 +5,13 @@
  */
 
 #include <cstdlib>
+#include <string>
+#include <vector>
+
 #include <hip_test_common.hh>
 #include <hip_test_helper.hh>
-#include "hip/hip_runtime_api.h"
 #include <hip_test_process.hh>
-#include <string>
+#include "hip/hip_runtime_api.h"
 
 
 /**
@@ -59,7 +61,8 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_Basic) {
 
   hipDeviceP2PAttr attribute =
       GENERATE(hipDevP2PAttrPerformanceRank, hipDevP2PAttrAccessSupported,
-               hipDevP2PAttrNativeAtomicSupported, hipDevP2PAttrHipArrayAccessSupported);
+               hipDevP2PAttrNativeAtomicSupported, hipDevP2PAttrHipArrayAccessSupported,
+               hipDevP2PAttrUALinkActive);
 
   /* Test all combinations of devices in the system */
   for (int srcDevice = 0; srcDevice < deviceCount; ++srcDevice) {
@@ -181,6 +184,213 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_Negative) {
     }
   }
 #endif
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Test hipDevP2PAttrUALinkActive attribute specifically.
+ *  - Verifies that the UALink active status returns a valid boolean value.
+ * Test source
+ * ------------------------
+ *  - catch/unit/p2p/hipDeviceGetP2PAttribute.cc
+ * Test requirements
+ * ------------------------
+ *  - Multi-GPU system
+ *  - HIP_VERSION >= 6.4
+ */
+HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_UALinkActive_Basic) {
+  int deviceCount = HipTest::getGeviceCount();
+  if (deviceCount < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  for (int srcDevice = 0; srcDevice < deviceCount; ++srcDevice) {
+    for (int dstDevice = 0; dstDevice < deviceCount; ++dstDevice) {
+      if (srcDevice != dstDevice) {
+        int linkActive{-1};
+        HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrUALinkActive,
+                                           srcDevice, dstDevice));
+        INFO("srcDevice: " << srcDevice << "\ndstDevice: " << dstDevice
+                           << "\nLinkActive: " << linkActive);
+        // Link active must be boolean (0 or 1)
+        REQUIRE((linkActive == 0 || linkActive == 1));
+      }
+    }
+  }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Verifies that if UALink is active, P2P access must be supported.
+ *  - This tests the logical consistency between hipDevP2PAttrUALinkActive
+ *    and hipDevP2PAttrAccessSupported.
+ * Test source
+ * ------------------------
+ *  - catch/unit/p2p/hipDeviceGetP2PAttribute.cc
+ * Test requirements
+ * ------------------------
+ *  - Multi-GPU system
+ *  - HIP_VERSION >= 6.4
+ */
+HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_UALinkActive_ImpliesAccessSupported) {
+  int deviceCount = HipTest::getGeviceCount();
+  if (deviceCount < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  for (int srcDevice = 0; srcDevice < deviceCount; ++srcDevice) {
+    for (int dstDevice = 0; dstDevice < deviceCount; ++dstDevice) {
+      if (srcDevice != dstDevice) {
+        int linkActive{-1};
+        int accessSupported{-1};
+
+        HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrUALinkActive,
+                                           srcDevice, dstDevice));
+        HIP_CHECK(hipDeviceGetP2PAttribute(&accessSupported, hipDevP2PAttrAccessSupported,
+                                           srcDevice, dstDevice));
+
+        INFO("srcDevice: " << srcDevice << "\ndstDevice: " << dstDevice
+                           << "\nLinkActive: " << linkActive
+                           << "\nAccessSupported: " << accessSupported);
+
+        // If link is active, access must be supported
+        // (The reverse is not necessarily true - access may be supported
+        // but link not yet active, e.g., UALink fabric unconfigured)
+        if (linkActive == 1) {
+          REQUIRE(accessSupported == 1);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Verifies error handling for hipDevP2PAttrUALinkActive with invalid arguments.
+ * Test source
+ * ------------------------
+ *  - catch/unit/p2p/hipDeviceGetP2PAttribute.cc
+ * Test requirements
+ * ------------------------
+ *  - Multi-GPU system
+ *  - HIP_VERSION >= 6.4
+ */
+HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_UALinkActive_Negative) {
+  int deviceCount = HipTest::getGeviceCount();
+  if (deviceCount < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  int value;
+  int validSrcDevice = 0;
+  int validDstDevice = 1;
+
+  SECTION("Nullptr value") {
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(nullptr, hipDevP2PAttrUALinkActive,
+                                             validSrcDevice, validDstDevice),
+                    hipErrorInvalidValue);
+  }
+
+  SECTION("Device is -1") {
+    int invalidDevice = -1;
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
+                                             invalidDevice, validDstDevice),
+                    hipErrorInvalidDevice);
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
+                                             validSrcDevice, invalidDevice),
+                    hipErrorInvalidDevice);
+  }
+
+  SECTION("Device is out of bounds") {
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
+                                             deviceCount, validDstDevice),
+                    hipErrorInvalidDevice);
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
+                                             validSrcDevice, deviceCount),
+                    hipErrorInvalidDevice);
+  }
+
+  SECTION("Source and destination devices are the same") {
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
+                                             validSrcDevice, validSrcDevice),
+                    hipErrorInvalidDevice);
+  }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Verifies that P2P memory copy succeeds when UALink is reported as active.
+ *  - This is an integration test that validates the UALink active status
+ *    correctly reflects whether P2P transfers will succeed.
+ * Test source
+ * ------------------------
+ *  - catch/unit/p2p/hipDeviceGetP2PAttribute.cc
+ * Test requirements
+ * ------------------------
+ *  - Multi-GPU system with P2P support
+ *  - HIP_VERSION >= 6.4
+ */
+HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_UALinkActive_TransferSucceeds) {
+  int deviceCount = HipTest::getGeviceCount();
+  if (deviceCount < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  int srcDevice = 0;
+  int dstDevice = 1;
+
+  int linkActive{0};
+  int canAccess{0};
+
+  HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrUALinkActive,
+                                     srcDevice, dstDevice));
+  HIP_CHECK(hipDeviceCanAccessPeer(&canAccess, srcDevice, dstDevice));
+
+  if (!canAccess) {
+    HIP_SKIP_TEST("P2P access not supported between devices");
+  }
+
+  if (!linkActive) {
+    HIP_SKIP_TEST("UALink not active - fabric may be unconfigured");
+  }
+
+  // Link is active - P2P transfer should succeed
+  constexpr size_t bufferSize = 1024 * sizeof(int);
+  int* srcPtr = nullptr;
+  int* dstPtr = nullptr;
+
+  // Allocate on source device
+  HIP_CHECK(hipSetDevice(srcDevice));
+  HIP_CHECK(hipMalloc(&srcPtr, bufferSize));
+
+  // Initialize source buffer
+  std::vector<int> hostData(1024, 42);
+  HIP_CHECK(hipMemcpy(srcPtr, hostData.data(), bufferSize, hipMemcpyHostToDevice));
+
+  // Allocate on destination device
+  HIP_CHECK(hipSetDevice(dstDevice));
+  HIP_CHECK(hipMalloc(&dstPtr, bufferSize));
+
+  // Enable peer access and perform P2P copy
+  HIP_CHECK(hipDeviceEnablePeerAccess(srcDevice, 0));
+  HIP_CHECK(hipMemcpyPeer(dstPtr, dstDevice, srcPtr, srcDevice, bufferSize));
+
+  // Verify the copy
+  std::vector<int> resultData(1024, 0);
+  HIP_CHECK(hipMemcpy(resultData.data(), dstPtr, bufferSize, hipMemcpyDeviceToHost));
+
+  for (size_t i = 0; i < 1024; ++i) {
+    REQUIRE(resultData[i] == 42);
+  }
+
+  // Cleanup
+  HIP_CHECK(hipDeviceDisablePeerAccess(srcDevice));
+  HIP_CHECK(hipFree(srcPtr));
+  HIP_CHECK(hipFree(dstPtr));
 }
 
 /**
