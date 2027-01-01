@@ -257,12 +257,13 @@ int rcclHostHierChildren(const struct ncclComm* comm, ncclComm_t children[2]) {
 bool rcclHostHierAllReduceAutoWindow(int nHosts, size_t bytes) {
   constexpr size_t MiB = size_t{1} << 20;
   switch (nHosts) {
+  // DDA LL128 beats it 1.07-1.65x at 8M-16M on every host count (DPX).
   case 2:
-    return (bytes > 1 * MiB && bytes <= 16 * MiB) || (bytes >= 64 * MiB && bytes <= 128 * MiB);
+    return (bytes > 1 * MiB && bytes <= 4 * MiB) || (bytes >= 64 * MiB && bytes <= 128 * MiB);
   case 4:
-    return bytes >= 2 * MiB && bytes <= 256 * MiB;
+    return (bytes >= 2 * MiB && bytes <= 4 * MiB) || (bytes > 16 * MiB && bytes <= 256 * MiB);
   case 8:
-    return bytes >= 2 * MiB && bytes <= 512 * MiB;
+    return (bytes >= 2 * MiB && bytes <= 4 * MiB) || (bytes > 16 * MiB && bytes <= 512 * MiB);
   default:
     return false;
   }

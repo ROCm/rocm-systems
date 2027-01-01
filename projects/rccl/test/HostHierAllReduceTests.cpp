@@ -226,8 +226,8 @@ TEST(HostHierAllReduce, AutoWindowEdges)
     EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(2, kMiB));
     EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(2, kMiB + 1));
     EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(2, 4 * kMiB));
-    EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(2, 16 * kMiB));
-    EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(2, 16 * kMiB + 1));
+    EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(2, 4 * kMiB + 1));
+    EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(2, 16 * kMiB));
     EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(2, 32 * kMiB));
     EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(2, 64 * kMiB - 1));
     EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(2, 64 * kMiB));
@@ -235,13 +235,17 @@ TEST(HostHierAllReduce, AutoWindowEdges)
     EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(2, 128 * kMiB + 1));
     EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(2, 512 * kMiB));
 
-    EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(4, 2 * kMiB - 1));
-    EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(4, 2 * kMiB));
+    for(int nHosts : {4, 8})
+    {
+        EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(nHosts, 2 * kMiB - 1)) << nHosts << " hosts";
+        EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(nHosts, 2 * kMiB)) << nHosts << " hosts";
+        EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(nHosts, 4 * kMiB)) << nHosts << " hosts";
+        EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(nHosts, 4 * kMiB + 1)) << nHosts << " hosts";
+        EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(nHosts, 16 * kMiB)) << nHosts << " hosts";
+        EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(nHosts, 16 * kMiB + 1)) << nHosts << " hosts";
+    }
     EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(4, 256 * kMiB));
     EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(4, 256 * kMiB + 1));
-
-    EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(8, 2 * kMiB - 1));
-    EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(8, 2 * kMiB));
     EXPECT_TRUE(rcclHostHierAllReduceAutoWindow(8, 512 * kMiB));
     EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(8, 512 * kMiB + 1));
 
@@ -291,8 +295,9 @@ TEST(HostHierAllReduce, EligibilityPerMode_Isolated)
             EXPECT_TRUE(eligible(blockHosts(2, 8), kMiB, ncclBfloat16)) << "bf16, 2 MiB";
             EXPECT_TRUE(eligible(blockHosts(2, 8), 64 * kMiB, ncclFloat16)) << "fp16, 128 MiB";
             EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB / 2, ncclBfloat16)) << "bf16 below the window";
-            EXPECT_TRUE(eligible(blockHosts(4, 8), 8 * kMiB, ncclBfloat16)) << "bf16 on four hosts";
-            EXPECT_TRUE(eligible(blockHosts(8, 8), 8 * kMiB, ncclFloat8e4m3)) << "fp8 sum on eight hosts";
+            EXPECT_TRUE(eligible(blockHosts(4, 8), 16 * kMiB, ncclBfloat16)) << "bf16 on four hosts";
+            EXPECT_TRUE(eligible(blockHosts(8, 8), 32 * kMiB, ncclFloat8e4m3)) << "fp8 sum on eight hosts";
+            EXPECT_FALSE(eligible(blockHosts(8, 8), floats(16 * kMiB))) << "8-host gap";
             EXPECT_FALSE(eligible(blockHosts(2, 8), 32 * kMiB, ncclFloat8e4m3)) << "fp8 in the 2-host gap";
             EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB, ncclInt32)) << "int32 sum";
             EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB, ncclFloat64)) << "fp64";
