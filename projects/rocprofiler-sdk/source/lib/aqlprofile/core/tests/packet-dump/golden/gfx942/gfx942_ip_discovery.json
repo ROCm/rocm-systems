@@ -1,0 +1,84 @@
+{
+  "format_version": 1,
+  "gfx": "gfx942",
+  "agent_info_version": {"name": "AQLPROFILE_AGENT_VERSION_V2", "value": 3},
+  "agent_info": {"agent_gfxip": "gfx942", "xcc_num": 8, "se_num": 32, "cu_num": 304, "shader_arrays_per_se": 1, "domain": 0, "location_id": "0x00000c00", "cu_bitmap": null},
+  "ip_discovery": {
+    "dies": [
+      {
+        "id": 0,
+        "ips": [
+          {
+            "name": "GC",
+            "instances": [
+              {
+                "id": 0,
+                "major": 9,
+                "minor": 4,
+                "revision": 3,
+                "num_instance": 0,
+                "base_addr": ["0x00002000", "0x0000a000", "0x0d800800"]
+              },
+              {
+                "id": 1,
+                "major": 9,
+                "minor": 4,
+                "revision": 3,
+                "num_instance": 1,
+                "base_addr": ["0x00012000", "0x0001a000", "0x0e000800"]
+              },
+              {
+                "id": 2,
+                "major": 9,
+                "minor": 4,
+                "revision": 3,
+                "num_instance": 2,
+                "base_addr": ["0x00022000", "0x0002a000", "0x0d800800"]
+              },
+              {
+                "id": 3,
+                "major": 9,
+                "minor": 4,
+                "revision": 3,
+                "num_instance": 3,
+                "base_addr": ["0x00032000", "0x0003a000", "0x0e000800"]
+              },
+              {
+                "id": 4,
+                "major": 9,
+                "minor": 4,
+                "revision": 3,
+                "num_instance": 4,
+                "base_addr": ["0x00042000", "0x0004a000", "0x0d800800"]
+              },
+              {
+                "id": 5,
+                "major": 9,
+                "minor": 4,
+                "revision": 3,
+                "num_instance": 5,
+                "base_addr": ["0x00052000", "0x0005a000", "0x0e000800"]
+              },
+              {
+                "id": 6,
+                "major": 9,
+                "minor": 4,
+                "revision": 3,
+                "num_instance": 6,
+                "base_addr": ["0x00062000", "0x0006a000", "0x0d800800"]
+              },
+              {
+                "id": 7,
+                "major": 9,
+                "minor": 4,
+                "revision": 3,
+                "num_instance": 7,
+                "base_addr": ["0x00072000", "0x0007a000", "0x0e000800"]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
