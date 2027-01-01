@@ -13,6 +13,13 @@ Any point-to-point communication needs two NCCL calls: a call to :c:func:`ncclSe
 rank and a corresponding :c:func:`ncclRecv` on the other rank, with the same count and data
 type.
 
+.. note::
+
+ The counts must also match when a rank sends to itself. If they differ, RCCL returns
+ ``ncclInvalidUsage`` for an out-of-place send larger than the receive, and otherwise copies
+ only the smaller count and returns ``ncclSuccess``. This is specific to RCCL; portable code
+ should not rely on it.
+
 Multiple calls to :c:func:`ncclSend` and :c:func:`ncclRecv` targeting different peers
 can be fused together with :c:func:`ncclGroupStart` and :c:func:`ncclGroupEnd` to form more
 complex communication patterns such as one-to-all (scatter), all-to-one (gather),

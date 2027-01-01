@@ -1131,6 +1131,8 @@ ncclResult_t pncclScatterConfig(const void* sendbuff, void* recvbuff, size_t cou
     @details    Send data from *sendbuff* to rank *peer*.
                 Rank *peer* needs to call ncclRecv with the same *datatype* and the same *count*
                 as this rank.
+                If *peer* is this rank and the counts differ, RCCL returns ncclInvalidUsage for an
+                out-of-place send larger than the receive, and otherwise copies only the smaller count.
                 This operation is blocking for the GPU. If multiple ncclSend and ncclRecv operations
                 need to progress concurrently to complete, they must be fused within a ncclGroupStart /
                 ncclGroupEnd section.
@@ -1153,6 +1155,8 @@ ncclResult_t pncclSend(const void* sendbuff, size_t count, ncclDataType_t dataty
     @details    Receive data from rank *peer* into *recvbuff*.
                 Rank *peer* needs to call ncclSend with the same datatype and the same count
                 as this rank.
+                If *peer* is this rank and the counts differ, RCCL returns ncclInvalidUsage for an
+                out-of-place send larger than the receive, and otherwise copies only the smaller count.
                 This operation is blocking for the GPU. If multiple ncclSend and ncclRecv operations
                 need to progress concurrently to complete, they must be fused within a ncclGroupStart/
                 ncclGroupEnd section.

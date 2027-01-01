@@ -2679,6 +2679,16 @@
           "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"
         },
         {
+          "name": "SendRecv.SingleRankSelfSendRecvSizes",
+          "description": "1-rank self send/recv: larger send fails with ncclInvalidUsage and writes nothing, smaller send fills only the start of recvbuff",
+          "test_filter": "SendRecv.SingleRankSelfSendRecvSizes"
+        },
+        {
+          "name": "SendRecv.SelfSendMoreThanRecvOnTwoRankCommIsInvalidUsage",
+          "description": "Self send larger than recv on a 2-rank comm fails with ncclInvalidUsage and writes nothing",
+          "test_filter": "SendRecv.SelfSendMoreThanRecvOnTwoRankCommIsInvalidUsage"
+        },
+        {
           "name": "P2pMaxCtas",
           "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
           "test_filter": "P2pMaxCtas.*"
