@@ -820,8 +820,6 @@ foreach(SRC_FILE ${SRC_FILES})
   endif()
 endforeach()
 
-set(NCCL_DEVICE_HEADER "${PROJECT_BINARY_DIR}/include/nccl_device.h")
-set(NCCL_DEVICE_HEADER_STAMP "${PROJECT_BINARY_DIR}/include/.nccl_device_headers.stamp")
 # Copy hip_compat.h as-is (no hipification — contains both CUDA and HIP paths)
 set(HIP_COMPAT_SRC "${RCCL_SOURCE_DIR}/src/include/nccl_device/hip_compat.h")
 set(HIP_COMPAT_DST "${HIPIFY_DIR}/src/include/nccl_device/hip_compat.h")
@@ -864,42 +862,10 @@ add_custom_command(
 )
 list(APPEND HIP_SOURCES ${PROXY_TRACE_HDR_DST})
 
-# copy_directory_if_different was added in CMake 3.26.
-if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.26")
-  add_custom_command(
-    OUTPUT ${NCCL_DEVICE_HEADER}
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/include"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HIPIFY_DIR}/src/include/nccl_device.h" "${PROJECT_BINARY_DIR}/include/"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${HIPIFY_DIR}/src/include/nccl_device" "${PROJECT_BINARY_DIR}/include/nccl_device"
-    DEPENDS ${NCCL_DEVICE_HIP_FILES}
-    VERBATIM
-  )
-  set(COPY_NCCL_DEVICE_HEADERS_OUTPUT ${NCCL_DEVICE_HEADER})
-else()
-  # On older CMake, copy_directory is unconditional and can retrigger rebuilds.
-  # Use a touched stamp to keep OUTPUT >= DEPENDS after successful staging.
-  add_custom_command(
-    OUTPUT ${NCCL_DEVICE_HEADER_STAMP}
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/include"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HIPIFY_DIR}/src/include/nccl_device.h" "${PROJECT_BINARY_DIR}/include/"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${HIPIFY_DIR}/src/include/nccl_device" "${PROJECT_BINARY_DIR}/include/nccl_device"
-    COMMAND ${CMAKE_COMMAND} -E touch "${NCCL_DEVICE_HEADER_STAMP}"
-    DEPENDS ${NCCL_DEVICE_HIP_FILES}
-    COMMENT "Staging nccl_device headers into include/"
-    VERBATIM
-  )
-  set(COPY_NCCL_DEVICE_HEADERS_OUTPUT ${NCCL_DEVICE_HEADER_STAMP})
-endif()
-add_custom_target(copy_nccl_device_headers DEPENDS ${COPY_NCCL_DEVICE_HEADERS_OUTPUT})
-
 # Adding custom target to hipify all the source files
 # This is required to make sure that all the hipified source files are
 # available before compiling the unit tests executable(s)
 add_custom_target(hipify_all DEPENDS ${HIP_SOURCES})
-
-# Serialize copy after full hipify: prevents previous race condition where copying of nccl device headers
-# could proceed before hipify_all stage had completed.
-add_dependencies(copy_nccl_device_headers hipify_all)
 
 # net_ib/ headers collide with other basenames (common.h, gin.h, p2p.h) and are hipified
 # with _tmp suffixes. Create symlinks so that #include "common.h" etc. resolve correctly
@@ -960,6 +926,16 @@ foreach(_hdr core comm gin)
 endforeach()
 add_custom_target(nccl_device_header_symlinks DEPENDS ${NCCL_DEVICE_HEADER_SYMLINKS})
 add_dependencies(hipify_all nccl_device_header_symlinks)
+
+# Copy hipify/src/include/nccl_device{.h,/} into include/, where rccl and the fat objects include them from.
+include(${PROJECT_SOURCE_DIR}/cmake/NcclDeviceHeaders.cmake)
+rccl_stage_nccl_device_headers(COPY_NCCL_DEVICE_HEADERS_OUTPUT "${HIPIFY_DIR}/src/include" "${PROJECT_BINARY_DIR}/include"
+  ${NCCL_DEVICE_HIP_FILES} ${NCCL_DEVICE_HEADER_SYMLINKS})
+add_custom_target(copy_nccl_device_headers DEPENDS ${COPY_NCCL_DEVICE_HEADERS_OUTPUT})
+
+# Serialize copy after full hipify: prevents previous race condition where copying of nccl device headers
+# could proceed before hipify_all stage had completed.
+add_dependencies(copy_nccl_device_headers hipify_all)
 
 # NCCL 2.31 added src/include/param/ and src/include/p2p.h, whose basenames collide
 # with earlier-listed files (param/utils.h vs utils.h, param/param.h vs param.h,
