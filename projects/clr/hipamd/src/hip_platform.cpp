@@ -167,6 +167,17 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
 
   return hipSuccess;
 }
+
+// ================================================================================================
+int ihipMaxActiveClusters(const amd::Device& device, int blocksPerCU, int clusterSize) {
+  // a maximum of 15 total clusters in flight per shader engine are possible (gfx1250)
+  static constexpr int MaxClustersPerSE = 15;
+  const auto& info = device.info();
+  const int computeUnitsPerSE = info.maxComputeUnits_ / info.numberOfShaderEngines_;
+  const int clustersPerSE =
+      std::min((blocksPerCU * computeUnitsPerSE) / clusterSize, MaxClustersPerSE);
+  return clustersPerSE * static_cast<int>(info.numberOfShaderEngines_);
+}
 }  // namespace hip_impl
 
 namespace hip {
@@ -1017,13 +1028,7 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
       blockDim.x * blockDim.y * blockDim.z, config->dynamicSmemBytes, false);
 
   if (hip_error == hipSuccess) {
-    // a maximum of 15 total clusters in flight per shader engine are possible (gfx1250)
-    static constexpr int MaxClustersPerSE = 15;
-    int computeUnitsPerSE = deviceInfo.maxComputeUnits_ / deviceInfo.numberOfShaderEngines_;
-    int clustersPerSE = (numBlocks * computeUnitsPerSE) / totalClusterSize;
-
-    clustersPerSE = std::min(clustersPerSE, MaxClustersPerSE);
-    *numClusters = clustersPerSE * deviceInfo.numberOfShaderEngines_;
+    *numClusters = hip_impl::ihipMaxActiveClusters(device, numBlocks, totalClusterSize);
   }
 
   HIP_RETURN(hip_error);

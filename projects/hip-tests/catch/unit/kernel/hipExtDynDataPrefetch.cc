@@ -949,6 +949,139 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
 
 
 /**
+ * Test Description
+ * ------------------------
+ * Functional test: launch a DAXPY kernel cooperatively with L2 prefetch of
+ * both input buffers through hipLaunchKernelExC, hipDrvLaunchKernelEx and a
+ * stream-captured hipLaunchKernelExC and verify correctness. A plain cooperative
+ * launch afterwards must also produce correct results.
+ * Devices without cooperative launch or dynamic data prefetch support skip this test.
+ *
+ * Test source
+ * ------------------------
+ *    - catch/unit/kernel/hipExtDynDataPrefetch.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 6.5
+ */
+HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_Cooperative) {
+  int maxRegions = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&maxRegions, hipDeviceAttributeMaxDynDataPrefetchRegions, 0));
+  if (maxRegions < 2) {
+    HIP_SKIP_TEST("Device does not support >= 2 prefetch regions");
+    return;
+  }
+  int cooperativeLaunch = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&cooperativeLaunch, hipDeviceAttributeCooperativeLaunch, 0));
+  if (!cooperativeLaunch) {
+    HIP_SKIP_TEST("Device does not support cooperative launch");
+    return;
+  }
+
+  constexpr int N = 1024;
+  constexpr int blockSize = 256;
+  constexpr float alpha = 2.0f;
+  size_t bytes = N * sizeof(float);
+
+  float* d_A = nullptr;
+  float* d_B = nullptr;
+  float* d_C = nullptr;
+  HIP_CHECK(hipMalloc(&d_A, bytes));
+  HIP_CHECK(hipMalloc(&d_B, bytes));
+  HIP_CHECK(hipMalloc(&d_C, bytes));
+
+  std::vector<float> h_A(N, 1.0f), h_B(N, 2.0f), h_C(N);
+  HIP_CHECK(hipMemcpy(d_A, h_A.data(), bytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_B, h_B.data(), bytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(d_C, 0, bytes));
+
+  hipExtDynDataPrefetchConfig prefetchConfig = {};
+  prefetchConfig.numRegions = 2;
+  prefetchConfig.temporal = hipExtDynDataPrefetchTemporalRegular;
+  float* inputs[] = {d_A, d_B};
+  for (int i = 0; i < 2; ++i) {
+    prefetchConfig.regions[i].address = inputs[i];
+    prefetchConfig.regions[i].width = bytes;
+    prefetchConfig.regions[i].height = 1;
+    prefetchConfig.regions[i].stride = bytes;
+  }
+
+  hipLaunchAttribute attrs[2] = {};
+  attrs[0].id = hipLaunchAttributeCooperative;
+  attrs[0].val.cooperative = 1;
+  attrs[1] = makeDynDataPrefetchAttr(&prefetchConfig);
+
+  int n = N;
+  void* args[] = {&d_A, &d_B, &d_C, const_cast<float*>(&alpha), &n};
+
+  SECTION("hipLaunchKernelExC") {
+    hipLaunchConfig_t config = {};
+    config.gridDim = dim3{N / blockSize, 1, 1};
+    config.blockDim = dim3{blockSize, 1, 1};
+    config.attrs = attrs;
+    config.numAttrs = 2;
+    HIP_CHECK(hipLaunchKernelExC(&config, reinterpret_cast<void*>(daxpyKernel), args));
+  }
+
+  SECTION("hipDrvLaunchKernelEx") {
+    hipFunction_t function = nullptr;
+    HIP_CHECK(hipGetFuncBySymbol(&function, reinterpret_cast<void*>(daxpyKernel)));
+    HIP_LAUNCH_CONFIG config = {};
+    config.gridDimX = N / blockSize;
+    config.gridDimY = 1;
+    config.gridDimZ = 1;
+    config.blockDimX = blockSize;
+    config.blockDimY = 1;
+    config.blockDimZ = 1;
+    config.attrs = attrs;
+    config.numAttrs = 2;
+    HIP_CHECK(hipDrvLaunchKernelEx(&config, function, args, nullptr));
+  }
+
+  SECTION("hipLaunchKernelExC stream capture") {
+    hipStream_t stream = nullptr;
+    HIP_CHECK(hipStreamCreate(&stream));
+    hipLaunchConfig_t config = {};
+    config.gridDim = dim3{N / blockSize, 1, 1};
+    config.blockDim = dim3{blockSize, 1, 1};
+    config.stream = stream;
+    config.attrs = attrs;
+    config.numAttrs = 2;
+    hipGraph_t graph = nullptr;
+    hipGraphExec_t graphExec = nullptr;
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    HIP_CHECK(hipLaunchKernelExC(&config, reinterpret_cast<void*>(daxpyKernel), args));
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(graphExec, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipGraphExecDestroy(graphExec));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipStreamDestroy(stream));
+  }
+  HIP_CHECK(hipDeviceSynchronize());
+
+  HIP_CHECK(hipMemcpy(h_C.data(), d_C, bytes, hipMemcpyDeviceToHost));
+  for (int i = 0; i < N; ++i) {
+    REQUIRE(h_C[i] == Catch::Approx(1.0f + alpha * 2.0f).epsilon(1e-5f));
+  }
+
+  HIP_CHECK(hipMemset(d_C, 0, bytes));
+  HIP_CHECK(hipLaunchCooperativeKernel(reinterpret_cast<void*>(daxpyKernel), dim3(N / blockSize),
+                                       dim3(blockSize), args, 0, nullptr));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  HIP_CHECK(hipMemcpy(h_C.data(), d_C, bytes, hipMemcpyDeviceToHost));
+  for (int i = 0; i < N; ++i) {
+    REQUIRE(h_C[i] == Catch::Approx(1.0f + alpha * 2.0f).epsilon(1e-5f));
+  }
+
+  HIP_CHECK(hipFree(d_A));
+  HIP_CHECK(hipFree(d_B));
+  HIP_CHECK(hipFree(d_C));
+}
+
+/**
  * End doxygen group KernelTest.
  * @}
  */

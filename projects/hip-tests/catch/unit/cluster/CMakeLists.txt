@@ -28,6 +28,7 @@ set(TEST_SRC
     cluster_class.cc
     cluster_split_barrier.cc
     hipClusterStreamCapture.cc
+    hipClusterCooperativeLaunch.cc
 )
 
 # Append it to the list
