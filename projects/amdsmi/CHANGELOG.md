@@ -11,6 +11,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
 
+- **`clk_deep_sleep` from `amdsmi_get_clock_info()` is a true/false value again on Linux bare metal** (breaking).  
+  - It is 1 (`True` in Python) while the clock is in deep sleep and 0 (`False`) otherwise. This reverses the ROCm 7.0.0 change that made it return the sleep clock in MHz (255 when there was none).
+
 ### Resolved Issues
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  

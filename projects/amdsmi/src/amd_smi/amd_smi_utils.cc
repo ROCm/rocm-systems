@@ -360,7 +360,7 @@ bool smi_amdgpu_parse_od_clk_range(std::istream& od_stream, amdsmi_clk_type_t do
 //
 // od_range carries the pp_od_clk_voltage range the caller parsed; when it is not
 // present, min/max are derived from the dpm levels instead. A domain with no
-// minimum level or no sleep state keeps its UINT_MAX "unavailable" sentinel,
+// minimum level keeps its UINT_MAX "unavailable" sentinel,
 // which callers surface as the unavailable marker; only genuinely out-of-range
 // (> INT_MAX and not the sentinel) values are rejected.
 amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
@@ -369,8 +369,11 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
   unsigned int max = od_range.present ? od_range.max : 0;
   unsigned int min = od_range.present ? od_range.min : UINT_MAX;
   unsigned int dpm = 0;
-  unsigned int sleep_freq = UINT_MAX;
   unsigned int current_freq = 0;
+  bool sleep_row_is_current = false;
+  bool has_level = false;
+  unsigned int first_level_freq = 0;
+  bool current_below_half_first_level = false;
   char str[10];
   char single_char;
   for (std::string line; getline(dpm_stream, line);) {
@@ -378,9 +381,11 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
 
     char firstChar = line[0];
     if (firstChar == 'S') {
+      unsigned int sleep_freq;
       if (sscanf(line.c_str(), "%c: %u%9s", &single_char, &sleep_freq, str) <= 2) {
         return AMDSMI_STATUS_NO_DATA;
       }
+      sleep_row_is_current = line.back() == '*';
     } else {
       /**
        * if the first line contains '*', then
@@ -395,9 +400,15 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
         return AMDSMI_STATUS_IO;
       }
 
+      if (!has_level) {
+        has_level = true;
+        first_level_freq = freq;
+      }
+
       char lastChar = line.back();
       if (lastChar == '*') {
         current_freq = freq;
+        current_below_half_first_level = freq < first_level_freq / 2;
       }
 
       // Domains without an OD range derive min/max from the dpm levels here.
@@ -414,24 +425,25 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
     min = current_freq;
   }
   // Reject genuinely out-of-range values, but let the UINT_MAX "unavailable"
-  // sentinel through: a domain with no minimum level or no sleep state keeps it,
+  // sentinel through: a domain with no minimum level keeps it,
   // and callers (e.g. amdsmi_get_clock_info) surface it as the unavailable marker.
   if ((dpm != UINT_MAX && dpm > static_cast<unsigned int>(INT_MAX)) ||
       (max != UINT_MAX && max > static_cast<unsigned int>(INT_MAX)) ||
-      (min != UINT_MAX && min > static_cast<unsigned int>(INT_MAX)) ||
-      (sleep_freq != UINT_MAX && sleep_freq > static_cast<unsigned int>(INT_MAX))) {
+      (min != UINT_MAX && min > static_cast<unsigned int>(INT_MAX))) {
     return AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS;
   }
   ranges.max_freq = static_cast<int>(max);
   ranges.min_freq = static_cast<int>(min);
   ranges.num_dpm = static_cast<int>(dpm);
-  ranges.sleep_state_freq = static_cast<int>(sleep_freq);
+  // Drivers that print no "S:" row list a deep-sleep clock as the current row,
+  // below half of the first level (the threshold amdgpu uses for the "S:" row).
+  ranges.in_deep_sleep = sleep_row_is_current || current_below_half_first_level;
   return AMDSMI_STATUS_SUCCESS;
 }
 
 amdsmi_status_t smi_amdgpu_get_ranges(amd::smi::AMDSmiGPUDevice* device, amdsmi_clk_type_t domain,
                                       int* max_freq, int* min_freq, int* num_dpm,
-                                      int* sleep_state_freq) {
+                                      bool* in_deep_sleep) {
   SMIGPUDEVICE_MUTEX(device->get_mutex())
   std::string fullpath =
       amd::smi::test_hooks::SysfsDrmRoot() + "/" + device->get_gpu_path() + "/device";
@@ -496,7 +508,7 @@ amdsmi_status_t smi_amdgpu_get_ranges(amd::smi::AMDSmiGPUDevice* device, amdsmi_
   if (max_freq) *max_freq = parsed.max_freq;
   if (min_freq) *min_freq = parsed.min_freq;
   if (num_dpm) *num_dpm = parsed.num_dpm;
-  if (sleep_state_freq) *sleep_state_freq = parsed.sleep_state_freq;
+  if (in_deep_sleep) *in_deep_sleep = parsed.in_deep_sleep;
   return AMDSMI_STATUS_SUCCESS;
 }
 

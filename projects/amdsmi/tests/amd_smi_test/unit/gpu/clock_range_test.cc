@@ -246,17 +246,13 @@ TEST(GpuUnit, OdClkRangeReadsSingleLevelSection) {
 
 // --- smi_amdgpu_parse_dpm_ranges(): the pp_dpm_* fold + bounds guard ---
 
-// A pp_dpm_sclk stream with dpm levels but no "S:" sleep line: the sleep freq
-// keeps its UINT_MAX "unavailable" sentinel, which must NOT be rejected as out
-// of bounds. Regression: a prior guard failed the whole call on that sentinel,
-// so amdsmi_get_clock_info() returned INPUT_OUT_OF_BOUNDS on every GPU without a
-// deep-sleep level.
+// A pp_dpm_sclk stream with dpm levels but no "S:" sleep line still parses.
 constexpr char kDpmSclkNoSleep[] =
     "0: 500Mhz\n"
     "1: 1500Mhz *\n"
     "2: 2100Mhz\n";
 
-TEST(GpuUnit, DpmRangesUnavailableSleepSentinelNotRejected) {
+TEST(GpuUnit, DpmRangesWithoutSleepRowUseOdRange) {
   std::istringstream dpm(kDpmSclkNoSleep);
   // GFX min/max come from the OD range (500..2100); there is no "S:" line.
   SmiAmdgpuOdClkRange od_range{true, 2100u, 500u};
@@ -264,8 +260,6 @@ TEST(GpuUnit, DpmRangesUnavailableSleepSentinelNotRejected) {
   EXPECT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(ranges.max_freq, 2100);
   EXPECT_EQ(ranges.min_freq, 500);
-  // Unset sleep state surfaces as the unavailable marker (UINT_MAX -> -1 as int).
-  EXPECT_EQ(ranges.sleep_state_freq, -1);
 }
 
 // An empty pp_dpm_* stream with no overdrive range: min keeps its UINT_MAX
@@ -277,7 +271,6 @@ TEST(GpuUnit, DpmRangesEmptyStreamKeepsUnavailableMin) {
   EXPECT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(ranges.max_freq, 0);
   EXPECT_EQ(ranges.min_freq, -1);
-  EXPECT_EQ(ranges.sleep_state_freq, -1);
 }
 
 // --- Public clock APIs on fake sysfs GPUs ---
@@ -456,30 +449,127 @@ TEST(GpuUnit, DpmRangesRealOutOfRangeStillRejected) {
   EXPECT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS);
 }
 
-// With an "S:" sleep line present the deep-sleep frequency is parsed and returned.
+// An "S:" sleep line that is listed but is not the current level.
 constexpr char kDpmSclkWithSleep[] =
     "S: 100Mhz\n"
     "0: 500Mhz\n"
     "1: 2100Mhz *\n";
 
-TEST(GpuUnit, DpmRangesReadsSleepStateWhenPresent) {
-  std::istringstream dpm(kDpmSclkWithSleep);
-  SmiAmdgpuOdClkRange od_range{true, 2100u, 500u};
-  SmiAmdgpuClkRanges ranges;
-  EXPECT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
-  EXPECT_EQ(ranges.sleep_state_freq, 100);
-}
-// A real (non-sentinel) sleep value above INT_MAX is rejected too: the guard
-// covers the "S:" sleep line, not just the dpm levels.
+// The "S:" row's frequency is not reported, so it is not bounds-checked: only
+// the numbered levels can fail the call.
 constexpr char kDpmSclkHugeSleep[] =
     "S: 3000000000Mhz\n"
     "0: 500Mhz\n";
 
-TEST(GpuUnit, DpmRangesHugeSleepValueRejected) {
+TEST(GpuUnit, DpmRangesSleepRowFrequencyIsNotBoundsChecked) {
   std::istringstream dpm(kDpmSclkHugeSleep);
   SmiAmdgpuOdClkRange od_range;  // not present -> derive min/max from the level
   SmiAmdgpuClkRanges ranges;
-  EXPECT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS);
+  EXPECT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(ranges.max_freq, 500);
+  EXPECT_EQ(ranges.min_freq, 500);
+}
+
+// pp_dpm_sclk as amdgpu prints it in deep sleep: the "S:" row exists only then,
+// is the current level, and pushes the numbered levels up to start at 1.
+constexpr char kDpmSclkInDeepSleep[] =
+    "S: 0Mhz *\n"
+    "1: 500Mhz \n"
+    "2: 2100Mhz \n";
+
+// The same state as the MI300 family prints it: the numbered levels after the
+// "S:" row still start at 0 and carry no marker.
+constexpr char kDpmSclkInDeepSleepLevelsFromZero[] =
+    "S: 30Mhz *\n"
+    "0: 500Mhz\n"
+    "1: 2100Mhz\n";
+
+TEST(GpuUnit, DpmRangesDeepSleepFollowsCurrentSleepRow) {
+  struct Case {
+    const char* dpm;
+    bool in_deep_sleep;
+  };
+  const Case cases[] = {
+      {kDpmSclkInDeepSleep, true},
+      {kDpmSclkInDeepSleepLevelsFromZero, true},
+      {kDpmSclkNoSleep, false},
+      {kDpmSclkWithSleep, false},  // "S:" row listed, but another level is current
+      {"", false},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(::testing::PrintToString(std::string(c.dpm)));
+    std::istringstream dpm(c.dpm);
+    SmiAmdgpuOdClkRange od_range{true, 2100u, 500u};
+    SmiAmdgpuClkRanges ranges;
+    ranges.in_deep_sleep = !c.in_deep_sleep;
+    ASSERT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(ranges.in_deep_sleep, c.in_deep_sleep);
+  }
+}
+
+// Drivers that print no "S:" row list a deep-sleep clock as the current row,
+// below half of the first level. A current row that is a real level never is.
+TEST(GpuUnit, DpmRangesDeepSleepWithoutSleepRow) {
+  struct Case {
+    const char* dpm;
+    bool in_deep_sleep;
+  };
+  const Case cases[] = {
+      {"0: 500Mhz\n1: 42Mhz *\n2: 2025Mhz\n", true},
+      {"0: 500Mhz\n1: 0Mhz *\n2: 2025Mhz\n", true},
+      {"0: 500Mhz\n1: 249Mhz *\n2: 2025Mhz\n", true},
+      {"0: 500Mhz\n1: 250Mhz *\n2: 2025Mhz\n", false},  // exactly half is not deep sleep
+      {"0: 500Mhz *\n1: 2025Mhz\n", false},
+      {"0: 300Mhz *\n1: 1000Mhz\n2: 2000Mhz\n", false},
+      {"0: 96Mhz *\n", false},
+      {"0: 500Mhz\n1: 2025Mhz\n", false},  // no current row
+  };
+  for (const Case& c : cases) {
+    for (const SmiAmdgpuOdClkRange& od_range :
+         {SmiAmdgpuOdClkRange{}, SmiAmdgpuOdClkRange{true, 2100u, 500u}}) {
+      SCOPED_TRACE(::testing::Message() << ::testing::PrintToString(std::string(c.dpm))
+                                        << ", od range present " << od_range.present);
+      std::istringstream dpm(c.dpm);
+      SmiAmdgpuClkRanges ranges;
+      ranges.in_deep_sleep = !c.in_deep_sleep;
+      ASSERT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(ranges.in_deep_sleep, c.in_deep_sleep);
+    }
+  }
+}
+
+// clk_deep_sleep is a flag, whatever frequency the "S:" row carries: 0 MHz must
+// not read as false, and no frequency or stale caller byte may show through.
+TEST(GpuUnit, DpmClockInfoDeepSleepIsBoolean) {
+  struct Case {
+    const char* dpm;
+    uint8_t deep_sleep;
+  };
+  const Case cases[] = {
+      {"S: 0Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 2Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 150Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 255Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 256Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 30Mhz *\n0: 1300Mhz\n1: 1800Mhz\n", 1},
+      {"0: 1300Mhz\n1: 42Mhz *\n2: 1800Mhz\n", 1},
+      {kDpmFclkValid, 0},
+      {"S: 100Mhz\n0: 1300Mhz *\n1: 1800Mhz\n", 0},
+      {"0: 96Mhz *\n", 0},
+  };
+  FakeClockHost host;
+  const auto gpu = host.AddGpu(kOdNoFclk);
+  for (const Case& c : cases) {
+    for (uint8_t prefill : {uint8_t{0x00}, uint8_t{0x5A}, uint8_t{0xFF}}) {
+      SCOPED_TRACE(::testing::Message() << ::testing::PrintToString(std::string(c.dpm))
+                                        << ", prefill " << static_cast<int>(prefill));
+      host.SetDpmFclk(0, c.dpm);
+      amdsmi_clk_info_t info{};
+      info.clk_deep_sleep = prefill;
+      ASSERT_EQ(amdsmi_get_clock_info(gpu, AMDSMI_CLK_TYPE_DF, &info), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(info.clk_deep_sleep, c.deep_sleep);
+    }
+  }
 }
 
 }  // namespace
