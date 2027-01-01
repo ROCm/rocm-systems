@@ -106,7 +106,7 @@ executionControl:
     <<: *level_default
     unsupported:
       targets: [amd_wsl]
-      reason: "AIRUNTIME-2744 - not built on amd_wsl: hipFuncSetSharedMemConfig tests are compiled only on non-AMD (NVIDIA) platforms per the HIP_PLATFORM gate in unit/executionControl/CMakeLists.txt."
+      reason: "Not built on amd_wsl: hipFuncSetSharedMemConfig tests are compiled only on non-AMD (NVIDIA) platforms per the HIP_PLATFORM gate in unit/executionControl/CMakeLists.txt."
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - intermittent segfault failure. Needs re-triage on amd_windows."
@@ -124,7 +124,7 @@ executionControl:
     <<: *level_default
     unsupported:
       targets: [amd_wsl]
-      reason: "AIRUNTIME-2744 - not built on amd_wsl: hipFuncSetAttribute tests are compiled only on non-AMD (NVIDIA) platforms per the HIP_PLATFORM gate in unit/executionControl/CMakeLists.txt."
+      reason: "Not built on amd_wsl: hipFuncSetAttribute tests are compiled only on non-AMD (NVIDIA) platforms per the HIP_PLATFORM gate in unit/executionControl/CMakeLists.txt."
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - intermittent segfault failure. Needs re-triage on amd_windows."

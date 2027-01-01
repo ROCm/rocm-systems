@@ -118,13 +118,13 @@ graph:
     <<: *level_default
     unsupported:
       targets: [amd_windows, nvidia_linux, nvidia_windows]
-      reason: "ROCM-33637 - requires AMD AQL packet tracing and Linux fork/exec."
+      reason: "Requires AMD AQL packet tracing and Linux fork/exec."
     tags: [lifecycle]
   Unit_hipGraphInstantiate_CapturedPacketSystemScopePreserved:
     <<: *level_default
     unsupported:
       targets: [amd_windows, nvidia_linux, nvidia_windows]
-      reason: "ROCM-33637 - requires AMD AQL packet tracing and Linux fork/exec."
+      reason: "Requires AMD AQL packet tracing and Linux fork/exec."
     tags: [lifecycle]
   Unit_hipGraphInstantiateWithFlags_Negative:
     <<: *level_default
@@ -1129,7 +1129,7 @@ graph:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test (wrapped in #ifdef __linux__ in unit/graph/hipStreamBeginCaptureToGraph.cc); never built or run on native Windows"
+      reason: "Linux-only test (wrapped in #ifdef __linux__ in unit/graph/hipStreamBeginCaptureToGraph.cc); never built or run on native Windows"
     tags: [capture]
   Unit_hipStreamBeginCaptureToGraph_ComplexGraph:
     <<: *level_default
@@ -1171,7 +1171,7 @@ graph:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test (wrapped in #ifdef __linux__ in unit/graph/hipStreamBeginCaptureToGraph.cc); never built or run on native Windows"
+      reason: "Linux-only test (wrapped in #ifdef __linux__ in unit/graph/hipStreamBeginCaptureToGraph.cc); never built or run on native Windows"
     tags: [capture]
   Unit_hipGetProcAddress_GraphAPIs_StreamCapture:
     <<: *level_default
