@@ -1529,6 +1529,9 @@ DsLoadB32Ds::DsLoadB32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds) {
+    load_ = {1, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
+  }
   if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
   }
@@ -1573,6 +1576,10 @@ DsLoad2addrB32Ds::DsLoad2addrB32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds) {
+    load_ = {1, 2, {inst_.offset0 * 4U, inst_.offset1 * 4U}};
+    flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
   }
@@ -1615,6 +1622,10 @@ DsLoad2addrStride64B32Ds::DsLoad2addrStride64B32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds) {
+    load_ = {1, 2, {inst_.offset0 * 256U, inst_.offset1 * 256U}};
+    flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
   }
@@ -3074,6 +3085,9 @@ DsLoadB64Ds::DsLoadB64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds) {
+    load_ = {2, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
+  }
   if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
   }
@@ -3118,6 +3132,10 @@ DsLoad2addrB64Ds::DsLoad2addrB64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds) {
+    load_ = {2, 2, {inst_.offset0 * 8U, inst_.offset1 * 8U}};
+    flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
   }
@@ -3160,6 +3178,10 @@ DsLoad2addrStride64B64Ds::DsLoad2addrStride64B64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds) {
+    load_ = {2, 2, {inst_.offset0 * 512U, inst_.offset1 * 512U}};
+    flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
   }
@@ -3964,6 +3986,9 @@ DsLoadB96Ds::DsLoadB96Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds) {
+    load_ = {3, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
+  }
   if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
   }
@@ -4008,6 +4033,9 @@ DsLoadB128Ds::DsLoadB128Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds) {
+    load_ = {4, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
+  }
   if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
   }

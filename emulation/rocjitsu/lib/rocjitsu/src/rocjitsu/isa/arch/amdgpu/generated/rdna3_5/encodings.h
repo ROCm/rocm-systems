@@ -922,6 +922,8 @@ public:
   }
   using OpEncoding = DsMachineInst;
   const OpEncoding inst_;
+  amdgpu::LdsLoad load_{};
+  const amdgpu::LdsLoad *amdgpu_lds_load() const override { return load_.parts ? &load_ : nullptr; }
 };
 
 class Mubuf : public IsaInstruction<Isa> {

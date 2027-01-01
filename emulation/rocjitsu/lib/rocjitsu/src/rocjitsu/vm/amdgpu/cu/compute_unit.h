@@ -2206,7 +2206,8 @@ private:
                                    uint32_t shared_scratch_id = kNoShaderEngineScratchId);
 
   [[gnu::always_inline]] util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
-                                                                 std::string *failure_detail) {
+                                                                 std::string *failure_detail,
+                                                                 bool service_lds = false) {
     assert(inst->execute && "instruction execution backend is not linked");
     wf.begin_instruction_execution();
     const bool drop_set_vgpr_msb = wf.consume_setreg_vgpr_msb_hazard();
@@ -2243,8 +2244,11 @@ private:
       }
     }
     const bool saved_scc = preserve_scc && wf.read_scc();
-    // The decoded instruction already selects its ISA execution callback.
-    inst->execute(*inst, &wf);
+    // A synchronous pipeline may consume the decoded transfer description
+    // directly. Otherwise the ISA callback prepares the request as usual.
+    if (!service_lds || !local_mem_pipeline_.try_load_private_lds(*inst, wf)) {
+      inst->execute(*inst, &wf);
+    }
     if (inst->data()) {
       if (config_.arch == rocjitsu::IsaFamily::Rdna4 ||
           config_.arch == rocjitsu::IsaFamily::Cdna5) {
