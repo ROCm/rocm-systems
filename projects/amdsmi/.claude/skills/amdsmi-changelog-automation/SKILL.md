@@ -14,6 +14,10 @@ which this repo does not use): **Added, Changed, Removed, Optimized, Resolved
 Issues, Upcoming Changes, Known Issues.** Bug fixes go under **Resolved Issues**,
 deprecations under **Upcoming Changes**.
 
+A new change goes in the **top** section — the release still in progress. Never
+add a new entry to an older section; if the top release has already shipped,
+create a new top section (see below).
+
 ## Which Release Does an Entry Belong To?
 
 **An entry belongs to release `V` if its authoring commit is in the range
