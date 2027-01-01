@@ -254,8 +254,8 @@ When a feature is ready for general availability:
 
 ### Tech Preview Features
 
-Use tech preview when the feature is relatively stable and useful. It is on by
-default, with no opt-in flag. Default `--help` prefixes the
+Use tech preview when the feature is relatively stable and useful. There is no
+extra opt-in flag. Default `--help` prefixes the
 option with `TECH PREVIEW:`. Using it prints a warning.
 
 Add it the same way as an experimental option, but use `TechPreviewAction` and
