@@ -52,7 +52,7 @@ hipError_t ihipCreateSurfaceObject(hipSurfaceObject_t* pSurfObject,
     return hipErrorInvalidValue;
   }
 
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
 
@@ -86,7 +86,7 @@ hipError_t ihipDestroySurfaceObject(hipSurfaceObject_t surfaceObject) {
     return hipSuccess;
   }
 
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
 

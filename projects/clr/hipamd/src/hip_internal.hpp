@@ -249,20 +249,23 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
     }                                    \
   } while (0);
 
+namespace hip {
+//! True if this thread still has a capture. Drops captures destroyed by other threads.
+bool ThreadHasCapture();
+//! As ThreadHasCapture(), and also invalidates the captures that remain.
+bool InvalidateThreadCaptures();
+}
+
 // During stream capture some actions, such as a call to hipMalloc, may be unsafe and prohibited
 // during capture. It is allowed only in relaxed mode.
 #define CHECK_STREAM_CAPTURE_SUPPORTED()                                                           \
   if (hip::tls.stream_capture_mode_ == hipStreamCaptureModeThreadLocal ||                          \
       hip::tls.stream_capture_mode_ == hipStreamCaptureModeGlobal) {                               \
-    if (!hip::tls.capture_streams_.empty()) {                                                      \
-      for (auto stream : hip::tls.capture_streams_) {                                              \
-        stream->InvalidateCapture();                                                               \
-      }                                                                                            \
+    if (hip::InvalidateThreadCaptures()) {                                                         \
       HIP_RETURN(hipErrorStreamCaptureUnsupported);                                                \
     }                                                                                              \
   }                                                                                                \
-  if (hip::tls.stream_capture_mode_ == hipStreamCaptureModeGlobal &&                               \
-      !g_captureStreams.empty()) {                                                                 \
+  if (hip::tls.stream_capture_mode_ == hipStreamCaptureModeGlobal && !g_captureStreams.empty()) {  \
     for (auto stream : g_captureStreams) {                                                         \
       stream->InvalidateCapture();                                                                 \
     }                                                                                              \

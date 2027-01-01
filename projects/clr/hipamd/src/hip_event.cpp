@@ -548,10 +548,7 @@ static hipError_t checkEventCaptureRestrictions(hipEvent_t event) {
   }
 
   // Block if calling thread itself is capturing (both GLOBAL and THREAD_LOCAL)
-  if (!hip::tls.capture_streams_.empty()) {
-    for (auto stream : hip::tls.capture_streams_) {
-      stream->InvalidateCapture();
-    }
+  if (hip::InvalidateThreadCaptures()) {
     return hipErrorStreamCaptureUnsupported;
   }
 

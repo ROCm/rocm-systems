@@ -166,6 +166,9 @@ stream:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - parses AMD AQL logs and requires fork/exec; needs to be re-triaged on nvidia_linux, nvidia_windows"
     tags: [synchronization]
+  Unit_hipStreamDestroy_CapturingStreamFromOtherThread:
+    <<: *level_default
+    tags: [stream, P1]
   Unit_hipStreamDestroy_Default:
     <<: *level_default
     tags: [lifecycle, smoke, P0]

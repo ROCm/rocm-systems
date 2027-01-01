@@ -268,6 +268,40 @@ bool Stream::StreamCaptureBlocking() {
 }
 
 // ================================================================================================
+// Another thread can destroy a capturing stream but cannot reach this thread's list, so drop
+// entries that are no longer capturing. The caller holds g_streamSetLock, and the streams that
+// remain cannot be destroyed until it releases it.
+static void PruneThreadCapturesLocked() {
+  auto& streams = hip::tls.capture_streams_;
+  streams.erase(std::remove_if(streams.begin(), streams.end(),
+                               [](hip::Stream* s) { return g_allCapturingStreams.count(s) == 0; }),
+                streams.end());
+}
+
+// ================================================================================================
+bool ThreadHasCapture() {
+  if (hip::tls.capture_streams_.empty()) {
+    return false;
+  }
+  amd::ScopedLock lock(g_streamSetLock);
+  PruneThreadCapturesLocked();
+  return !hip::tls.capture_streams_.empty();
+}
+
+// ================================================================================================
+bool InvalidateThreadCaptures() {
+  if (hip::tls.capture_streams_.empty()) {
+    return false;
+  }
+  amd::ScopedLock lock(g_streamSetLock);
+  PruneThreadCapturesLocked();
+  for (auto* stream : hip::tls.capture_streams_) {
+    stream->InvalidateCapture();
+  }
+  return !hip::tls.capture_streams_.empty();
+}
+
+// ================================================================================================
 bool Stream::StreamCaptureOngoing(hipStream_t hStream) {
   if (hStream == nullptr || hStream == hipStreamLegacy) {
     return false;
@@ -305,13 +339,7 @@ bool Stream::StreamCaptureOngoing(hipStream_t hStream) {
     }
   }
   // ThreadLocal mode — invalidate all capturing streams in current thread.
-  if (!hip::tls.capture_streams_.empty()) {
-    for (auto stream : hip::tls.capture_streams_) {
-      stream->InvalidateCapture();
-    }
-    return true;
-  }
-  return false;
+  return InvalidateThreadCaptures();
 }
 
 // ================================================================================================

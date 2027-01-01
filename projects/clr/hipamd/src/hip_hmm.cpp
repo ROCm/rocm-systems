@@ -96,7 +96,7 @@ hipError_t hipMallocManaged(void** dev_ptr, size_t size, unsigned int flags) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
 
@@ -680,7 +680,7 @@ hipError_t ihipMemAdvise(const void* dev_ptr, size_t count, hipMemoryAdvise advi
     return hipErrorInvalidValue;
   }
 
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     return hipErrorStreamCaptureUnsupported;
   }
 
