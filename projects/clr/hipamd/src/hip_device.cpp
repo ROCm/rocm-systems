@@ -306,11 +306,12 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
   // of the streams' busy times instead of the longest one.
   // 1. Split the streams. One with nothing pending at this check is finished right away; finish()
   // reads its last command again, so it also waits for work another thread queued after the check.
-  // A busy one is kept in its order
+  // A busy one is kept in its order. A single stream (usually just the null stream) has nothing to
+  // overlap, so it skips the check and goes straight to finish(): the check takes the queue lock
+  // once more on every sync. busy isn't reserved, so a sync with no busy stream doesn't allocate
   std::vector<hip::Stream*> busy;
-  busy.reserve(streams.size());
   for (auto* stream : streams) {
-    amd::Command* last = stream->getLastQueuedCommand(true);
+    amd::Command* last = (streams.size() > 1) ? stream->getLastQueuedCommand(true) : nullptr;
     const bool pending = (last != nullptr) && (last->status() != CL_COMPLETE);
     if (last != nullptr) {
       last->release();
