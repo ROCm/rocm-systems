@@ -302,6 +302,14 @@ hiprtcResult hiprtcLinkCreate(unsigned int num_options, hiprtcJIT_option* option
   HIPRTC_RETURN(HIPRTC_SUCCESS);
 }
 
+// Input types the hiprtc linker can consume. The CUDA only types, SPIRV and any value that is
+// not a hiprtcJITInputType are invalid input.
+static bool isLinkInputTypeSupported(hiprtcJITInputType input_type) {
+  return input_type == HIPRTC_JIT_INPUT_LLVM_BITCODE ||
+         input_type == HIPRTC_JIT_INPUT_LLVM_BUNDLED_BITCODE ||
+         input_type == HIPRTC_JIT_INPUT_LLVM_ARCHIVES_OF_BUNDLED_BITCODE;
+}
+
 hiprtcResult hiprtcLinkAddFile(hiprtcLinkState hip_link_state, hiprtcJITInputType input_type,
                                const char* file_path, unsigned int num_options,
                                hiprtcJIT_option* options_ptr, void** option_values) {
@@ -311,10 +319,7 @@ hiprtcResult hiprtcLinkAddFile(hiprtcLinkState hip_link_state, hiprtcJITInputTyp
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
 
-  if (input_type == HIPRTC_JIT_INPUT_CUBIN || input_type == HIPRTC_JIT_INPUT_PTX ||
-      input_type == HIPRTC_JIT_INPUT_FATBINARY || input_type == HIPRTC_JIT_INPUT_OBJECT ||
-      input_type == HIPRTC_JIT_INPUT_LIBRARY || input_type == HIPRTC_JIT_INPUT_NVVM ||
-      input_type == HIPRTC_JIT_INPUT_SPIRV) {
+  if (!isLinkInputTypeSupported(input_type)) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
 
@@ -341,10 +346,7 @@ hiprtcResult hiprtcLinkAddData(hiprtcLinkState hip_link_state, hiprtcJITInputTyp
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
 
-  if (input_type == HIPRTC_JIT_INPUT_CUBIN || input_type == HIPRTC_JIT_INPUT_PTX ||
-      input_type == HIPRTC_JIT_INPUT_FATBINARY || input_type == HIPRTC_JIT_INPUT_OBJECT ||
-      input_type == HIPRTC_JIT_INPUT_LIBRARY || input_type == HIPRTC_JIT_INPUT_NVVM ||
-      input_type == HIPRTC_JIT_INPUT_SPIRV) {
+  if (!isLinkInputTypeSupported(input_type)) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
 

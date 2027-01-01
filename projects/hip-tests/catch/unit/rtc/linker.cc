@@ -63,6 +63,49 @@ HIP_TEST_CASE(Unit_RTC_LinkDestroy_Default) {
   }
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *  - Passes input types that are not a hiprtcJITInputType to hiprtcLinkAddData and
+ *    hiprtcLinkAddFile on a valid link state. An unknown input type is an invalid argument and
+ *    has to be reported with the same error as the known but unsupported input types.
+ * Test source
+ * ------------------------
+ *  - unit/rtc/linker.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_RTC_LinkAdd_Negative_UnknownInputType) {
+  hiprtcLinkState linkstate{};
+  HIPRTC_CHECK(hiprtcLinkCreate(0, nullptr, nullptr, &linkstate));
+
+  // The file has to exist, so that only the input type is wrong
+  char image[64] = {};
+  static constexpr const char* file_name = "unknown_input_type_file";
+  std::ofstream file(file_name, std::ios::binary);
+  REQUIRE(file.is_open());
+  file.write(image, sizeof(image));
+  file.close();
+
+  // Values between and after the enumerators of hiprtcJITInputType
+  const int unknown_types[] = {HIPRTC_JIT_NUM_LEGACY_INPUT_TYPES, HIPRTC_JIT_NUM_INPUT_TYPES, 50,
+                               HIPRTC_JIT_INPUT_SPIRV + 1};
+  for (const int type : unknown_types) {
+    INFO("input type " << type);
+    const auto input_type = static_cast<hiprtcJITInputType>(type);
+    CHECK(hiprtcLinkAddData(linkstate, input_type, image, sizeof(image), "code", 0, nullptr,
+                            nullptr) == HIPRTC_ERROR_INVALID_INPUT);
+    CHECK(hiprtcLinkAddFile(linkstate, input_type, file_name, 0, nullptr, nullptr) ==
+          HIPRTC_ERROR_INVALID_INPUT);
+  }
+
+  HIPRTC_CHECK(hiprtcLinkDestroy(linkstate));
+  if (fs::exists(file_name)) {
+    REQUIRE(fs::remove(file_name));
+  }
+}
+
 std::vector<char> createBitcodeFromSource(const char* src, const char* name, int num_options,
                                           const char** options) {
   hiprtcProgram program;
