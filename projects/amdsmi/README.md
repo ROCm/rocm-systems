@@ -17,7 +17,7 @@ The AMD SMI library supports Linux bare metal and Linux virtual machine guest
 for AMD GPUs and AMD EPYC™ CPUs via
 [esmi_ib_library](https://github.com/amd/esmi_ib_library).
 
-AMD SMI library can run on AMD ROCm supported platforms, refer to
+AMD SMI library can run on AMD ROCm supported platforms, refer to the
 [System requirements (Linux)](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html)
 for more information.
 
