@@ -24,7 +24,10 @@
 #include <hsa/amd_hsa_signal.h>
 #include <hsa/hsa.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cstdint>
+#include <vector>
+#include "lib/rocprofiler-sdk/hsa/replacement_queue.hpp"
 #include "lib/rocprofiler-sdk/kfd/doorbell_map.hpp"
 namespace rocprofiler
 {
@@ -66,5 +69,48 @@ TEST(queue_controller, capture_doorbell_key)
         EXPECT_EQ(*e, want_slot) << tc.label;
     }
 }
+#if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
+TEST(queue_controller, failed_mask_setter_releases_unregistered_queue)
+{
+    hsa_queue_t                 queue{};
+    hsa_amd_queue_create_desc_t desc{};
+    desc.priority                     = HSA_AMD_QUEUE_PRIORITY_NORMAL;
+    desc.queue                        = &queue;
+    uint32_t mask                     = 0xf;
+    desc.engine.compute.cu_mask       = &mask;
+    desc.engine.compute.cu_mask_count = 32;
+
+    static hsa_queue_t*          expected_queue;
+    static unsigned              destroys;
+    static std::vector<uint64_t> released;
+    expected_queue = &queue;
+    destroys       = 0;
+    released.clear();
+    CoreApiTable core{};
+    core.hsa_queue_destroy_fn = [](hsa_queue_t* q) {
+        EXPECT_EQ(q, expected_queue);
+        ++destroys;
+        return HSA_STATUS_SUCCESS;
+    };
+    core.hsa_signal_destroy_fn = [](hsa_signal_t sig) {
+        released.push_back(sig.handle);
+        return HSA_STATUS_SUCCESS;
+    };
+    AmdExtTable ext{};
+    ext.hsa_amd_queue_cu_set_mask_fn =
+        [](const hsa_queue_t* q, uint32_t bits, const uint32_t* value) {
+            EXPECT_EQ(q, expected_queue);
+            EXPECT_EQ(bits, 32u);
+            EXPECT_EQ(*value, 0xfu);
+            return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+        };
+    EXPECT_EQ(finish_replacement_queue(desc, &queue, {1}, {2}, core, ext),
+              HSA_STATUS_ERROR_OUT_OF_RESOURCES);
+    EXPECT_EQ(desc.queue, nullptr);
+    EXPECT_EQ(destroys, 1u);
+    std::sort(released.begin(), released.end());
+    EXPECT_EQ(released, (std::vector<uint64_t>{1, 2}));
+}
+#endif
 }  // namespace hsa
 }  // namespace rocprofiler
