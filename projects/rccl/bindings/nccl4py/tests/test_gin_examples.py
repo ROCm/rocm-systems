@@ -3,7 +3,7 @@
 #
 # See LICENSE.txt for more license information
 
-"""GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
+"""GIN examples 01, 03 and 07 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
 launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
 at init; and the harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -27,7 +28,8 @@ from nccl.core import NcclGinType  # noqa: E402
 from nccl.core.device import flydsl as rccl_fly  # noqa: E402
 
 EXAMPLES_DIR = os.path.join(os.path.dirname(__file__), os.pardir, "examples", "flydsl")
-EXAMPLES = {"01_gin_put_signal.py": [], "03_gin_barrier_ops.py": ["--soak-rounds", "50"]}
+EXAMPLES = {"01_gin_put_signal.py": [], "03_gin_barrier_ops.py": ["--soak-rounds", "50"],
+            "07_gin_allgather.py": ["--max", str(1 << 20)]}
 GIN_TYPES = {"proxy": NcclGinType.PROXY, "sdma": NcclGinType.ANVIL_SDMA}
 # Below the subprocess timeout, so the example's own launcher kills its ranks on a hang.
 EXAMPLE_TIMEOUT_S = 1500
@@ -61,9 +63,15 @@ def test_gin_example(backend, example):
     _run_example(backend, example)
 
 
+@pytest.mark.parametrize("backend", sorted(GIN_TYPES))
+def test_gin_allgather_out_of_place(backend):
+    _run_example(backend, "07_gin_allgather.py",
+                 args=["--out-of-place", *EXAMPLES["07_gin_allgather.py"]])
+
+
 @pytest.mark.parametrize("example", sorted(EXAMPLES))
 def test_gin_example_host_ops(example):
-    """01 and 03 over proxy with GIN_HOST_OPS=1: GinRank builds its buffers and patterns on the
+    """01, 03 and 07 over proxy with GIN_HOST_OPS=1: GinRank builds its buffers and patterns on the
     host, and every check compares host copies (a GPU tensor compared with a host pattern
     raises). 03 soaks 5 rounds, not 50: each round copies its buffers through the host."""
     args = ["--soak-rounds", "5"] if example.startswith("03") else EXAMPLES[example]
@@ -375,6 +383,78 @@ def _harness(monkeypatch):
     return gin_harness
 
 
+def _rank_1_dies(rank, nranks, uid, backend, barrier):
+    if rank == 1:
+        os.kill(os.getpid(), signal.SIGKILL)
+    barrier.wait()
+
+
+def _rank_1_dies_in_barrier(rank, nranks, uid, backend, barrier):
+    if rank == 1:
+        threading.Timer(1, os.kill, (os.getpid(), signal.SIGKILL)).start()
+    else:
+        time.sleep(3)
+    barrier.wait()
+    return "done"
+
+
+RUN_RANKS_ENV = ("NCCL_GIN_TYPE", "NCCL_CUMEM_ENABLE")
+
+
+def _run_ranks_harness(monkeypatch):
+    """The harness, with the variables run_ranks sets restored after the test."""
+    for var in RUN_RANKS_ENV:
+        value = os.environ.get(var)
+        # delenv alone records nothing to restore when the variable is unset.
+        monkeypatch.setenv(var, value or "")
+        if value is None:
+            monkeypatch.delenv(var)
+    return _harness(monkeypatch)
+
+
+@pytest.mark.parametrize("value", [None, "0"])
+def test_run_ranks_env_is_restored(value):
+    """What run_ranks sets does not outlive the test, whether or not it was set before."""
+    want = dict.fromkeys(RUN_RANKS_ENV, value)
+    with pytest.MonkeyPatch.context() as outer:
+        for var in RUN_RANKS_ENV:
+            outer.setenv(var, value or "")
+            if value is None:
+                outer.delenv(var)
+        with pytest.MonkeyPatch.context() as inner:
+            _run_ranks_harness(inner)
+            assert {var: os.environ.get(var) for var in RUN_RANKS_ENV} == want
+            os.environ.update(dict.fromkeys(RUN_RANKS_ENV, "1"))
+        assert {var: os.environ.get(var) for var in RUN_RANKS_ENV} == want
+
+
+def test_run_ranks_reports_a_dead_rank(monkeypatch):
+    """A rank killed by a signal is reported at once and its barrier is aborted."""
+    h = _run_ranks_harness(monkeypatch)
+    start = time.monotonic()
+    results = h.run_ranks(_rank_1_dies, 2, None, timeout=300)
+    assert time.monotonic() - start < 60, results
+    assert results[1] == ("error", "rank 1: killed by SIGKILL before reporting a result")
+    assert results[0][0] == "error" and "BrokenBarrierError" in results[0][1], results
+
+
+def test_run_ranks_returns_when_a_rank_dies_in_the_barrier(monkeypatch):
+    """Rank 1 is killed asleep in barrier.wait(), so aborting that barrier waits for a wake-up
+    that never comes and keeps its lock; rank 0, which reaches the barrier later, is killed
+    well before the timeout and run_ranks returns both results."""
+    h = _run_ranks_harness(monkeypatch)
+    results = {}
+    start = time.monotonic()
+    t = threading.Thread(target=lambda: results.update(
+        h.run_ranks(_rank_1_dies_in_barrier, 2, None, timeout=120)), daemon=True)
+    t.start()
+    t.join(180)
+    assert not t.is_alive(), "run_ranks is stuck aborting the barrier"
+    assert time.monotonic() - start < 60, results
+    assert results[1] == ("error", "rank 1: killed by SIGKILL before reporting a result")
+    assert results[0] == ("error", "rank 0: killed, its barrier is stuck on dead rank 1")
+
+
 def _parked(server, table, key):
     """Requests ``server`` holds under ``key`` of ``table`` (its uid_waiters or rounds)."""
     with server.lock:
@@ -508,3 +588,25 @@ def test_nodes_barrier_abort(monkeypatch):
     assert h._request(addr, "BAR 6 0", 30) == b"GO"
     other.join(30)
     assert got == [b"GO"]
+
+
+def test_nodes_barrier_abort_reaches_other_nodes_first(monkeypatch):
+    """A node's barrier whose abort blocks (a rank died asleep in it) does not keep the ABORT
+    from the other nodes."""
+    h = _harness(monkeypatch)
+    port = _free_port()
+    addr = f"127.0.0.1:{port}"
+    server = h._Rendezvous(port, nodes=2)
+    server.start()
+    stuck = threading.Event()
+
+    class StuckLocal:
+        def abort(self):
+            stuck.wait()
+
+    threading.Thread(target=h.NodesBarrier(StuckLocal(), addr, 5, False, 60).abort,
+                     daemon=True).start()
+    try:
+        assert h._request(addr, "BAR 5 0", 10) == b"ABORT"
+    finally:
+        stuck.set()

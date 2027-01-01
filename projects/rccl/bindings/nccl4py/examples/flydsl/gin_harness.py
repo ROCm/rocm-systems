@@ -25,6 +25,7 @@ from __future__ import annotations
 import ctypes
 import multiprocessing as mp
 import os
+import signal
 import socket
 import threading
 import time
@@ -172,12 +173,13 @@ def k_spin(out_lo: fx.Int32, out_hi: fx.Int32, ticks_lo: fx.Int32, ticks_hi: fx.
 
 @flyc.kernel
 def k_read_signals(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.Int32,
-                   coop_lo: fx.Int32, coop_hi: fx.Int32, out_lo: fx.Int32, out_hi: fx.Int32):
+                   coop_lo: fx.Int32, coop_hi: fx.Int32, out_lo: fx.Int32, out_hi: fx.Int32,
+                   count: fx.Int32):
     _, net, _ = _setup(dc_lo, dc_hi, net_lo, net_hi, coop_lo, coop_hi)
     out = ops.recombine(out_lo, out_hi)
-    for s in fx.range_constexpr(NUM_SIGNALS):
-        _store_u64(out, s, ops.gin_read_signal(net, fx.Uint32(s), fx.Int32(64),
-                                               fx.Int32(MO_RELAXED)))
+    for s in fx.range(count):
+        _store_lsa_time(out, s, ops.gin_read_signal(net, fx.Uint32(s), fx.Int32(64),
+                                                    fx.Int32(MO_RELAXED)))
 
 
 @flyc.kernel
@@ -472,9 +474,9 @@ def _launch_spin(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
 @flyc.jit
 def _launch_read_signals(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
                          e: fx.Int32, f: fx.Int32, g: fx.Int32, h: fx.Int32,
-                         stream: fx.Stream = fx.Stream(None)):
-    k_read_signals(a, b, c, d, e, f, g, h).launch(grid=(1, 1, 1), block=(1, 1, 1),
-                                                  stream=stream)
+                         count: fx.Int32 = NUM_SIGNALS, stream: fx.Stream = fx.Stream(None)):
+    k_read_signals(a, b, c, d, e, f, g, h, fx.Int32(count)).launch(
+        grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
 
 
 @flyc.jit
@@ -597,7 +599,7 @@ class GinRank:
     """One rank's communicator, window, device communicator and scratch."""
 
     def __init__(self, rank: int, nranks: int, uid, slot_bytes: int, backend: str,
-                 world_gin_barriers: int = 0):
+                 world_gin_barriers: int = 0, signals: int = NUM_SIGNALS):
         self.rank, self.nranks, self.slot = rank, nranks, slot_bytes
         self.device = torch.device("cuda", rank % torch.cuda.device_count())
         torch.cuda.set_device(self.device)
@@ -620,7 +622,7 @@ class GinRank:
             reqs = nccl.NCCLDevCommRequirements(
                 gin_connection_type=nccl.NcclGinConnectionType.FULL,
                 gin_context_count=1,
-                gin_signal_count=NUM_SIGNALS,
+                gin_signal_count=signals,
                 gin_counter_count=1,
                 world_gin_barrier_count=world_gin_barriers or None,
             )
@@ -631,7 +633,8 @@ class GinRank:
         self.dc, nbytes = devcomm_to_device(self.dev_comm, self.device)
         self.net = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
         self.coop = zeros(MAX_BLOCKS * COOP_BYTES, torch.uint8, self.device)
-        self.out = zeros(64, torch.int64, self.device)
+        self.num_signals = signals
+        self.out = zeros(max(64, signals), torch.int64, self.device)
         self.bases = zeros(MAX_BLOCKS, torch.int64, self.device)
         self.received = [0] * NUM_SIGNALS
         # Per rank: how many times each of its LSA flags was raised, data
@@ -675,11 +678,12 @@ class GinRank:
         self.tick_hz = (t3 - t1) / (s3 - s1)
         return self.tick_hz
 
-    def read_signals(self):
+    def read_signals(self, count=None):
+        n = self.num_signals if count is None else count
         _launch_read_signals(*_halves(self.dc.data_ptr(), self.net.data_ptr(),
-                                      self.coop.data_ptr(), self.out.data_ptr()))
+                                      self.coop.data_ptr(), self.out.data_ptr()), count=n)
         torch.cuda.synchronize()
-        return self.out[:NUM_SIGNALS].tolist()
+        return self.out[:n].tolist()
 
     # -- buffers -----------------------------------------------------------
 
@@ -909,6 +913,7 @@ def _recv_exact(conn, n):
 
 _server = None
 _runs = 0
+ABORT_GRACE_S = 5   # how long run_ranks lets a dead rank's barrier abort take before giving up on it
 
 
 class NodesBarrier:
@@ -929,12 +934,13 @@ class NodesBarrier:
         self.local.wait()
 
     def abort(self):
-        """Break this node's barrier, and every node's through the rendezvous."""
-        self.local.abort()
+        """Break every node's barrier through the rendezvous, then this node's, whose abort can
+        block for good (see run_ranks)."""
         try:
             _request(self.addr, f"ABORT {self.run}", min(self.timeout, 10))
         except OSError:
             pass  # best effort: the other nodes then stop at their --timeout
+        self.local.abort()
 
 
 def _share_unique_id(nodes, node_rank, rendezvous, run, timeout):
@@ -983,7 +989,9 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
 
     Returns ``{rank: (status, result)}`` for this node's ranks, with status
     ``ok``, ``unavailable`` (the backend did not come up) or ``error`` (result
-    is the traceback).
+    is the traceback). A rank that dies unreported is marked ``error`` and its
+    barrier is aborted; if that abort is still blocked after ABORT_GRACE_S (the
+    rank died in the barrier), this node's other ranks are killed.
     """
     if nranks % nodes:
         raise ValueError(f"{nranks} ranks do not split evenly over {nodes} nodes")
@@ -1010,22 +1018,47 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
             return barrier
         return NodesBarrier(barrier, rendezvous, run, r == ranks[0], timeout)
 
-    procs = [ctx.Process(target=_worker,
-                         args=(fn, r, nranks, uid, backend, rank_barrier(r), queue, kwargs,
-                               {k: str(v) for k, v in (rank_env(r) if rank_env else {}).items()}))
-             for r in ranks]
-    for p in procs:
+    barriers = {r: rank_barrier(r) for r in ranks}
+    procs = {r: ctx.Process(target=_worker,
+                            args=(fn, r, nranks, uid, backend, barriers[r], queue, kwargs,
+                                  {k: str(v) for k, v in (rank_env(r) if rank_env else {}).items()}))
+             for r in ranks}
+    for p in procs.values():
         p.start()
-    results = {}
+    results, aborts = {}, []
     deadline = time.monotonic() + timeout
-    try:
-        for _ in ranks:
-            rank, status, result = queue.get(timeout=max(0, deadline - time.monotonic()))
+    while len(results) < len(ranks) and time.monotonic() < deadline:
+        # Results are queued before exit, so a rank gone before an empty get died unreported.
+        exited = [r for r in ranks if r not in results and procs[r].exitcode is not None]
+        try:
+            rank, status, result = queue.get(timeout=min(1.0, max(0, deadline - time.monotonic())))
             results[rank] = (status, result)
-    except Exception:  # noqa: BLE001 -- queue.Empty: a rank hung
+            continue
+        except Exception:  # noqa: BLE001 -- queue.Empty
+            pass
+        for r in exited:
+            code = procs[r].exitcode
+            how = f"exited with code {code}"
+            if code < 0:
+                try:
+                    how = f"killed by {signal.Signals(-code).name}"
+                except ValueError:  # a real-time signal has no name
+                    how = f"killed by signal {-code}"
+            results[r] = ("error", f"rank {r}: {how} before reporting a result")
+            # abort() waits, untimed, for every sleeper to wake; a rank dead in wait() never does.
+            aborting = threading.Thread(target=barriers[r].abort, daemon=True)
+            aborting.start()
+            aborts.append((r, aborting, time.monotonic()))
+        # A stuck abort keeps the barrier's lock, so this node's other ranks cannot get past it.
+        stuck = [r for r, t, t0 in aborts if t.is_alive() and time.monotonic() - t0 > ABORT_GRACE_S]
         for r in ranks:
-            results.setdefault(r, ("error", f"rank {r}: no result within {timeout:.0f} s"))
-    for p in procs:
+            if stuck and r not in results:
+                procs[r].kill()
+                results[r] = ("error", f"rank {r}: killed, its barrier is stuck on dead rank "
+                                       f"{stuck[0]}")
+    for r in ranks:
+        results.setdefault(r, ("error", f"rank {r}: no result within {timeout:.0f} s"))
+    for p in procs.values():
         p.join(timeout=10)
         if p.is_alive():
             p.kill()
