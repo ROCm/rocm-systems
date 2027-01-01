@@ -258,8 +258,8 @@ class Device {
   auto dev_copy_internal_to_external_metrics(DevInfoTypes type = DevInfoTypes::kDevGpuMetrics)
       -> AMGpuMetricsPublicLatestTupl_t;
 
-  __attribute__((visibility("hidden"))) static const std::map<DevInfoTypes, const char*>
-      devInfoTypesStrings;
+  __attribute__((
+      visibility("hidden"))) static const std::map<DevInfoTypes, const char*>& devInfoTypesStrings;
   void set_smi_device_id(uint32_t device_id) { m_device_id = device_id; }
   void set_smi_partition_id(uint32_t partition_id) { m_partition_id = partition_id; }
   auto set_smi_dev_info_type(DevInfoTypes type) -> void { m_dev_info_type = type; }

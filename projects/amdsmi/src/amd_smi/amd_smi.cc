@@ -75,30 +75,33 @@ std::mutex myMutex;
 #define SIZE 10
 char proc_id[SIZE] = "\0";
 
-static const std::map<amdsmi_accelerator_partition_type_t, std::string> partition_types_map = {
-    {AMDSMI_ACCELERATOR_PARTITION_SPX, "SPX"}, {AMDSMI_ACCELERATOR_PARTITION_DPX, "DPX"},
-    {AMDSMI_ACCELERATOR_PARTITION_TPX, "TPX"}, {AMDSMI_ACCELERATOR_PARTITION_QPX, "QPX"},
-    {AMDSMI_ACCELERATOR_PARTITION_CPX, "CPX"}, {AMDSMI_ACCELERATOR_PARTITION_MAX, "MAX"},
-};
-static const std::map<amdsmi_accelerator_partition_type_t, rsmi_compute_partition_type_t>
-    accelerator_to_RSMI = {{AMDSMI_ACCELERATOR_PARTITION_SPX, RSMI_COMPUTE_PARTITION_SPX},
-                           {AMDSMI_ACCELERATOR_PARTITION_DPX, RSMI_COMPUTE_PARTITION_DPX},
-                           {AMDSMI_ACCELERATOR_PARTITION_TPX, RSMI_COMPUTE_PARTITION_TPX},
-                           {AMDSMI_ACCELERATOR_PARTITION_QPX, RSMI_COMPUTE_PARTITION_QPX},
-                           {AMDSMI_ACCELERATOR_PARTITION_CPX, RSMI_COMPUTE_PARTITION_CPX}};
-static const std::map<amdsmi_accelerator_partition_resource_type_t, std::string>
-    resource_types_map = {
+static const auto& partition_types_map =
+    *new std::map<amdsmi_accelerator_partition_type_t, std::string>{
+        {AMDSMI_ACCELERATOR_PARTITION_SPX, "SPX"}, {AMDSMI_ACCELERATOR_PARTITION_DPX, "DPX"},
+        {AMDSMI_ACCELERATOR_PARTITION_TPX, "TPX"}, {AMDSMI_ACCELERATOR_PARTITION_QPX, "QPX"},
+        {AMDSMI_ACCELERATOR_PARTITION_CPX, "CPX"}, {AMDSMI_ACCELERATOR_PARTITION_MAX, "MAX"},
+    };
+static const auto& accelerator_to_RSMI =
+    *new std::map<amdsmi_accelerator_partition_type_t, rsmi_compute_partition_type_t>{
+        {AMDSMI_ACCELERATOR_PARTITION_SPX, RSMI_COMPUTE_PARTITION_SPX},
+        {AMDSMI_ACCELERATOR_PARTITION_DPX, RSMI_COMPUTE_PARTITION_DPX},
+        {AMDSMI_ACCELERATOR_PARTITION_TPX, RSMI_COMPUTE_PARTITION_TPX},
+        {AMDSMI_ACCELERATOR_PARTITION_QPX, RSMI_COMPUTE_PARTITION_QPX},
+        {AMDSMI_ACCELERATOR_PARTITION_CPX, RSMI_COMPUTE_PARTITION_CPX}};
+static const auto& resource_types_map =
+    *new std::map<amdsmi_accelerator_partition_resource_type_t, std::string>{
         {AMDSMI_ACCELERATOR_XCC, "XCC"},         {AMDSMI_ACCELERATOR_ENCODER, "ENCODER"},
         {AMDSMI_ACCELERATOR_DECODER, "DECODER"}, {AMDSMI_ACCELERATOR_DMA, "DMA"},
         {AMDSMI_ACCELERATOR_JPEG, "JPEG"},       {AMDSMI_ACCELERATOR_MAX, "MAX"},
-};
+    };
 
-static const std::map<amdsmi_memory_partition_type_t, rsmi_memory_partition_type>
-    nps_amdsmi_to_RSMI = {{AMDSMI_MEMORY_PARTITION_UNKNOWN, RSMI_MEMORY_PARTITION_UNKNOWN},
-                          {AMDSMI_MEMORY_PARTITION_NPS1, RSMI_MEMORY_PARTITION_NPS1},
-                          {AMDSMI_MEMORY_PARTITION_NPS2, RSMI_MEMORY_PARTITION_NPS2},
-                          {AMDSMI_MEMORY_PARTITION_NPS4, RSMI_MEMORY_PARTITION_NPS4},
-                          {AMDSMI_MEMORY_PARTITION_NPS8, RSMI_MEMORY_PARTITION_NPS8}};
+static const auto& nps_amdsmi_to_RSMI =
+    *new std::map<amdsmi_memory_partition_type_t, rsmi_memory_partition_type>{
+        {AMDSMI_MEMORY_PARTITION_UNKNOWN, RSMI_MEMORY_PARTITION_UNKNOWN},
+        {AMDSMI_MEMORY_PARTITION_NPS1, RSMI_MEMORY_PARTITION_NPS1},
+        {AMDSMI_MEMORY_PARTITION_NPS2, RSMI_MEMORY_PARTITION_NPS2},
+        {AMDSMI_MEMORY_PARTITION_NPS4, RSMI_MEMORY_PARTITION_NPS4},
+        {AMDSMI_MEMORY_PARTITION_NPS8, RSMI_MEMORY_PARTITION_NPS8}};
 
 // Switch (not a table) so a missing case warns at compile time when a new block is added.
 #define AMDSMI_BLOCK_CASE(name) \
@@ -606,8 +609,8 @@ amdsmi_status_t amdsmi_get_nic_processor_handles(amdsmi_socket_handle socket_han
 // library does not own.
 namespace {
 std::mutex g_node_mu;
-std::map<std::string, std::unique_ptr<std::string>> g_node_registry;
-std::set<const void*> g_node_registered_pointers;
+auto& g_node_registry = *new std::map<std::string, std::unique_ptr<std::string>>();
+auto& g_node_registered_pointers = *new std::set<const void*>();
 
 bool is_registered_node_handle(amdsmi_node_handle node_handle) {
   if (node_handle == nullptr) {
@@ -1779,7 +1782,7 @@ amdsmi_status_t amdsmi_get_gpu_device_cuid(amdsmi_processor_handle processor_han
 
 // Add a static cache for KFD nodes with initialization flag
 static std::once_flag kfd_nodes_initialized;
-static std::map<uint64_t, std::shared_ptr<amd::smi::KFDNode>> cached_nodes;
+static auto& cached_nodes = *new std::map<uint64_t, std::shared_ptr<amd::smi::KFDNode>>();
 static uint32_t cached_smallest_node_id = std::numeric_limits<uint32_t>::max();
 
 amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle processor_handle,
@@ -3150,7 +3153,7 @@ struct AsicInfoCache {
   std::mutex mtx;
 };
 
-std::unordered_map<std::string, AsicInfoCache> g_asic_info_cache_map;
+auto& g_asic_info_cache_map = *new std::unordered_map<std::string, AsicInfoCache>();
 std::mutex g_asic_info_cache_map_mu;
 static const std::chrono::milliseconds kAsicInfoCacheDuration(
     read_env_ms("AMDSMI_ASIC_INFO_CACHE_MS", 10000));
@@ -6765,7 +6768,7 @@ amdsmi_status_t amdsmi_get_gpu_driver_info(amdsmi_processor_handle processor_han
 
 // rpm is slow to start, so the amdgpu-kmod versions of the running kernel are kept. A failed
 // lookup is asked again after kKmodRetryInterval.
-static KmodVersionCache g_kmod_version_cache{kRpmPath};
+static auto& g_kmod_version_cache = *new KmodVersionCache{kRpmPath};
 
 static std::vector<std::string> amdgpu_kmod_versions(std::string_view release) {
   return g_kmod_version_cache.versions(release);
@@ -7190,12 +7193,13 @@ amdsmi_status_t amdsmi_get_link_topology_nearest(amdsmi_processor_handle process
   return status;
 }
 
-static const std::map<amdsmi_virtualization_mode_t, std::string> virtualization_mode_map = {
-    {AMDSMI_VIRTUALIZATION_MODE_UNKNOWN, "UNKNOWN"},
-    {AMDSMI_VIRTUALIZATION_MODE_BAREMETAL, "BAREMETAL"},
-    {AMDSMI_VIRTUALIZATION_MODE_HOST, "HOST"},
-    {AMDSMI_VIRTUALIZATION_MODE_GUEST, "GUEST"},
-    {AMDSMI_VIRTUALIZATION_MODE_PASSTHROUGH, "PASSTHROUGH"}};
+static const auto& virtualization_mode_map =
+    *new std::map<amdsmi_virtualization_mode_t, std::string>{
+        {AMDSMI_VIRTUALIZATION_MODE_UNKNOWN, "UNKNOWN"},
+        {AMDSMI_VIRTUALIZATION_MODE_BAREMETAL, "BAREMETAL"},
+        {AMDSMI_VIRTUALIZATION_MODE_HOST, "HOST"},
+        {AMDSMI_VIRTUALIZATION_MODE_GUEST, "GUEST"},
+        {AMDSMI_VIRTUALIZATION_MODE_PASSTHROUGH, "PASSTHROUGH"}};
 
 amdsmi_status_t amdsmi_get_gpu_virtualization_mode(amdsmi_processor_handle processor_handle,
                                                    amdsmi_virtualization_mode_t* mode) {

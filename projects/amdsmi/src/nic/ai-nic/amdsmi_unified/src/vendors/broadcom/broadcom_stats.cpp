@@ -4,7 +4,7 @@
 #include "broadcom_stats.h"
 
 // clang-format off
-const StatTable_t kBroadcomStatTable = {
+const StatTable_t& kBroadcomStatTable = *new StatTable_t{
     // Default (23): PFC frames, ring discards, continuous RoCE pause, FEC
     // blocks, per-CoS RX/TX bytes. Verified present on all 4 ports, b20-31.
     {"rx_pfc_frames", StatTier_t::Default},

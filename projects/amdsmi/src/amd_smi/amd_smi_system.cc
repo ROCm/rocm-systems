@@ -43,7 +43,7 @@ AMDSmiSystem& AMDSmiSystem::getInstance() {
   return instance;
 }
 
-const std::map<int, std::string> smi_nic_status_str = {
+static const auto& smi_nic_status_str = *new std::map<int, std::string>{
     {SMI_NIC_STATUS_SUCCESS, "API completed successfully"},
     {SMI_NIC_STATUS_ERROR, "Generic error"},
     {SMI_NIC_STATUS_WRONG_PARAM, "Wrong parameter provided"},

@@ -67,18 +67,18 @@ static const char* kTempSensorTypeEdgeName = "edge";
 static const char* kTempSensorTypeVddgfxName = "vddgfx";
 static const char* kTempSensorTypeVddboardName = "vddboard";
 
-static const std::map<std::string, rsmi_temperature_type_t> kTempSensorNameMap = {
+static const auto& kTempSensorNameMap = *new std::map<std::string, rsmi_temperature_type_t>{
     {kTempSensorTypeMemoryName, RSMI_TEMP_TYPE_MEMORY},
     {kTempSensorTypeJunctionName, RSMI_TEMP_TYPE_JUNCTION},
     {kTempSensorTypeEdgeName, RSMI_TEMP_TYPE_EDGE},
 };
 
-static const std::map<std::string, rsmi_voltage_type_t> kVoltSensorNameMap = {
+static const auto& kVoltSensorNameMap = *new std::map<std::string, rsmi_voltage_type_t>{
     {kTempSensorTypeVddgfxName, RSMI_VOLT_TYPE_VDDGFX},
     {kTempSensorTypeVddboardName, RSMI_VOLT_TYPE_VDDBOARD},
 };
 
-static const std::map<MonitorTypes, const char*> kMonitorNameMap = {
+static const auto& kMonitorNameMap = *new std::map<MonitorTypes, const char*>{
     {kMonName, kMonNameFName},
     {kMonTemp, kMonTempFName},
     {kMonFanSpeed, kMonFanSpeedFName},
@@ -117,7 +117,7 @@ static const std::map<MonitorTypes, const char*> kMonitorNameMap = {
     {kMonVoltLabel, kMonVoltLabelName},
 };
 
-static std::map<MonitorTypes, uint64_t> kMonInfoVarTypeToRSMIVariant = {
+static const auto& kMonInfoVarTypeToRSMIVariant = *new std::map<MonitorTypes, uint64_t>{
     // rsmi_temperature_metric_t
     {kMonTemp, RSMI_TEMP_CURRENT},
     {kMonTempMax, RSMI_TEMP_MAX},
@@ -150,7 +150,7 @@ typedef struct {
   std::vector<MonitorTypes> variants;
 } monitor_depends_t;
 
-static const std::map<const char*, monitor_depends_t> kMonFuncDependsMap = {
+static const auto& kMonFuncDependsMap = *new std::map<const char*, monitor_depends_t>{
     {"rsmi_dev_power_ave_get",
      {
          .mandatory_depends = {kMonPowerAveName},

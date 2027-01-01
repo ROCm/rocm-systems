@@ -73,7 +73,7 @@ enum class UALoeLinkInfo_t : std::uint16_t {
 };
 
 using UALoeLinkInfoMap_t = std::map<UALoeLinkInfo_t, std::string_view>;
-inline const auto UALoeLinkInfoMap = UALoeLinkInfoMap_t{
+inline const auto& UALoeLinkInfoMap = *new UALoeLinkInfoMap_t{
     {UALoeLinkInfo_t::LINK_TYPE, kUALOE_LINK_TYPE},
     {UALoeLinkInfo_t::ACCEL_ID, kUALOE_ACCEL_ID},
     {UALoeLinkInfo_t::BANDWIDTH, kUALOE_BANDWIDTH},

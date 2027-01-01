@@ -106,6 +106,19 @@ jobs:
       - name: Build
         run: cmake --build "$BUILD_DIR" --parallel "$(nproc)"
 
+      # exit() runs destructors that __cxa_atexit registered, while other threads
+      # can still be inside the library. Library globals must never be destroyed.
+      - name: Check for exit-time destructors
+        run: |
+          set -euo pipefail
+          lib=$(find "$BUILD_DIR/src" -name 'libamd_smi.so' -o -name 'libamd_smi.a' | head -n 1)
+          test -n "$lib"
+          if found=$(nm -A --undefined-only "$lib" | grep -w __cxa_atexit); then
+            echo "$found"
+            echo "::error::$lib registers exit-time destructors; allocate these globals once and never free them"
+            exit 1
+          fi
+
       - name: Run unit tests under ASAN
         run: |
           set -euo pipefail
@@ -147,7 +160,7 @@ jobs:
           - sanitizer: undefined
             name: UBSan GPU tests
     container:
-      image: ${{ vars.ASAN_DOCKER_IMAGE || 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' }} # noble, 2026-09-11
+      image: ${{ vars.ASAN_DOCKER_IMAGE || 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' }} # zizmor: ignore[unpinned-images] default is digest-pinned (noble, 2026-09-11)
       # -v: the host's GPU lock directory. The steps below take a flock on files in it
       # (.github/scripts/gpu-state-lock.sh), so jobs from different runners on one host do
       # not use the GPU at the same time. Without the directory, the helper does nothing.

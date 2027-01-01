@@ -54,7 +54,7 @@ enum MonitorTypes {
   kMonInvalid = 0xFFFFFFFF,
 };
 
-const std::map<MonitorTypes, std::string> monitorTypesToString{
+inline const auto& monitorTypesToString = *new std::map<MonitorTypes, std::string>{
     {MonitorTypes::kMonName, "MonitorTypes::kMonName"},
     {MonitorTypes::kMonTemp, "MonitorTypes::kMonTemp"},
     {MonitorTypes::kMonFanSpeed, "MonitorTypes::kMonFanSpeed"},

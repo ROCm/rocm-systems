@@ -209,7 +209,7 @@ std::atomic<pid_t>& GetHelperPid() {
 }
 
 CacheState& GetGlobalCache() {
-  static CacheState instance;
+  static auto& instance = *new CacheState();
   return instance;
 }
 

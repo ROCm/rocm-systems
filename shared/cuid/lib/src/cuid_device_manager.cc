@@ -129,7 +129,8 @@ amdcuid_status_t CuidDeviceManager::shutdown() {
 }
 
 CuidDeviceManager& CuidDeviceManager::instance() {
-  static CuidDeviceManager instance;
+  // Never destroyed: other threads may still use it while the process exits.
+  static CuidDeviceManager& instance = *new CuidDeviceManager();
   return instance;
 }
 

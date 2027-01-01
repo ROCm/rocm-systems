@@ -173,8 +173,8 @@ class Logger {
  private:
   std::ofstream m_File;
   bool m_loggingIsOn = false;
-  LogLevel m_LogLevel;
-  LogType m_LogType;
+  LogLevel m_LogLevel{};
+  LogType m_LogType{};
   std::mutex m_Mutex;
   std::unique_lock<std::mutex> m_Lock{m_Mutex, std::defer_lock};
 

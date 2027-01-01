@@ -24,7 +24,7 @@ using amd::smi::getRSMIStatusString;
 namespace amd::smi {
 
 // Static mapping tables for temperature type conversions
-static const std::map<int, rsmi_temperature_type_t> vr_temp_map = {
+static const auto& vr_temp_map = *new std::map<int, rsmi_temperature_type_t>{
     {AMDGPU_VDDCR_VDD0_TEMP, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_VDD0},
     {AMDGPU_VDDCR_VDD1_TEMP, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_VDD1},
     {AMDGPU_VDDCR_VDD2_TEMP, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_VDD2},
@@ -39,7 +39,7 @@ static const std::map<int, rsmi_temperature_type_t> vr_temp_map = {
     {AMDGPU_VDD_USR_TEMP, RSMI_TEMP_TYPE_GPUBOARD_VDD_USR},
     {AMDGPU_VDDIO_11_E32_TEMP, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_E32}};
 
-static const std::map<int, rsmi_temperature_type_t> node_temp_map = {
+static const auto& node_temp_map = *new std::map<int, rsmi_temperature_type_t>{
     {AMDGPU_RETIMER_X_TEMP, RSMI_TEMP_TYPE_GPUBOARD_NODE_RETIMER_X},
     {AMDGPU_OAM_X_IBC_TEMP, RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_IBC},
     {AMDGPU_OAM_X_IBC_2_TEMP, RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_IBC_2},
@@ -47,7 +47,7 @@ static const std::map<int, rsmi_temperature_type_t> node_temp_map = {
     {AMDGPU_OAM_X_04_HBM_B_VR_TEMP, RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_04_HBM_B_VR},
     {AMDGPU_OAM_X_04_HBM_D_VR_TEMP, RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_04_HBM_D_VR}};
 
-static const std::map<int, rsmi_temperature_type_t> system_temp_map = {
+static const auto& system_temp_map = *new std::map<int, rsmi_temperature_type_t>{
     {AMDGPU_UBB_FPGA_TEMP, RSMI_TEMP_TYPE_BASEBOARD_UBB_FPGA},
     {AMDGPU_UBB_FRONT_TEMP, RSMI_TEMP_TYPE_BASEBOARD_UBB_FRONT},
     {AMDGPU_UBB_BACK_TEMP, RSMI_TEMP_TYPE_BASEBOARD_UBB_BACK},
@@ -102,8 +102,8 @@ struct DynamicBoardTempMetrics {
   std::map<std::uint32_t, int64_t> metric_values{};
 };
 
-static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>
-    dynamic_gpuboard_temp_map = {
+static const auto& dynamic_gpuboard_temp_map =
+    *new std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>{
         {details::AMDGpuMetricAttributeId_t::NODE_TEMP_RETIMER,
          RSMI_TEMP_TYPE_GPUBOARD_NODE_RETIMER_X},
         {details::AMDGpuMetricAttributeId_t::NODE_TEMP_IBC, RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_IBC},
@@ -150,148 +150,132 @@ static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_065_UCIEAM_C,
          RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C},
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDAN_075, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075},
-};
+    };
 
 // VR_TEMP_VDDIO_HBM_B/D also appear in legacy-layout tables but are exposed only through the
 // revisioned support. Kept out of dynamic_gpuboard_temp_map above and consulted separately so
 // RSMI_DISABLE_REVISIONED_BOARD_TEMPS (see get_gpuboard_temp_value_dynamic) turns them off along
 // with the revisioned-only maps below, leaving the sensors in that map unaffected.
-static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>
-    dynamic_gpuboard_temp_new_sensors_map = {
+static const auto& dynamic_gpuboard_temp_new_sensors_map =
+    *new std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>{
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_B,
          RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B},
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_D,
          RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D},
-};
+    };
 
-static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>
-    dynamic_baseboard_temp_map = {
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FPGA,
-         RSMI_TEMP_TYPE_BASEBOARD_UBB_FPGA},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FRONT,
-         RSMI_TEMP_TYPE_BASEBOARD_UBB_FRONT},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_BACK,
-         RSMI_TEMP_TYPE_BASEBOARD_UBB_BACK},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_OAM7,
-         RSMI_TEMP_TYPE_BASEBOARD_UBB_OAM7},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_IBC, RSMI_TEMP_TYPE_BASEBOARD_UBB_IBC},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_UFPGA,
-         RSMI_TEMP_TYPE_BASEBOARD_UBB_UFPGA},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_OAM1,
-         RSMI_TEMP_TYPE_BASEBOARD_UBB_OAM1},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_0_1_HSC,
-         RSMI_TEMP_TYPE_BASEBOARD_OAM_0_1_HSC},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_2_3_HSC,
-         RSMI_TEMP_TYPE_BASEBOARD_OAM_2_3_HSC},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_4_5_HSC,
-         RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_HSC},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_6_7_HSC,
-         RSMI_TEMP_TYPE_BASEBOARD_OAM_6_7_HSC},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FPGA_0V72_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_UBB_FPGA_0V72_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FPGA_3V3_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_UBB_FPGA_3V3_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_0_1_2_3_1V2_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_RETIMER_0_1_2_3_1V2_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_4_5_6_7_1V2_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_6_7_1V2_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_0_1_0V9_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_RETIMER_0_1_0V9_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_4_5_0V9_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_0V9_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_2_3_0V9_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_RETIMER_2_3_0V9_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_6_7_0V9_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_RETIMER_6_7_0V9_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_0_1_2_3_3V3_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_OAM_0_1_2_3_3V3_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_4_5_6_7_3V3_VR,
-         RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_6_7_3V3_VR},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_IBC_HSC, RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC},
-        {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_IBC, RSMI_TEMP_TYPE_BASEBOARD_IBC},
+static const auto& dynamic_baseboard_temp_map = *new std::map<details::AMDGpuMetricAttributeId_t,
+                                                              rsmi_temperature_type_t>{
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FPGA, RSMI_TEMP_TYPE_BASEBOARD_UBB_FPGA},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FRONT, RSMI_TEMP_TYPE_BASEBOARD_UBB_FRONT},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_BACK, RSMI_TEMP_TYPE_BASEBOARD_UBB_BACK},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_OAM7, RSMI_TEMP_TYPE_BASEBOARD_UBB_OAM7},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_IBC, RSMI_TEMP_TYPE_BASEBOARD_UBB_IBC},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_UFPGA, RSMI_TEMP_TYPE_BASEBOARD_UBB_UFPGA},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_OAM1, RSMI_TEMP_TYPE_BASEBOARD_UBB_OAM1},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_0_1_HSC,
+     RSMI_TEMP_TYPE_BASEBOARD_OAM_0_1_HSC},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_2_3_HSC,
+     RSMI_TEMP_TYPE_BASEBOARD_OAM_2_3_HSC},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_4_5_HSC,
+     RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_HSC},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_6_7_HSC,
+     RSMI_TEMP_TYPE_BASEBOARD_OAM_6_7_HSC},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FPGA_0V72_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_UBB_FPGA_0V72_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FPGA_3V3_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_UBB_FPGA_3V3_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_0_1_2_3_1V2_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_RETIMER_0_1_2_3_1V2_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_4_5_6_7_1V2_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_6_7_1V2_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_0_1_0V9_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_RETIMER_0_1_0V9_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_4_5_0V9_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_0V9_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_2_3_0V9_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_RETIMER_2_3_0V9_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_RETIMER_6_7_0V9_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_RETIMER_6_7_0V9_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_0_1_2_3_3V3_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_OAM_0_1_2_3_3V3_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_OAM_4_5_6_7_3V3_VR,
+     RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_6_7_3V3_VR},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_IBC_HSC, RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC},
+    {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_IBC, RSMI_TEMP_TYPE_BASEBOARD_IBC},
 };
 
 // Tables for the RevisionedBoardTempAttrId_t layout. The attribute IDs after NODE_ID differ from
 // the tables above, so each layout is looked up in its own table.
-static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
-    revisioned_gpuboard_temp_map = {
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC1, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC2, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC3, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_POL,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_POL},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_B_POL,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_D_POL,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_54V_FUSE,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_0,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_1,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_2,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_3,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_4,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_5,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_6,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_7,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_8,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_9,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_0,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_1,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_2,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_3,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3},
-        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_FPGA_TEMP, RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_SOCIO_A, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_SOCIO_A},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_SOCIO_C, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_SOCIO_C},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_X0, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_X1, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X1},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_HBM_B, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_HBM_D, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_04_HBM_B,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_B},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_04_HBM_D,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_D},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_HBM_B, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_B},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_HBM_D, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_HBM_B,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_HBM_B},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_HBM_D,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_HBM_D},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_11_GTA_A,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_GTA_A},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_11_GTA_C,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_GTA_C},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075_GTA_A,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075_GTA_A},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075_GTA_C,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075_GTA_C},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_UCIE,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_UCIE},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAA,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAA},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAM_A,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_A},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAM_C,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C},
-        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075},
+static const auto& revisioned_gpuboard_temp_map = *new std::map<RevisionedBoardTempAttrId_t,
+                                                                rsmi_temperature_type_t>{
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC1, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC2, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC3, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_POL,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_POL},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_B_POL,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_D_POL,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_54V_FUSE, RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_0,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_1,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_2,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_3,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_4,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_5,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_6,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_7,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_8,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_9,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_0,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_1,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_2,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_3,
+     RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3},
+    {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_FPGA_TEMP, RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_SOCIO_A, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_SOCIO_A},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_SOCIO_C, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_SOCIO_C},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_X0, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_X1, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X1},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_HBM_B, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_HBM_D, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_04_HBM_B, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_B},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_04_HBM_D, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_D},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_HBM_B, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_B},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_HBM_D, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_HBM_B, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_HBM_B},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_HBM_D, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_HBM_D},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_11_GTA_A, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_GTA_A},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_11_GTA_C, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_GTA_C},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075_GTA_A, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075_GTA_A},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075_GTA_C, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075_GTA_C},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_UCIE, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_UCIE},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAA,
+     RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAA},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAM_A,
+     RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_A},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAM_C,
+     RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C},
+    {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075},
 };
 
-static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
-    revisioned_baseboard_temp_map = {
+static const auto& revisioned_baseboard_temp_map =
+    *new std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>{
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_1,
          RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1},
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_2,
@@ -302,7 +286,7 @@ static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
          RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4},
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_FPGA_DX,
          RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX},
-};
+    };
 
 static bool read_dynamic_scalar_value(const std::byte* data,
                                       details::AMDGpuMetricAttributeType_t attr_type,
@@ -865,7 +849,7 @@ static bool RevisionedBoardTempsDisabled() {
 // variable is set, not just once.
 static void WarnBoardTempsDisabledByEnv(const std::string& filename) {
   static std::mutex warned_files_mutex;
-  static std::unordered_set<std::string> warned_files;
+  static auto& warned_files = *new std::unordered_set<std::string>();
 
   std::lock_guard<std::mutex> lock(warned_files_mutex);
   if (!warned_files.insert(filename).second) {
@@ -888,7 +872,7 @@ static void WarnBoardTempsDisabledByEnv(const std::string& filename) {
 // log on every poll instead of leaving a trace for the rare misread.
 static void WarnBoardTempLayoutAssumed(const std::string& filename, const char* assumed_layout) {
   static std::mutex warned_files_mutex;
-  static std::unordered_set<std::string> warned_files;
+  static auto& warned_files = *new std::unordered_set<std::string>();
 
   std::lock_guard<std::mutex> lock(warned_files_mutex);
   if (!warned_files.insert(filename).second) {

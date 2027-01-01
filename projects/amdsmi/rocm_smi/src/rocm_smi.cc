@@ -49,12 +49,12 @@ static const uint32_t kMaxOverdriveLevel = 20;
 // Energy counter unit: 2^-16 joules, expressed in microjoules per count.
 static const float kEnergyCounterResolution = 15.2587890625F;
 
-static const std::map<rsmi_clk_type_t, std::string> kClkStateMap = {
+static const auto& kClkStateMap = *new std::map<rsmi_clk_type_t, std::string>{
     {RSMI_CLK_TYPE_SYS, "SCLK"},   {RSMI_CLK_TYPE_DF, "DFCLK"}, {RSMI_CLK_TYPE_DCEF, "DCEFCLK"},
     {RSMI_CLK_TYPE_SOC, "SOCCLK"}, {RSMI_CLK_TYPE_MEM, "MCLK"}, {RSMI_CLK_TYPE_PCIE, "PCIECLK"},
 };
 
-static const std::map<rsmi_clk_type_t, amd::smi::DevInfoTypes> kClkTypeMap = {
+static const auto& kClkTypeMap = *new std::map<rsmi_clk_type_t, amd::smi::DevInfoTypes>{
     {RSMI_CLK_TYPE_SYS, amd::smi::kDevGPUSClk}, {RSMI_CLK_TYPE_MEM, amd::smi::kDevGPUMClk},
     {RSMI_CLK_TYPE_DF, amd::smi::kDevFClk},     {RSMI_CLK_TYPE_DCEF, amd::smi::kDevDCEFClk},
     {RSMI_CLK_TYPE_SOC, amd::smi::kDevSOCClk},
@@ -577,16 +577,18 @@ rsmi_status_t rsmi_dev_ecc_enabled_get(uint32_t dv_ind, uint64_t* enabled_blks) 
   CATCH
 }
 
-static const std::map<std::string, rsmi_ras_err_state_t> kRocmSMIStateMap = {
-    {"none", RSMI_RAS_ERR_STATE_NONE},
-    {"disabled", RSMI_RAS_ERR_STATE_DISABLED},
-    {"parity", RSMI_RAS_ERR_STATE_PARITY},
-    {"single_correctable", RSMI_RAS_ERR_STATE_SING_C},
-    {"multi_uncorrectable", RSMI_RAS_ERR_STATE_MULT_UC},
-    {"poison", RSMI_RAS_ERR_STATE_POISON},
-    {"off", RSMI_RAS_ERR_STATE_DISABLED},
-    {"on", RSMI_RAS_ERR_STATE_ENABLED},
-};
+// Unused, so `used` keeps the reference: LeakSanitizer then sees the table as reachable.
+__attribute__((used)) static const auto& kRocmSMIStateMap =
+    *new std::map<std::string, rsmi_ras_err_state_t>{
+        {"none", RSMI_RAS_ERR_STATE_NONE},
+        {"disabled", RSMI_RAS_ERR_STATE_DISABLED},
+        {"parity", RSMI_RAS_ERR_STATE_PARITY},
+        {"single_correctable", RSMI_RAS_ERR_STATE_SING_C},
+        {"multi_uncorrectable", RSMI_RAS_ERR_STATE_MULT_UC},
+        {"poison", RSMI_RAS_ERR_STATE_POISON},
+        {"off", RSMI_RAS_ERR_STATE_DISABLED},
+        {"on", RSMI_RAS_ERR_STATE_ENABLED},
+    };
 static_assert(RSMI_RAS_ERR_STATE_LAST == RSMI_RAS_ERR_STATE_ENABLED,
               "rsmi_gpu_block_t and/or above name map need to be updated"
               " and then this assert");
@@ -1976,7 +1978,7 @@ rsmi_status_t rsmi_dev_firmware_version_get(uint32_t dv_ind, rsmi_fw_block_t blo
 
   amd::smi::DevInfoTypes dev_type;
 
-  static const std::map<rsmi_fw_block_t, amd::smi::DevInfoTypes> kFWBlockTypeMap = {
+  static const auto& kFWBlockTypeMap = *new std::map<rsmi_fw_block_t, amd::smi::DevInfoTypes>{
       {RSMI_FW_BLOCK_ASD, amd::smi::kDevFwVersionAsd},
       {RSMI_FW_BLOCK_CE, amd::smi::kDevFwVersionCe},
       {RSMI_FW_BLOCK_DMCU, amd::smi::kDevFwVersionDmcu},
@@ -2470,46 +2472,49 @@ rsmi_status_t rsmi_dev_soc_pstate_set(uint32_t dv_ind, uint32_t policy_id) {
   CATCH
 }
 
-static std::vector<std::string> pci_name_files = {"/usr/share/misc/pci.ids",
-                                                  "/usr/share/hwdata/pci.ids", "/usr/share/pci.ids",
-                                                  "/var/lib/pciutils/pci.ids"};
+static constexpr const char* pci_name_files[] = {"/usr/share/misc/pci.ids",
+                                                 "/usr/share/hwdata/pci.ids", "/usr/share/pci.ids",
+                                                 "/var/lib/pciutils/pci.ids"};
 
 enum eNameStrType { NAME_STR_VENDOR = 0, NAME_STR_DEVICE, NAME_STR_SUBSYS };
 
-static const std::map<std::string, rsmi_compute_partition_type_t>
-    mapStringToRSMIComputePartitionTypes{{"CPX", RSMI_COMPUTE_PARTITION_CPX},
-                                         {"SPX", RSMI_COMPUTE_PARTITION_SPX},
-                                         {"DPX", RSMI_COMPUTE_PARTITION_DPX},
-                                         {"TPX", RSMI_COMPUTE_PARTITION_TPX},
-                                         {"QPX", RSMI_COMPUTE_PARTITION_QPX}};
+static const auto& mapStringToRSMIComputePartitionTypes =
+    *new std::map<std::string, rsmi_compute_partition_type_t>{{"CPX", RSMI_COMPUTE_PARTITION_CPX},
+                                                              {"SPX", RSMI_COMPUTE_PARTITION_SPX},
+                                                              {"DPX", RSMI_COMPUTE_PARTITION_DPX},
+                                                              {"TPX", RSMI_COMPUTE_PARTITION_TPX},
+                                                              {"QPX", RSMI_COMPUTE_PARTITION_QPX}};
 
-static const std::map<rsmi_compute_partition_type_t, std::string>
-    mapRSMIToStringComputePartitionTypes{
+static const auto& mapRSMIToStringComputePartitionTypes =
+    *new std::map<rsmi_compute_partition_type_t, std::string>{
         {RSMI_COMPUTE_PARTITION_INVALID, "UNKNOWN"}, {RSMI_COMPUTE_PARTITION_CPX, "CPX"},
         {RSMI_COMPUTE_PARTITION_SPX, "SPX"},         {RSMI_COMPUTE_PARTITION_DPX, "DPX"},
         {RSMI_COMPUTE_PARTITION_TPX, "TPX"},         {RSMI_COMPUTE_PARTITION_QPX, "QPX"}};
 
-static const std::map<std::string, rsmi_compute_partition_mem_alloc_mode_t>
-    mapStringToRSMIMemAllocModeTypes{{"CAPPING", RSMI_COMPUTE_PARTITION_MEM_ALLOC_CAPPING},
-                                     {"ALL", RSMI_COMPUTE_PARTITION_MEM_ALLOC_ALL}};
+static const auto& mapStringToRSMIMemAllocModeTypes =
+    *new std::map<std::string, rsmi_compute_partition_mem_alloc_mode_t>{
+        {"CAPPING", RSMI_COMPUTE_PARTITION_MEM_ALLOC_CAPPING},
+        {"ALL", RSMI_COMPUTE_PARTITION_MEM_ALLOC_ALL}};
 
-static const std::map<rsmi_compute_partition_mem_alloc_mode_t, std::string>
-    mapRSMIToStringMemAllocModeTypes{{RSMI_COMPUTE_PARTITION_MEM_ALLOC_INVALID, "UNKNOWN"},
-                                     {RSMI_COMPUTE_PARTITION_MEM_ALLOC_CAPPING, "CAPPING"},
-                                     {RSMI_COMPUTE_PARTITION_MEM_ALLOC_ALL, "ALL"}};
+static const auto& mapRSMIToStringMemAllocModeTypes =
+    *new std::map<rsmi_compute_partition_mem_alloc_mode_t, std::string>{
+        {RSMI_COMPUTE_PARTITION_MEM_ALLOC_INVALID, "UNKNOWN"},
+        {RSMI_COMPUTE_PARTITION_MEM_ALLOC_CAPPING, "CAPPING"},
+        {RSMI_COMPUTE_PARTITION_MEM_ALLOC_ALL, "ALL"}};
 
-static const std::map<rsmi_memory_partition_type_t, std::string>
-    mapRSMIToStringMemoryPartitionTypes{{RSMI_MEMORY_PARTITION_UNKNOWN, "UNKNOWN"},
-                                        {RSMI_MEMORY_PARTITION_NPS1, "NPS1"},
-                                        {RSMI_MEMORY_PARTITION_NPS2, "NPS2"},
-                                        {RSMI_MEMORY_PARTITION_NPS4, "NPS4"},
-                                        {RSMI_MEMORY_PARTITION_NPS8, "NPS8"}};
+static const auto& mapRSMIToStringMemoryPartitionTypes =
+    *new std::map<rsmi_memory_partition_type_t, std::string>{
+        {RSMI_MEMORY_PARTITION_UNKNOWN, "UNKNOWN"},
+        {RSMI_MEMORY_PARTITION_NPS1, "NPS1"},
+        {RSMI_MEMORY_PARTITION_NPS2, "NPS2"},
+        {RSMI_MEMORY_PARTITION_NPS4, "NPS4"},
+        {RSMI_MEMORY_PARTITION_NPS8, "NPS8"}};
 
-static const std::map<std::string, rsmi_memory_partition_type_t> mapStringToMemoryPartitionTypes{
-    {"NPS1", RSMI_MEMORY_PARTITION_NPS1},
-    {"NPS2", RSMI_MEMORY_PARTITION_NPS2},
-    {"NPS4", RSMI_MEMORY_PARTITION_NPS4},
-    {"NPS8", RSMI_MEMORY_PARTITION_NPS8}};
+static const auto& mapStringToMemoryPartitionTypes =
+    *new std::map<std::string, rsmi_memory_partition_type_t>{{"NPS1", RSMI_MEMORY_PARTITION_NPS1},
+                                                             {"NPS2", RSMI_MEMORY_PARTITION_NPS2},
+                                                             {"NPS4", RSMI_MEMORY_PARTITION_NPS4},
+                                                             {"NPS8", RSMI_MEMORY_PARTITION_NPS8}};
 
 static std::string get_id_name_str_from_line(uint64_t id, std::string ln,
                                              std::istringstream* ln_str) {
@@ -3581,22 +3586,23 @@ rsmi_status_t rsmi_dev_temp_metric_get(uint32_t dv_ind, uint32_t sensor_type,
     return ret;
   }
 
-  static const std::map<rsmi_temperature_metric_t, amd::smi::MonitorTypes> kMetricTypeMap = {
-      {RSMI_TEMP_CURRENT, amd::smi::kMonTemp},
-      {RSMI_TEMP_MAX, amd::smi::kMonTempMax},
-      {RSMI_TEMP_MIN, amd::smi::kMonTempMin},
-      {RSMI_TEMP_MAX_HYST, amd::smi::kMonTempMaxHyst},
-      {RSMI_TEMP_MIN_HYST, amd::smi::kMonTempMinHyst},
-      {RSMI_TEMP_CRITICAL, amd::smi::kMonTempCritical},
-      {RSMI_TEMP_CRITICAL_HYST, amd::smi::kMonTempCriticalHyst},
-      {RSMI_TEMP_EMERGENCY, amd::smi::kMonTempEmergency},
-      {RSMI_TEMP_EMERGENCY_HYST, amd::smi::kMonTempEmergencyHyst},
-      {RSMI_TEMP_CRIT_MIN, amd::smi::kMonTempCritMin},
-      {RSMI_TEMP_CRIT_MIN_HYST, amd::smi::kMonTempCritMinHyst},
-      {RSMI_TEMP_OFFSET, amd::smi::kMonTempOffset},
-      {RSMI_TEMP_LOWEST, amd::smi::kMonTempLowest},
-      {RSMI_TEMP_HIGHEST, amd::smi::kMonTempHighest},
-  };
+  static const auto& kMetricTypeMap =
+      *new std::map<rsmi_temperature_metric_t, amd::smi::MonitorTypes>{
+          {RSMI_TEMP_CURRENT, amd::smi::kMonTemp},
+          {RSMI_TEMP_MAX, amd::smi::kMonTempMax},
+          {RSMI_TEMP_MIN, amd::smi::kMonTempMin},
+          {RSMI_TEMP_MAX_HYST, amd::smi::kMonTempMaxHyst},
+          {RSMI_TEMP_MIN_HYST, amd::smi::kMonTempMinHyst},
+          {RSMI_TEMP_CRITICAL, amd::smi::kMonTempCritical},
+          {RSMI_TEMP_CRITICAL_HYST, amd::smi::kMonTempCriticalHyst},
+          {RSMI_TEMP_EMERGENCY, amd::smi::kMonTempEmergency},
+          {RSMI_TEMP_EMERGENCY_HYST, amd::smi::kMonTempEmergencyHyst},
+          {RSMI_TEMP_CRIT_MIN, amd::smi::kMonTempCritMin},
+          {RSMI_TEMP_CRIT_MIN_HYST, amd::smi::kMonTempCritMinHyst},
+          {RSMI_TEMP_OFFSET, amd::smi::kMonTempOffset},
+          {RSMI_TEMP_LOWEST, amd::smi::kMonTempLowest},
+          {RSMI_TEMP_HIGHEST, amd::smi::kMonTempHighest},
+      };
 
   const auto mon_type_it = kMetricTypeMap.find(metric);
   if (mon_type_it != kMetricTypeMap.end()) {

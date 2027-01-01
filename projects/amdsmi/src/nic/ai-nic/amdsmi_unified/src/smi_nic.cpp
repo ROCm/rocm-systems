@@ -388,7 +388,7 @@ namespace {
 
 // The libibverbs MTU query; a test replaces it through smi_nic_set_port_mtu_query_for_testing().
 auto& port_mtu_query() {
-  static auto query = PortMtuQuery_t{smi_ibverbs::query_port_mtu};
+  static auto& query = *new PortMtuQuery_t{smi_ibverbs::query_port_mtu};
   return query;
 }
 
@@ -476,7 +476,7 @@ std::optional<uint16_t> SmiInfiniBandPort::active_mtu() const {
 
 namespace {
 // hw_counters/lifespan is the kernel's stats refresh interval (ms), not a counter.
-const std::string kHwCountersLifespanFile = "lifespan";
+constexpr const char* kHwCountersLifespanFile = "lifespan";
 }  // namespace
 
 void SmiInfiniBandPort::collect_hw_counters() const {

@@ -3542,6 +3542,10 @@ typedef struct {
  *  sockets with either AMD GPUS or CPUS.
  *  Both AMDSMI_INIT_AMD_GPUS and AMDSMI_INIT_AMD_CPUS flags are supported.
  *
+ *  @note With the static library, do not call ::amdsmi_init from a constructor of a global
+ *  or static object, or from any other code that runs before main(): the library's own
+ *  global data may not be initialized yet. Call it from main() or later.
+ *
  *  @param[in] init_flags Bit flags that tell SMI how to initialize. Values of
  *  ::amdsmi_init_flags_t may be OR'd together and passed through @p init_flags
  *  to modify how AMDSMI initializes.
