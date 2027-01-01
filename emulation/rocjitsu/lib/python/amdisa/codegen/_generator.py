@@ -391,7 +391,16 @@ class _ImplOutputs:
 # These VOP3 instructions select each source half and preserve the other
 # destination half, including on GFX9 and GFX10.
 _PRESERVING_VOP3_OPSEL = frozenset(
-    {'V_MAD_I16', 'V_MAD_U16', 'V_MAD_F16', 'V_FMA_F16', 'V_DIV_FIXUP_F16'}
+    {
+        'V_ASHR_PK_I8_I32',
+        'V_ASHR_PK_U8_I32',
+        'V_BITOP3_B16',
+        'V_DIV_FIXUP_F16',
+        'V_FMA_F16',
+        'V_MAD_F16',
+        'V_MAD_I16',
+        'V_MAD_U16',
+    }
 )
 _LEGACY_F16_VOP3_OPSEL = frozenset(
     {'V_MAD_LEGACY_F16', 'V_FMA_LEGACY_F16', 'V_DIV_FIXUP_LEGACY_F16'}

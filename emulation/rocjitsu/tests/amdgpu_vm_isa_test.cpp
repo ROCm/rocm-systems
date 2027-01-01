@@ -13,6 +13,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand_types.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/vm/rj_vm.h"
 
@@ -2726,6 +2727,177 @@ TEST(DsTransposeTest, ReadB64TrB16_LaneLayout) {
                                                tr_b16_halfword_value(source_base + 12, halfword));
     EXPECT_EQ(wf.vgpr(VDST, lane), expected_lo) << "lane " << lane << " v" << VDST;
     EXPECT_EQ(wf.vgpr(VDST + 1, lane), expected_hi) << "lane " << lane << " v" << (VDST + 1);
+  }
+}
+
+// Replay all eight MI350X (gfx950) Wave-8 DS transpose cases against the
+// 2048-byte silicon reference buffer lds[k] = ((k * 37 + 11) & 0xff) ^ (k >> 3):
+// DS_READ_B64_TR_B{4,8,16} at stride 8 and stride 16, plus DS_READ_B96_TR_B6
+// at stride 12 (verifying 16-byte LDS address alignment masking & ~0xf) and stride 16.
+TEST(DsTransposeTest, Cdna4SiliconWave8ReferenceAndB96AlignmentMask) {
+  constexpr uint32_t WAVE_SIZE = 64;
+  constexpr uint32_t LDS_BYTES = 2048;
+  constexpr uint32_t VDST = 4;
+  constexpr uint32_t TID_REG = 0;
+  constexpr uint32_t ADDR_REG = 1;
+  constexpr uint32_t TMP_REG = 2;
+
+  std::array<uint8_t, LDS_BYTES> lds_ref{};
+  for (uint32_t k = 0; k < LDS_BYTES; ++k) {
+    lds_ref[k] = static_cast<uint8_t>(((k * 37u + 11u) & 0xffu) ^ (k >> 3));
+  }
+  auto read_ref_u32 = [&](uint32_t offset) -> uint32_t {
+    return static_cast<uint32_t>(lds_ref[offset]) |
+           (static_cast<uint32_t>(lds_ref[offset + 1]) << 8) |
+           (static_cast<uint32_t>(lds_ref[offset + 2]) << 16) |
+           (static_cast<uint32_t>(lds_ref[offset + 3]) << 24);
+  };
+
+  struct Case {
+    const char *label;
+    uint16_t opcode;
+    amdgpu::TransposeKind kind;
+    uint32_t dwords;
+    uint32_t stride;
+    std::array<uint32_t, 3> lane0_hw;
+    std::array<uint32_t, 3> lane1_hw;
+  };
+  const std::array<Case, 8> cases{{
+      {"b64_tr_b4_stride8",
+       cdna4::kDsReadB64TrB4Ds,
+       amdgpu::TransposeKind::CDNA4_TR_B4,
+       2,
+       8,
+       {0x4d6f092bU, 0xc5e781a3U, 0U},
+       {0x2fda8530U, 0x631ec974U, 0U}},
+      {"b64_tr_b8_stride8",
+       cdna4::kDsReadB64TrB8Ds,
+       amdgpu::TransposeKind::B64_TR_B8,
+       2,
+       8,
+       {0xfdaf590bU, 0x35e79143U, 0U},
+       {0x26d48230U, 0x6e1cca78U, 0U}},
+      {"b64_tr_b16_stride8",
+       cdna4::kDsReadB64TrB16Ds,
+       amdgpu::TransposeKind::B64_TR_B16,
+       2,
+       8,
+       {0xd4af300bU, 0x1ce77843U, 0U},
+       {0x1ef17a55U, 0x5639b29dU, 0U}},
+      {"b64_tr_b4_stride16",
+       cdna4::kDsReadB64TrB4Ds,
+       amdgpu::TransposeKind::CDNA4_TR_B4,
+       2,
+       16,
+       {0x5713df9bU, 0x5713df9bU, 0U},
+       {0x3e94fa50U, 0xa70d63c9U, 0U}},
+      {"b64_tr_b8_stride16",
+       cdna4::kDsReadB64TrB8Ds,
+       amdgpu::TransposeKind::B64_TR_B8,
+       2,
+       16,
+       {0xe743af0bU, 0x77d33f9bU, 0U},
+       {0x1c78d430U, 0x8ce844a0U, 0U}},
+      {"b64_tr_b16_stride16",
+       cdna4::kDsReadB64TrB16Ds,
+       amdgpu::TransposeKind::B64_TR_B16,
+       2,
+       16,
+       {0x7843300bU, 0xe8d3a09bU, 0U},
+       {0xb29d7a55U, 0x220deac5U, 0U}},
+      {"b96_tr_b6_stride12_masked16",
+       cdna4::kDsReadB96TrB6Ds,
+       amdgpu::TransposeKind::CDNA4_TR_B6,
+       3,
+       12,
+       {0x7dbd92cbU, 0x59e7443fU, 0xb7f2496fU},
+       {0xdb489000U, 0x8cf3aa16U, 0x6502cb0bU}},
+      {"b96_tr_b6_stride16",
+       cdna4::kDsReadB96TrB6Ds,
+       amdgpu::TransposeKind::CDNA4_TR_B6,
+       3,
+       16,
+       {0x43f6f64bU, 0xf25bd674U, 0x977053b7U},
+       {0xa16d2240U, 0x02c2e33aU, 0xeb1a2365U}},
+  }};
+
+  for (const auto &tc : cases) {
+    SCOPED_TRACE(tc.label);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("cdna4", 1, 10));
+    auto *snap = f.capture_halts();
+
+    const auto add_tid = cdna4::build_vop2(
+        cdna4::kVAddU32Vop2,
+        {.src0 = cdna4::OPR_SRC_VGPR_MIN + TID_REG, .vsrc1 = TID_REG, .vdst = ADDR_REG});
+    const auto double_addr = cdna4::build_vop2(
+        cdna4::kVAddU32Vop2,
+        {.src0 = cdna4::OPR_SRC_VGPR_MIN + ADDR_REG, .vsrc1 = ADDR_REG, .vdst = ADDR_REG});
+    const auto double_to_tmp = cdna4::build_vop2(
+        cdna4::kVAddU32Vop2,
+        {.src0 = cdna4::OPR_SRC_VGPR_MIN + ADDR_REG, .vsrc1 = ADDR_REG, .vdst = TMP_REG});
+    const auto add_tmp = cdna4::build_vop2(
+        cdna4::kVAddU32Vop2,
+        {.src0 = cdna4::OPR_SRC_VGPR_MIN + ADDR_REG, .vsrc1 = TMP_REG, .vdst = ADDR_REG});
+    const auto transpose = cdna4::build_ds(tc.opcode, {.addr = ADDR_REG, .vdst = VDST});
+    const auto wait = cdna4::build_sopp(cdna4::kSWaitcntSopp);
+    const auto end = cdna4::build_sopp(cdna4::kSEndpgmSopp);
+
+    std::vector<uint32_t> code = {add_tid[0], double_addr[0]}; // v1 = 4 * tid
+    if (tc.stride == 8) {
+      code.push_back(double_addr[0]);
+    } else if (tc.stride == 16) {
+      code.push_back(double_addr[0]);
+      code.push_back(double_addr[0]);
+    } else {
+      ASSERT_EQ(tc.stride, 12u);
+      code.push_back(double_to_tmp[0]);
+      code.push_back(add_tmp[0]);
+    }
+    code.insert(code.end(), {transpose[0], transpose[1], wait[0], end[0]});
+
+    uint64_t ko = f.write_kernel(0x1000, code.data(), code.size() * sizeof(uint32_t), /*sgprs=*/104,
+                                 /*vgprs=*/256, /*user_sgprs=*/2,
+                                 /*group_segment_fixed_size=*/LDS_BYTES, /*wgp_mode=*/false,
+                                 /*enable_vgpr_workitem_id=*/1);
+
+    auto *cu = f.cu();
+    for (uint32_t offset = 0; offset < LDS_BYTES; offset += 4) {
+      cu->lds().write32(offset, read_ref_u32(offset));
+    }
+
+    test::AqlQueue queue(f.mem(), f.cp());
+    queue.dispatch(ko, /*grid_size_x=*/WAVE_SIZE, /*workgroup_size_x=*/WAVE_SIZE);
+    f.engine->run();
+
+    ASSERT_EQ(snap->snapshots().size(), 1u);
+    const auto &wf = snap->snapshots().front();
+
+    for (uint32_t d = 0; d < tc.dwords; ++d) {
+      EXPECT_EQ(wf.vgpr(VDST + d, 0), tc.lane0_hw[d]) << "lane 0 dword " << d;
+      EXPECT_EQ(wf.vgpr(VDST + d, 1), tc.lane1_hw[d]) << "lane 1 dword " << d;
+    }
+
+    amdgpu::VectorMemState ref_state{amdgpu::LOCAL_MEM};
+    ref_state.wf_size = WAVE_SIZE;
+    ref_state.num_elems = tc.dwords;
+    ref_state.transpose = static_cast<uint8_t>(tc.kind);
+    ref_state.response_data.resize(WAVE_SIZE * tc.dwords * 4);
+    for (uint32_t lane = 0; lane < WAVE_SIZE; ++lane) {
+      const uint32_t addr = tc.kind == amdgpu::TransposeKind::CDNA4_TR_B6
+                                ? (lane * tc.stride) & ~0xfu
+                                : lane * tc.stride;
+      std::memcpy(ref_state.response_data.data() + lane * tc.dwords * 4, lds_ref.data() + addr,
+                  tc.dwords * 4);
+    }
+    amdgpu::transpose_response(ref_state);
+    for (uint32_t lane = 0; lane < WAVE_SIZE; ++lane) {
+      for (uint32_t d = 0; d < tc.dwords; ++d) {
+        uint32_t expected = 0;
+        std::memcpy(&expected, ref_state.response_data.data() + (lane * tc.dwords + d) * 4, 4);
+        EXPECT_EQ(wf.vgpr(VDST + d, lane), expected) << "lane " << lane << " dword " << d;
+      }
+    }
   }
 }
 

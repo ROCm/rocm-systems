@@ -2649,7 +2649,12 @@ void VLshlAddU64Vop3::execute_impl(amdgpu::Wavefront &wf) {
 void VBitop3B16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t modifiers = (inst_.omod << 6) | (inst_.abs << 3) | inst_.neg;
   modifiers |= inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u;
-  amdgpu::arith::execute_integer16<3, true>(
+  const uint32_t opsel = amdgpu::vop3_opsel(inst_);
+  modifiers |= ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
+               ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+               ((opsel & 4) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0u) |
+               ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
+  amdgpu::arith::execute_integer16<3>(
       wf, rj_internal_arith_v_bitop3_b16_w32, rj_internal_arith_v_bitop3_b16_w64,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1, &src2);
 }
@@ -3690,7 +3695,7 @@ void VCvtScalef32Pk32Bf16Bf6Vop3::execute_impl(amdgpu::Wavefront &wf) {
 void VAshrPkI8I32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
   const uint64_t modifiers = (opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u;
-  amdgpu::arith::execute_integer16<3, true, true>(
+  amdgpu::arith::execute_integer16<3, false, true>(
       wf, rj_internal_arith_v_ashr_pk_i8_i32_w32, rj_internal_arith_v_ashr_pk_i8_i32_w64,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1, &src2);
 }
@@ -3698,7 +3703,7 @@ void VAshrPkI8I32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 void VAshrPkU8I32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
   const uint64_t modifiers = (opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u;
-  amdgpu::arith::execute_integer16<3, true, true>(
+  amdgpu::arith::execute_integer16<3, false, true>(
       wf, rj_internal_arith_v_ashr_pk_u8_i32_w32, rj_internal_arith_v_ashr_pk_u8_i32_w64,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1, &src2);
 }

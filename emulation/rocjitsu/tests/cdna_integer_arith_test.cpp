@@ -435,13 +435,15 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
         }
       }
       if (arch != 0) {
-        // Inputs are full signed words; only the destination uses OP_SEL.
+        // Inputs are full signed words (shift count is C & 31 regardless of OP_SEL[2]);
+        // OP_SEL[3] selects the destination half and preserves the other half on both
+        // gfx950 (MI350X) and gfx1250.
         for (bool is_signed : {false, true}) {
           for (bool high : {false, true}) {
             for (unsigned lane = 0; lane < lanes; ++lane) {
               cu->write_vgpr(base, lane, 0xfffffe00U);
               cu->write_vgpr(base + 1, lane, 0x00000800U);
-              cu->write_vgpr(base + 2, lane, 2);
+              cu->write_vgpr(base + 2, lane, 0x00100002U);
             }
             uint16_t opcode =
                 arch == 1 ? (is_signed ? cdna4::kVAshrPkI8I32Vop3 : cdna4::kVAshrPkU8I32Vop3)
@@ -449,11 +451,15 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
             auto words = build32(arch, opcode, 258, 7 | (high ? 8 : 0));
             auto inst = decoder->decode_window(words);
             ASSERT_TRUE(inst.succeeded());
+            ASSERT_NE(inst.value()->dst_operand(0), nullptr);
+            EXPECT_EQ(inst.value()->dst_operand(0)->register_byte_mask(), high ? 0xcU : 0x3U);
+            EXPECT_TRUE(inst.value()->dst_operand(0)->preserve_unwritten_bytes());
+            wave->set_trapsts(0x55U);
             ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+            EXPECT_EQ(wave->trapsts(), 0x55U);
             for (unsigned lane = 0; lane < lanes; ++lane) {
               uint32_t packed = is_signed ? 0x7f80U : 0xff00U;
-              uint32_t expected =
-                  high ? (packed << 16) | 0xfe00U : packed | (arch == 2 ? 0xffff0000U : 0);
+              uint32_t expected = high ? (packed << 16) | 0xfe00U : packed | 0xffff0000U;
               EXPECT_EQ(cu->read_vgpr(base, lane), (active >> lane) & 1 ? expected : 0xfffffe00U);
             }
           }

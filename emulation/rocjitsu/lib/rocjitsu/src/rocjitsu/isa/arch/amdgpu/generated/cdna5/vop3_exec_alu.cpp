@@ -4815,7 +4815,7 @@ void VBitop3B16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
                ((opsel & 4) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0u) |
                ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
-  amdgpu::arith::execute_integer16<3, false>(
+  amdgpu::arith::execute_integer16<3>(
       wf, rj_internal_arith_v_bitop3_b16_w32, rj_internal_arith_v_bitop3_b16_w64,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1, &src2);
 }
@@ -4849,7 +4849,7 @@ RJ_NOINLINE void VBitop3B16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
                ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
                ((opsel & 4) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0u) |
                ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
-  amdgpu::arith::execute_integer16<3, false>(
+  amdgpu::arith::execute_integer16<3>(
       wf, rj_internal_arith_v_bitop3_b16_w32, rj_internal_arith_v_bitop3_b16_w64,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, &src1, &src2);
   dpp_write_mask_scope_.restore();
