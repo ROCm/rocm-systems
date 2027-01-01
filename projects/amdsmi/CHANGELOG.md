@@ -11,6 +11,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
 
+- **`clk_locked` from `amdsmi_get_clock_info()` now reports a defined value on Linux bare metal** (breaking).  
+  - It is the GFX clock lock state (instance 0) when the driver provides one, otherwise `UINT8_MAX` (`N/A` in Python), so compare the value instead of truth-testing it. Python previously always returned `False`.
+
 ### Resolved Issues
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
