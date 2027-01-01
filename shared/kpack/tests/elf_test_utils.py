@@ -56,14 +56,18 @@ def patch_hip_fatbin_size(
     source_path: Path,
     output_path: Path,
     new_size: int,
+    content: Optional[bytes] = None,
 ) -> Path:
     """
     Create a copy of an ELF binary with a modified .hip_fatbin section size.
 
     This patches the section header to report a smaller size, which is
-    sufficient to trigger the edge cases in zero-paging logic. The actual
-    section content is not modified (the size field just tells tools how
-    much of the section to consider valid).
+    sufficient to trigger the edge cases in zero-paging logic. By default
+    the actual section content is not modified (the size field just tells
+    tools how much of the section to consider valid); pass `content` to
+    also overwrite the section's real bytes in place, so the truncated
+    view stays an honest, self-consistent bundle instead of a prefix of a
+    larger one.
 
     Args:
         source_path: Path to source ELF binary with .hip_fatbin section
@@ -71,12 +75,18 @@ def patch_hip_fatbin_size(
         new_size: New size in bytes for .hip_fatbin section.
                   Use < 4096 for "too small to zero-page" case.
                   Use ~5000 for "overhead exceeds savings" case.
+        content: Optional replacement bytes for the .hip_fatbin section,
+                 written in place at its existing file offset. Must fit
+                 within new_size. When omitted, only the section-header
+                 size field is patched and the original bytes are left
+                 untouched (the historical, header-only behavior).
 
     Returns:
         Path to the created output file
 
     Raises:
-        ElfPatchError: If source is not a valid ELF or has no .hip_fatbin
+        ElfPatchError: If source is not a valid ELF, has no .hip_fatbin,
+                       or content is larger than new_size
         FileNotFoundError: If source file doesn't exist
 
     Example section sizes and their effects:
@@ -84,6 +94,10 @@ def patch_hip_fatbin_size(
         5000 bytes: Can zero 1 page (4KB), but padding/relocation adds ~5KB
         9000 bytes: Can zero 2 pages (8KB), usually net savings
     """
+    if content is not None and len(content) > new_size:
+        raise ElfPatchError(
+            f"content ({len(content)} bytes) does not fit in new_size ({new_size})"
+        )
     if not source_path.exists():
         raise FileNotFoundError(f"Source binary not found: {source_path}")
 
@@ -153,7 +167,11 @@ def patch_hip_fatbin_size(
 
         if section_name == ".hip_fatbin":
             # Found it - patch the size field at offset 0x20 in section header
+            sh_offset_off = sh_off + 0x18
             sh_size_off = sh_off + 0x20
+            section_file_offset = struct.unpack(
+                "<Q", data[sh_offset_off : sh_offset_off + 8]
+            )[0]
             original_size = struct.unpack("<Q", data[sh_size_off : sh_size_off + 8])[0]
 
             if new_size > original_size:
@@ -162,6 +180,8 @@ def patch_hip_fatbin_size(
                 )
 
             struct.pack_into("<Q", data, sh_size_off, new_size)
+            if content is not None:
+                data[section_file_offset : section_file_offset + len(content)] = content
             hip_fatbin_found = True
             break
 
