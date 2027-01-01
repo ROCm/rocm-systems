@@ -519,6 +519,9 @@ class BlitKernel : public core::Blit {
 
   void RecordBlitHistory(uint64_t size, uint64_t index);
 
+  // AILIROCR-620 HANG PROBE - DO NOT MERGE. Sliced completion wait with stall reporting.
+  hsa_signal_value_t Ailirocr620WaitCompletion(const char* site);
+
   /// AQL code object and size for each kernel.
   enum class KernelType {
     CopyAligned,

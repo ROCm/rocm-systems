@@ -642,6 +642,23 @@ class GpuAgent : public GpuAgentInt {
   core::Queue* CreateInterceptibleQueue(void (*callback)(hsa_status_t status, hsa_queue_t* source, void* data),
                                         void* data, bool metadata_prefetch, const uint32_t size);
 
+  // @brief Return queues_[QueuePCSampling] to its uncreated state, destroying the queue
+  // if one exists and rearming the lazy constructor so the next PM4 drain recreates an
+  // identical max-priority queue. Used both to arm the slot at init and to release it
+  // when the last PC sampling session is destroyed.
+  void ResetPcSamplingQueue();
+
+  // @brief Rearm pcs_blit_'s lazy constructor to build a fresh blit kernel on
+  // queues_[QueuePCSampling] on next use. Used both to arm the slot at init and to
+  // rebuild it after ResetPcSamplingQueue() replaces the underlying queue.
+  void ResetPcsBlit();
+
+  // @brief Release the dedicated PC sampling queue and blit when neither sampling
+  // method still has an xcc_data array allocated. Called from both PcSamplingDestroy
+  // and the PcSamplingCreateFromId failure path, since a failed create can leave a
+  // method's xcc_data cleared without Destroy ever running.
+  void ReleasePcsSamplingQueueIfIdle();
+
   // @brief Create SDMA blit object.
   //
   // @retval NULL if SDMA blit creation and initialization failed.
@@ -782,6 +799,13 @@ class GpuAgent : public GpuAgentInt {
   };
 
   lazy_ptr<core::Queue> queues_[QueueCount];
+
+  // @brief Blit kernel on queues_[QueuePCSampling], used for PC sampling setup copies.
+  // Teardown order is enforced by ReleaseResources(), which calls pcs_blit_->Destroy()
+  // before resetting queues_. The declaration order below is a second line of defence:
+  // members are destroyed in reverse declaration order, so declaring pcs_blit_ after
+  // queues_ tears it down first if ReleaseResources() was never reached.
+  lazy_ptr<core::Blit> pcs_blit_;
 
   // @brief The CP firmware's capabilities, read from the utility queue's caps once, on first
   // query.
