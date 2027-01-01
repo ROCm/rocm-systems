@@ -40,6 +40,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
 
+- **Fixed CPU APIs crashing when passed a NULL output pointer**.  
+  - 12 CPU queries, such as `amdsmi_get_cpu_family()` and `amdsmi_get_cpu_fclk_mclk()`, now return `AMDSMI_STATUS_INVAL` instead of crashing the calling process.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
