@@ -1951,6 +1951,12 @@ class Device : public RuntimeObject {
   virtual device::VirtualDevice* createVirtualDevice(CommandQueue* queue = NULL,
                                                      bool cooperative = false) = 0;
 
+  virtual uint64_t graphQueuePeer(uint64_t launch_id) const {
+    ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
+            "DEBUG_HIP_GRAPH_SEPARATE_BRANCH not applied: unsupported device backend");
+    return launch_id;
+  }
+
   //! Create a program for device.
   virtual device::Program* createProgram(amd::Program& owner, option::Options* options = NULL) = 0;
 
