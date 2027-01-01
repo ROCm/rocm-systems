@@ -65,6 +65,9 @@ struct Allocation {
   HSAuint32 mem_flags_value;
   int dmabuf_fd;
   void *rocr_userdata;
+  // Userptr only: the pin that created the mapping is released and this entry describes another pin
+  // that still uses it. The reference is held by that pin's userptr_reuse_map_ record.
+  bool survivor = false;
 };
 
 static std::map<const void *, Allocation>* allocation_map_ = new std::map<const void *, Allocation>();
@@ -75,6 +78,7 @@ static std::mutex* allocation_map_lock_ = new std::mutex();
 struct UserptrReuse {
   wsl::thunk::GpuMemoryHandle handle;  // allocation the reference was taken on
   const void* cpu_key;                 // its allocation_map_ key
+  size_t size;                         // size of the request
 };
 static std::multimap<const void *, UserptrReuse>* userptr_reuse_map_ =
     new std::multimap<const void *, UserptrReuse>();
@@ -100,6 +104,47 @@ static Allocation* FindAllocation(const void* ptr, size_t size) {
     return nullptr;
   }
 }
+
+#if !defined(__linux__)
+// ================================================================================================
+// Called after a pin at address released its reference on the mapping, while others still use it.
+// Only those other pins keep host pages pinned. The rest of the range can be decommitted by the
+// application, so a new request must not reuse the mapping there. When address has no other pin on
+// this mapping, replace its entry with one entry for each remaining pin.
+// The unmap must know which pin it releases, so CLR uses a unique address for every lock.
+static void ReleaseUserptrRange(wsl::thunk::GpuMemoryHandle handle, const void* address,
+                                uint32_t references) {
+  auto entry = allocation_map_->find(address);
+  if (entry == allocation_map_->end() || entry->second.handle != handle)
+    return;
+
+  std::vector<std::pair<const void*, size_t>> pins;
+  size_t pins_at_address = 0;
+  for (const auto& reuse : *userptr_reuse_map_) {
+    if (reuse.second.handle == handle) {
+      pins.emplace_back(reuse.first, reuse.second.size);
+      pins_at_address += (reuse.first == address);
+    }
+  }
+  // The creator's address has no reuse records, its references are the ones without a record.
+  const size_t remaining =
+      entry->second.survivor ? pins_at_address : references - pins.size();
+  if (remaining != 0)
+    return;
+
+  const Allocation released = entry->second;
+  allocation_map_->erase(entry);
+  for (const auto& pin : pins) {
+    const uint64_t start = rocr::AlignDown((uint64_t)pin.first, 4096);
+    const uint64_t end = rocr::AlignUp((uint64_t)pin.first + pin.second, 4096);
+    Allocation survivor(handle, (void*)start,
+                        released.gpu_addr + (start - (uint64_t)released.cpu_addr), end - start,
+                        true, const_cast<void*>(pin.first), pin.second);
+    survivor.survivor = true;
+    allocation_map_->emplace(pin.first, survivor);
+  }
+}
+#endif
 
 // ================================================================================================
 void clear_allocation_map(void) {
@@ -963,10 +1008,11 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMapMemoryToGPUNodes(
         // The allocation's own address is a key in allocation_map_; any other address is not,
         // so remember the owner for the matching unmap.
         // A shadowed key's own unmap pops shadowed_userptr_map_; a reuse reference must not.
-        if (MemoryAddress != allocation->user_data ||
+        if (MemoryAddress != allocation->user_data || allocation->survivor ||
             shadowed_userptr_map_->count(MemoryAddress) != 0) {
           userptr_reuse_map_->emplace(MemoryAddress,
-                                      UserptrReuse{allocation->handle, allocation->user_data});
+                                      UserptrReuse{allocation->handle, allocation->user_data,
+                                                   MemorySizeInBytes});
         }
       }
       return status;
@@ -1006,8 +1052,9 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMapMemoryToGPUNodes(
   {
     std::lock_guard<std::mutex> guard(*allocation_map_lock_);
     // Keep any entry being replaced: its own unmap is still owed, and it must not resolve here.
+    // A survivor's unmap is resolved by its userptr_reuse_map_ record.
     auto prev = allocation_map_->find(MemoryAddress);
-    if (prev != allocation_map_->end())
+    if (prev != allocation_map_->end() && !prev->second.survivor)
       (*shadowed_userptr_map_)[MemoryAddress].push_back(prev->second);
     (*allocation_map_)[MemoryAddress] =
         Allocation(handle, aligned_ptr, addr, aligned_size, true, MemoryAddress,
@@ -1051,13 +1098,16 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
       if (gpu_mem->IsQueueReferenced())
         return HSAKMT_STATUS_ERROR;
       userptr_reuse_map_->erase(reuse);
-      if (gpu_mem->DecMappingCount() == 0) {
+      const uint32_t references = gpu_mem->DecMappingCount();
+      if (references == 0) {
         auto gpu_it = allocation_map_->find((void*)gpu_mem->GpuAddress());
         if (gpu_it != allocation_map_->end() && gpu_it->second.handle == owner.handle)
           allocation_map_->erase(gpu_it);
-        auto cpu_it = allocation_map_->find(owner.cpu_key);
-        if (cpu_it != allocation_map_->end() && cpu_it->second.handle == owner.handle)
-          allocation_map_->erase(cpu_it);
+        for (const void* key : {owner.cpu_key, static_cast<const void*>(MemoryAddress)}) {
+          auto cpu_it = allocation_map_->find(key);
+          if (cpu_it != allocation_map_->end() && cpu_it->second.handle == owner.handle)
+            allocation_map_->erase(cpu_it);
+        }
         // This mapping may have been displaced since; it must not stay on the stack to be
         // restored after the free.
         auto shadowed = shadowed_userptr_map_->find(owner.cpu_key);
@@ -1074,6 +1124,11 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
         }
         delete gpu_mem;
       }
+#if !defined(__linux__)
+      else {
+        ReleaseUserptrRange(owner.handle, MemoryAddress, references);
+      }
+#endif
       return HSAKMT_STATUS_SUCCESS;
     }
 
@@ -1113,12 +1168,18 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
           shadowed_userptr_map_->erase(shadowed);
         restored = true;
       }
-      if (gpu_mem->DecMappingCount() == 0) {
+      const uint32_t references = gpu_mem->DecMappingCount();
+      if (references == 0) {
         allocation_map_->erase(gpu_key);
         if (!restored)
           allocation_map_->erase(it);
         delete gpu_mem;
       }
+#if !defined(__linux__)
+      else if (!restored) {
+        ReleaseUserptrRange(it->second.handle, MemoryAddress, references);
+      }
+#endif
       return HSAKMT_STATUS_SUCCESS;
     }
 

@@ -806,8 +806,9 @@ void Buffer::destroy() {
     } else {
       if (memFlags & CL_MEM_USE_HOST_PTR) {
         // unlock svm host pointer from memory pool
-        if (!dev().info().hmmSupported_) {
-          Hsa::memory_unlock(owner()->getSvmPtr());
+        if (!dev().info().hmmSupported_ && (host_lock_ptr_ != nullptr)) {
+          dev().hostUnlock(host_lock_ptr_);
+          host_lock_ptr_ = nullptr;
         }
         // destroy system memory
         if (!(amd::Os::releaseMemory(deviceMemory_, size()))) {
@@ -852,7 +853,10 @@ void Buffer::destroy() {
 
     if (needUnlockHostMem && HostLockOwner()) {
       if (memFlags & (CL_MEM_USE_HOST_PTR | CL_MEM_ALLOC_HOST_PTR)) {
-        if (dev().agent_profile() != HSA_PROFILE_FULL) Hsa::memory_unlock(owner()->getHostMem());
+        if (dev().agent_profile() != HSA_PROFILE_FULL) {
+          dev().hostUnlock(host_lock_ptr_);
+        }
+        host_lock_ptr_ = nullptr;
       }
     }
   }
@@ -1038,8 +1042,8 @@ bool Buffer::create(bool alloc_local, amd::Memory::ErrorCode* errorCode) {
             return false;
           }
         } else {
-          deviceMemory_ =
-              dev().hostLock(owner()->getSvmPtr(), size(), getHostMemorySegment(memFlags));
+          deviceMemory_ = dev().hostLock(owner()->getSvmPtr(), size(),
+                                         getHostMemorySegment(memFlags), &host_lock_ptr_);
         }
       }
     }
@@ -1214,13 +1218,14 @@ bool Buffer::create(bool alloc_local, amd::Memory::ErrorCode* errorCode) {
         // Only the first device for this owner ever attempts the group lock, so a failed
         // attempt is never retried by a sibling.
         const bool tryAllAgents = shareLock && (first == nullptr || first == this);
-        deviceMemory_ = dev().hostLock(owner()->getHostMem(), owner()->getSize(),
-                                       getHostMemorySegment(memFlags), tryAllAgents);
+        deviceMemory_ =
+            dev().hostLock(owner()->getHostMem(), owner()->getSize(),
+                           getHostMemorySegment(memFlags), &host_lock_ptr_, tryAllAgents);
         const bool lockedAllAgents = tryAllAgents && deviceMemory_ != nullptr;
         if (deviceMemory_ == nullptr && tryAllAgents) {
           // Group lock failed; fall back to locking just this device.
           deviceMemory_ = dev().hostLock(owner()->getHostMem(), owner()->getSize(),
-                                         getHostMemorySegment(memFlags));
+                                         getHostMemorySegment(memFlags), &host_lock_ptr_);
         }
         setHostLockState(deviceMemory_ != nullptr, lockedAllAgents);
       }
