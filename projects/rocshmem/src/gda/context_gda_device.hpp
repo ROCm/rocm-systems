@@ -267,21 +267,21 @@ class GDAContext : public Context {
                                            int nelems, int pe_root);
 
   __device__ void internal_put_broadcastmem_wg(void* dst, const void* src, int nelems, int pe_root,
-                                               int PE_start, int logPE_stride, int PE_size,
-                                               ActiveWFInfo& wf_info);  // NOLINT(runtime/int)
+                                               int PE_start, int logPE_stride,
+                                               int PE_size);  // NOLINT(runtime/int)
 
-  __device__ void internal_get_broadcastmem_wg(void* dst, const void* src, int nelems, int pe_root,
-                                               ActiveWFInfo& wf_info);  // NOLINT(runtime/int)
+  __device__ void internal_get_broadcastmem_wg(void* dst, const void* src, int nelems,
+                                               int pe_root);  // NOLINT(runtime/int)
 
   __device__ void internal_broadcastmem_wave(rocshmem_team_t team, void* dst, const void* src,
                                              int nelems, int pe_root);
 
   __device__ void internal_get_broadcastmem_wave(void* dst, const void* src, int nelems,
-                                                 int pe_root, ActiveWFInfo& wf_info);
+                                                 int pe_root);
 
   __device__ void internal_put_broadcastmem_wave(void* dst, const void* src, int nelems,
-                                                 int pe_root, int pe_start, int stride, int pe_size,
-                                                 ActiveWFInfo& wf_info);
+                                                 int pe_root, int pe_start, int stride,
+                                                 int pe_size);
 
   __device__ void broadcastmem_linear_thread_puts_wave(rocshmem_team_t team, void* dst,
                                                        const void* src, int nelems, int PE_root);
@@ -316,59 +316,93 @@ class GDAContext : public Context {
   __device__ void alltoallmem_linear_thread_puts_wave(rocshmem_team_t team, void* dst,
                                                       const void* src, int nelems);
 
-  __device__ void internal_sync(int pe, int PE_start, int stride, int PE_size, int64_t* pSync,
-                                ActiveWFInfo& wf_info);
+  /**
+   * @brief Barrier algorithms.
+   *
+   * The thread-level sync/barrier functions are only ever run by a single active lane of a wave:
+   * they are single-thread calls by contract, so internal wave or workgroup callers must first
+   * elect a leader. They therefore can post using PostGroup<WFCollectivity::Fanout>.
+   */
+  __device__ void internal_sync(int pe, int PE_start, int stride, int PE_size, int64_t* pSync);
 
-  __device__ void internal_sync_wave(int pe, int PE_start, int stride, int PE_size, int64_t* pSync,
-                                     ActiveWFInfo& wf_info);
+  __device__ void internal_sync_wave(int pe, int PE_start, int stride, int PE_size, int64_t* pSync);
 
-  __device__ void internal_sync_wg(int pe, int PE_start, int stride, int PE_size, int64_t* pSync,
-                                   ActiveWFInfo& wf_info);
+  __device__ void internal_sync_wg(int pe, int PE_start, int stride, int PE_size, int64_t* pSync);
 
   __device__ void internal_direct_barrier(int pe, int PE_start, int stride, int n_pes,
-                                          int64_t* pSync, ActiveWFInfo& wf_info);
+                                          int64_t* pSync);
 
   __device__ void internal_direct_barrier_wg(int pe, int PE_start, int stride, int n_pes,
-                                             int64_t* pSync, ActiveWFInfo& wf_info);
+                                             int64_t* pSync);
 
   __device__ void internal_atomic_barrier(int pe, int PE_start, int stride, int n_pes,
-                                          int64_t* pSync, ActiveWFInfo& wf_info);
+                                          int64_t* pSync);
 
   template <typename T, ROCSHMEM_OP Op>
-  __device__ void internal_direct_allreduce_wg(T* dst, const T* src, int nelems, GDATeam* team_obj,
-                                               ActiveWFInfo& wf_info);
+  __device__ void internal_direct_allreduce_wg(T* dst, const T* src, int nelems, GDATeam* team_obj);
 
   template <typename T, ROCSHMEM_OP Op>
   __device__ void internal_direct_allreduce_wave(T* dst, const T* src, int nelems,
-                                                 GDATeam* team_obj, ActiveWFInfo& wf_info);
+                                                 GDATeam* team_obj);
 
   template <typename T, ROCSHMEM_OP Op>
   __device__ void internal_ring_allreduce_wg(T* dst, const T* src, int nelems, GDATeam* team_obj,
-                                             int n_seg, int seg_size, int chunk_size,
-                                             ActiveWFInfo& wf_info);
+                                             int n_seg, int seg_size, int chunk_size);
 
   template <typename T, ROCSHMEM_OP Op>
   __device__ void internal_ring_allreduce_wave(T* dst, const T* src, int nelems, GDATeam* team_obj,
-                                               int n_seg, int seg_size, int chunk_size,
-                                               ActiveWFInfo& wf_info);
+                                               int n_seg, int seg_size, int chunk_size);
 
+  /**
+   * @brief Point-to-point internals taking a PostGroup<C> that is valid for qp_index: C describes
+   * how the calling lanes share QPs (see PostGroup). The _wg and _wave variants below instead elect
+   * their own leader and post from a single lane, so they do not take one.
+   */
+  template <WFCollectivity C>
   __device__ void internal_putmem(void* dest, const void* source, size_t nelems, int pe,
-                                  int qp_index, ActiveWFInfo& wf_info);
+                                  int qp_index, PostGroup<C> post_group);
 
+  template <WFCollectivity C>
   __device__ void internal_getmem(void* dest, const void* source, size_t nelems, int pe,
-                                  int qp_index, ActiveWFInfo& wf_info);
+                                  int qp_index, PostGroup<C> post_group);
 
   __device__ void internal_putmem_wg(void* dest, const void* source, size_t nelems, int pe,
-                                     int qp_index, ActiveWFInfo& wf_info);
+                                     int qp_index);
 
   __device__ void internal_getmem_wg(void* dest, const void* source, size_t nelems, int pe,
-                                     int qp_index, ActiveWFInfo& wf_info);
+                                     int qp_index);
 
   __device__ void internal_putmem_wave(void* dest, const void* source, size_t nelems, int pe,
-                                       int qp_index, ActiveWFInfo& wf_info);
+                                       int qp_index);
 
   __device__ void internal_getmem_wave(void* dest, const void* source, size_t nelems, int pe,
-                                       int qp_index, ActiveWFInfo& wf_info);
+                                       int qp_index);
+
+  template <WFCollectivity C>
+  __device__ void internal_putmem_nbi(void* dest, const void* source, size_t nelems, int pe,
+                                      int qp_index, PostGroup<C> post_group);
+
+  template <WFCollectivity C>
+  __device__ void internal_getmem_nbi(void* dest, const void* source, size_t nelems, int pe,
+                                      int qp_index, PostGroup<C> post_group);
+
+  __device__ void internal_putmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe,
+                                         int qp_index);
+
+  __device__ void internal_getmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe,
+                                         int qp_index);
+
+  __device__ void internal_putmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
+                                           int qp_index);
+
+  __device__ void internal_getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
+                                           int qp_index);
+
+  /**
+   * @brief Transitional ActiveWFInfo overloads, used by the tile APIs until they move to PostGroup.
+   */
+  __device__ void internal_putmem(void* dest, const void* source, size_t nelems, int pe,
+                                  int qp_index, ActiveWFInfo& wf_info);
 
   __device__ void internal_putmem_nbi(void* dest, const void* source, size_t nelems, int pe,
                                       int qp_index, ActiveWFInfo& wf_info);
@@ -376,17 +410,16 @@ class GDAContext : public Context {
   __device__ void internal_getmem_nbi(void* dest, const void* source, size_t nelems, int pe,
                                       int qp_index, ActiveWFInfo& wf_info);
 
-  __device__ void internal_putmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe,
-                                         int qp_index, ActiveWFInfo& wf_info);
+  __device__ __forceinline__ uint32_t get_qp_index(int pe, ActiveWFInfo wf_info);
 
-  __device__ void internal_getmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe,
-                                         int qp_index, ActiveWFInfo& wf_info);
+  enum class APIScope {
+    Thread,    /* Individual communications for all active threads in the wavefront. */
+    Wavefront, /* Single collaborative communication for entire wavefront. */
+    Workgroup, /* Single collaborative communication for entire workgroup. */
+  };
 
-  __device__ void internal_putmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
-                                           int qp_index, ActiveWFInfo& wf_info);
-
-  __device__ void internal_getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
-                                           int qp_index, ActiveWFInfo& wf_info);
+  template <APIScope Scope>
+  static __device__ __forceinline__ bool is_scope_leader();
 
   __device__ void tile_finish_put(int pe, int qp_index, ActiveWFInfo& wf_info);
 
@@ -497,22 +530,37 @@ class GDAContext : public Context {
                                        size_t element_size, int pe, int worker_id,
                                        int worker_count);
 
-  __device__ void internal_quiet(ActiveWFInfo& wf_info);
+  template <WFCollectivity C>
+  __device__ void internal_quiet(PostGroup<C> dist_group);
 
-  template <typename T>
-  __device__ void internal_amo_add(void* dst, T value, int pe, int qp_index, ActiveWFInfo& wf_info);
+  template <typename T, WFCollectivity C>
+  __device__ void internal_amo_add(void* dst, T value, int pe, int qp_index,
+                                   PostGroup<C> post_group);
 
-  template <typename T>
+  template <typename T, WFCollectivity C>
   __device__ T internal_amo_fetch_add(void* dst, T value, int pe, int qp_index,
-                                      ActiveWFInfo& wf_info);
+                                      PostGroup<C> post_group);
 
-  template <typename T>
-  __device__ T internal_amo_swap(void* dst, T value, int pe, int qp_index, ActiveWFInfo& wf_info);
+  template <typename T, WFCollectivity C>
+  __device__ T internal_amo_swap(void* dst, T value, int pe, int qp_index, PostGroup<C> post_group);
 
   /**
-   * @brief Get the Queue Pair index to use for a given PE
+   * @brief Get the Queue Pair index to use for a given PE.
    */
-  __device__ __forceinline__ uint32_t get_qp_index(int pe, ActiveWFInfo wf_info);
+  template <WFCollectivity C>
+  __device__ __forceinline__ uint32_t get_qp_index(int pe, PostGroup<C> post_group);
+
+  template <WFCollectivity C>
+  struct QPSelection {
+    PostGroup<C> post_group;
+    uint32_t qp_index;
+  };
+
+  /**
+   * @brief Get the PostGroup and Queue Pair index to use for a given PE.
+   */
+  template <WFCollectivity C>
+  __device__ __forceinline__ QPSelection<C> select_qp(int pe);
 
   // Temporary scratchpad memory used by internal barrier algorithms.
   int64_t* barrier_sync{nullptr};
