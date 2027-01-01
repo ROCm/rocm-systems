@@ -5106,12 +5106,30 @@ void callbackQueue(hsa_status_t status, hsa_queue_t* queue, void* data) {
     // Treat it as recoverable rather than aborting.
     const bool invalid_dispatch =
         (status == (hsa_status_t)HSA_STATUS_ERROR_INVALID_DISPATCH_PARAMETERS);
-    const bool should_abort =
-      (is_oom || invalid_dispatch)
-        ? !HIP_SKIP_ABORT_ON_GPU_ERROR
-        : (amd::Os::DumpCoreFile() || !HIP_SKIP_ABORT_ON_GPU_ERROR);
+    const bool abort_for_core_dump = !is_oom && !invalid_dispatch && amd::Os::DumpCoreFile();
 
-    if (should_abort) {
+    // Abort the host if ROCr reports that the kernel itself aborted, e.g. abort() or a failed
+    // assert(). The status alone doesn't tell this apart from other exceptions.
+    uint32_t exception_reason = 0;
+    if (status == HSA_STATUS_ERROR_EXCEPTION) {
+      const hsa_status_t query_status =
+          Hsa::amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_EXCEPTION_REASON, &exception_reason);
+      if (query_status != HSA_STATUS_SUCCESS) {
+        const char* query_error = "unknown status";
+        Hsa::status_string(query_status, &query_error);
+        LogPrintfWarning("Callback: Queue %p cannot tell if the kernel aborted: %s",
+                         queue->base_address, query_error);
+      }
+    }
+    const bool device_abort = (exception_reason & HSA_AMD_QUEUE_EXCEPTION_WAVE_ABORT) != 0;
+    if (device_abort) {
+      ClPrint(amd::LOG_NONE, amd::LOG_ALWAYS,
+              "Callback: Queue %p kernel aborted, e.g. abort() or a failed assert(). Aborting the"
+              " host regardless of HIP_SKIP_ABORT_ON_GPU_ERROR",
+              queue->base_address);
+    }
+
+    if (device_abort || abort_for_core_dump || !HIP_SKIP_ABORT_ON_GPU_ERROR) {
       abort();
     }
     amd::Device::gpu_error_.store(ConvertHSAErrorIntoCLError(status), std::memory_order_relaxed);

@@ -4,12 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include <cstdlib>
 #include <hip_test_common.hh>
-#include <csetjmp>
-#include <csignal>
-#include "hip/hip_runtime_api.h"
-#include "hip_test_context.hh"
 
 /**
  * @addtogroup assert assert
@@ -33,21 +28,6 @@ __global__ void AssertFailKernel(int* x) {
   assert(tid % 2 == 1);
 }
 
-bool isAbortOnErrorEnabled() {
-  std::string abort_on_error_env = TestContext::getEnvVar("HIP_SKIP_ABORT_ON_GPU_ERROR");
-
-  if (!abort_on_error_env.empty()) {
-    try {
-      return !std::stoi(abort_on_error_env);
-    } catch (const std::invalid_argument&) {
-      return true;
-    } catch (const std::out_of_range&) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /**
  * Test Description
  * ------------------------
@@ -66,12 +46,6 @@ HIP_TEST_CASE(Unit_Assert_Positive_Basic_KernelPass) {
   HIP_SKIP_TEST(HipTest::SkipReason::kAssertionsDisabled);
 #endif
 
-#if HT_AMD
-  if (isAbortOnErrorEnabled()) {
-    HIP_SKIP_TEST("Test incompatible with aborts enabled through HIP_SKIP_ABORT_ON_GPU_ERROR.");
-  }
-#endif
-
   const int num_blocks = 2;
   const int num_threads = 16;
   int* d_a;
@@ -87,11 +61,10 @@ HIP_TEST_CASE(Unit_Assert_Positive_Basic_KernelPass) {
  * Test Description
  * ------------------------
  *  - Launches kernels with asserts that have an expression equal to 0.
- *  - Test is skipped on AMD if HIP_SKIP_ABORT_ON_GPU_ERROR=0 to avoid call to std::abort() which
- * cannot safely be handled by the test.
  *  - Expects that `hipErrorAssert` is returned from `hipDeviceSynchronize` on NVIDIA.
- *  - Expects that `hipErrorLaunchFailure` is returned from `hipDeviceSynchronize` on AMD. HSA error
- * codes don't have enough granularity to distinguish between assertions and other failures.
+ *  - Skipped on AMD: a failed device assert aborts the host process there, which cannot be
+ * handled in-process. Unit_DeviceAbort_Positive_AssertTerminatesProcess covers it in a child
+ * process.
  * Test source
  * ------------------------
  *  - unit/assertion/assert.cc
@@ -106,11 +79,10 @@ HIP_TEST_CASE(Unit_Assert_Positive_Basic_KernelFail) {
 #endif
 
 #if HT_AMD
-  if (isAbortOnErrorEnabled()) {
-    HIP_SKIP_TEST("Test incompatible with aborts enabled through HIP_SKIP_ABORT_ON_GPU_ERROR.");
-  }
-#endif
-
+  HIP_SKIP_TEST(
+      "A failed device assert aborts the host process on AMD; see "
+      "Unit_DeviceAbort_Positive_AssertTerminatesProcess.");
+#else
   const int num_blocks = 2;
   const int num_threads = 16;
   int* d_a;
@@ -118,10 +90,6 @@ HIP_TEST_CASE(Unit_Assert_Positive_Basic_KernelFail) {
 
   AssertFailKernel<<<num_blocks, num_threads, 0, 0>>>(d_a);
 
-#if HT_AMD
-  HIP_CHECK_ERROR(hipDeviceSynchronize(), hipErrorLaunchFailure);
-  HIP_CHECK_ERROR(hipFree(d_a), hipErrorLaunchFailure);
-#else
   HIP_CHECK_ERROR(hipDeviceSynchronize(), hipErrorAssert);
   HIP_CHECK_ERROR(hipFree(d_a), hipErrorAssert);
 #endif

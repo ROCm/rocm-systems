@@ -11,13 +11,31 @@ assertion:
     tags: [deviceLib]
   Unit_Assert_Positive_Basic_KernelPass:
     level: [*level_0, *level_default]
+  Unit_Assert_Positive_Basic_KernelFail:
+    <<: *level_default
+    unsupported:
+      targets: [amd]
+      reason: "ROCM-33731 - a failed device assert aborts the host process on AMD, which cannot be checked in-process. Unit_DeviceAbort_Positive_AssertTerminatesProcess covers it in a child process."
   Unit_Assert_Positive_FormatNotOnStack:
     <<: *level_default
     unsupported:
       targets: [amd_windows, nvidia]
       reason: "AIRUNTIME-2744 - checks the Linux __assert_fail of the AMD headers; the test is compiled only for AMD Linux."
-  Unit_Assert_Positive_Basic_KernelFail:
+  Unit_DeviceAbort_Positive_AbortTerminatesProcess:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl, asan]
-      reason: "AIRUNTIME-2744 - fails in external CI for hip-tests PR 210. Disabled for asan because this test intentionally enters a failed state, which prevents freeing resources. gfx1201 (amd_windows) self-skips: assertions are disabled in this build. gfx1201 (amd_wsl) self-skips: assertions are disabled in this build. Needs re-triage on asan."
+    unsupported:
+      targets: [amd_windows, amd_wsl, nvidia]
+      reason: "ROCM-33731 - checks that the AMD Linux runtime aborts the host on a device abort, which needs the wave exception reason from the KFD; WSL cannot report it and the test is compiled only for AMD Linux."
+    tags: [deviceLib]
+  Unit_DeviceAbort_Positive_AssertTerminatesProcess:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, amd_wsl, nvidia]
+      reason: "ROCM-33731 - checks that the AMD Linux runtime aborts the host on a failed device assert, which needs the wave exception reason from the KFD; WSL cannot report it and the test is compiled only for AMD Linux."
+    tags: [deviceLib]
+  Unit_DeviceAbort_Positive_OtherTrapIsRecoverable:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, amd_wsl, nvidia, gfx1100, gfx1101, gfx1102, gfx1103]
+      reason: "ROCM-33731 - checks the AMD Linux runtime's handling of a non-abort wave trap; the test is compiled only for AMD Linux and WSL does not deliver wave exceptions. gfx110X: s_trap 1 has no effect."
+    tags: [deviceLib]
