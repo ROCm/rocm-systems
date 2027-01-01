@@ -510,6 +510,11 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
   direct_alu_hints_ = config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
                       config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5;
 
+  // Standalone queues can use scratch without a driver to program SH_MEM_BASES.
+  if (config.arch == IsaFamily::Cdna5) {
+    set_apertures(0, 0, kCdna5PrivateApertureBase, kCdna5PrivateApertureLimit);
+  }
+
   // Decoded instructions use heap storage: cache entries and asynchronous
   // work can outlive an issue quantum and move between execution workers.
   // Do not install this decoder's pool on the constructing thread.

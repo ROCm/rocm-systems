@@ -252,6 +252,7 @@ void expect_same(const amdgpu::VectorMemState &want, const amdgpu::VectorMemStat
   }
   ASSERT_EQ(want.scratch_swizzle, got.scratch_swizzle);
   ASSERT_EQ(want.requires_scratch_backing, got.requires_scratch_backing);
+  ASSERT_EQ(want.scratch_backing_from_pointer, got.scratch_backing_from_pointer);
   ASSERT_EQ(want.scratch_addr_stride, got.scratch_addr_stride);
   ASSERT_EQ(want.scratch_lane_mask, got.scratch_lane_mask);
 }
@@ -408,24 +409,23 @@ TEST(VmemLaneAddressTest, Cdna5GlobalAndFlatMatchPerLaneLoop) {
   ASSERT_NE(m.wf, nullptr);
   auto &wf = *m.wf;
   const uint32_t wave = wf.wf_size();
-  const unsigned shift = wave == 64 ? 51 : 52;
-  const uint64_t lane_bits = uint64_t{wave - 1} << shift;
   int private_rounds = 0;
   for (int round = 0; round < 3000; ++round) {
     m.randomize_vgprs(rng);
     m.set_exec(rng);
-    const uint64_t scratch_base = (0x7000'0000'0000ull + (rng() % (1ull << 40))) & ~lane_bits;
+    const uint64_t scratch_base = (0x7000'0000'0000ull + (rng() % (1ull << 40))) & ~uint64_t{127};
     wf.set_scratch_base(scratch_base);
     wf.set_scratch_lane_size(rng() % 4 ? 0x400 : 0);
     const bool flat = rng() % 2;
-    // FLAT lanes encoded as private addresses: base + offset with a lane number
-    // in the lane bits. GLOBAL must not use that encoding.
+    // Include pointers on both sides of the reader's scratch base. Some
+    // readers have no scratch allocation of their own.
     for (uint32_t lane = 0; flat && lane < wave; ++lane) {
       if (rng() % 2) {
         continue;
       }
-      const uint64_t encoded = (scratch_base + rng() % (uint64_t{1} << 33) - (1ull << 31)) |
-                               (uint64_t{rng() % wave} << shift);
+      const uint64_t encoded = amdgpu::flat_scratch_base_operand(wf) +
+                               (uint64_t{rng() % wave} << 52) + rng() % (uint64_t{1} << 33) -
+                               (uint64_t{1} << 31);
       m.set_vgpr(0, lane, static_cast<uint32_t>(encoded));
       m.set_vgpr(1, lane, static_cast<uint32_t>(encoded >> 32));
     }
@@ -476,6 +476,7 @@ TEST(VmemLaneAddressTest, Cdna5GlobalAndFlatMatchPerLaneLoop) {
           addr = translated.value;
           want.scratch_swizzle = true;
           want.requires_scratch_backing = true;
+          want.scratch_backing_from_pointer = true;
           want.scratch_addr_stride = wave * sizeof(uint32_t);
           want.scratch_lane_mask |= uint64_t{1} << lane;
         }

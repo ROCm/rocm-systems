@@ -1622,15 +1622,17 @@ TEST(RegisterAccessTest, LanePair32ReadsGfx1250FlatScratchBase) {
   Fixture fx(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(fx.wf, nullptr);
 
-  constexpr uint64_t kScratchBase = 0x7777777766666666ull;
+  constexpr uint64_t kScratchBase = 0x7fef'e913'0000ULL;
   fx.wf->set_scratch_base(kScratchBase);
-  cdna5::Operand flat_scratch_base(
-      64, cdna5::OperandType::OPR_SRC,
-      static_cast<int>(cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO));
-
-  const OperandPair32 pair = RegisterAccess(*fx.wf).read_lane_pair32(flat_scratch_base, 0);
-  EXPECT_EQ(pair.lo, 0x66666666u);
-  EXPECT_EQ(pair.hi, 0x77777777u);
+  const RegisterAccess registers(*fx.wf);
+  for (auto selector : {cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO,
+                        cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_HI}) {
+    SCOPED_TRACE(static_cast<int>(selector));
+    cdna5::Operand flat_scratch_base(64, cdna5::OperandType::OPR_SRC, static_cast<int>(selector));
+    const OperandPair32 pair = registers.read_lane_pair32(flat_scratch_base, 0);
+    EXPECT_EQ(pair.lo, 0x7f48'9800u);
+    EXPECT_EQ(pair.hi, 0x1000'03ffu);
+  }
 }
 
 TEST(RegisterAccessTest, ReplicatedScalarPairObservesOnlyOneScalarWord) {

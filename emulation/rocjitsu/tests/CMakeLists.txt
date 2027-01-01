@@ -7361,6 +7361,16 @@ if(RJ_ENABLE_HIP_TESTS)
         )
     endif()
 
+    if(RJ_AMDCXX_SUPPORTS_GFX1250 AND RJ_HIP_RUNTIME_SUPPORTS_GFX1250)
+        rj_add_hip_test(hip_gfx1250_private_pointer_test ARCH gfx1250)
+        rj_add_hip_test_case(
+            hip_gfx1250_private_pointer_test
+            "HipGfx1250PrivatePointerTest.ReadsAnotherWavesScratch"
+            CONFIG ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json
+            TIMEOUT 60
+        )
+    endif()
+
     if(HAS_GFX1251_DEVICE_KERNELS AND RJ_HIP_RUNTIME_SUPPORTS_GFX1251)
         rj_add_hip_test(hip_vector_add_gfx1251_test ARCH gfx1251 SOURCE hip_vector_add_test.cpp)
         rj_add_hip_test_case(

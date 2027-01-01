@@ -33,6 +33,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_flat.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
@@ -3961,11 +3962,12 @@ TEST(MemoryWaitExecutionTest, DecodedFlatPlansMatchExecutedAddressesBeforeAnyReg
     auto *wf = cu->dispatch_wf(0, 0x100, 32, config.vgprs_per_wf, 32);
     ASSERT_NE(wf, nullptr);
     cu->set_apertures(shared, shared + UINT32_MAX, private_base, private_base + UINT32_MAX);
-    wf->set_apertures(shared, shared + UINT32_MAX, private_base, private_base + UINT32_MAX,
+    const bool cdna5 = arch == rocjitsu::IsaFamily::Cdna5;
+    const uint64_t scratch_aperture = cdna5 ? kCdna5PrivateApertureBase : private_base;
+    wf->set_apertures(shared, shared + UINT32_MAX, scratch_aperture, scratch_aperture + UINT32_MAX,
                       /*override_launch=*/true);
     wf->set_scratch_base(0x400000);
     wf->set_scratch_lane_size(256);
-    const bool cdna5 = arch == rocjitsu::IsaFamily::Cdna5;
     const bool legacy_cdna =
         arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4;
     const bool null127 =
@@ -3994,7 +3996,8 @@ TEST(MemoryWaitExecutionTest, DecodedFlatPlansMatchExecutedAddressesBeforeAnyReg
           ASSERT_TRUE(RegisterAccess(*wf).write_sgpr64(wf->sgpr_alloc().base, shared).succeeded());
           const uint64_t addresses[] = {
               shared + 0x100, shared + (uint64_t{1} << 31) + 0x100, uint64_t{8} << 32,
-              cdna5 ? 0x400080 | (uint64_t{3} << 52) : private_base + 0x80};
+              cdna5 ? flat_scratch_base_operand(*wf) + (uint64_t{3} << 52) + 0x80
+                    : private_base + 0x80};
           for (unsigned lane = 0; lane < std::size(addresses); ++lane) {
             const uint64_t value = addresses[lane] - (has_scalar && !legacy_cdna ? shared : 0);
             const unsigned base = wf->vgpr_alloc().base + (cdna5 ? 256 : 0);
