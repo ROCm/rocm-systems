@@ -56,7 +56,7 @@ ncclResult_t ncclMemAlloc_impl(void** ptr, size_t size) {
       }
     }
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-    memprop.type = hipMemAllocationTypeUncached;
+    memprop.type = rcclVmmAllocationType();
 #else
     memprop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif

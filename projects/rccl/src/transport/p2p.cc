@@ -327,7 +327,7 @@ static ncclResult_t p2pAllocateShareableBuffer(size_t size, int refcount, ncclIp
     // Allocate a CUDA buffer and generate an IPC handle for it
     ncclCallocPostZeroFn prime = p2pPrimeLegacyIpcEnabled() ? ncclP2pPrimeBuffer : nullptr;
 #if defined(HIP_UNCACHED_MEMORY)
-    NCCLCHECK(ncclCudaCalloc((char**)ptr, size, manager, memtype, hipDeviceMallocUncached,
+    NCCLCHECK(ncclCudaCalloc((char**)ptr, size, manager, memtype, rcclDeviceMallocUncachedFlag(),
                              /*forceLegacy=*/forceLegacyIpc, prime));
 #else
     NCCLCHECK(ncclCudaCalloc((char**)ptr, size, manager, memtype, hipDeviceMallocFinegrained,
@@ -370,7 +370,7 @@ static std::atomic<int> rcclP2pBufferExportCache{-1};
 static bool rcclProbeP2pBufferExport() {
   void* ptr = nullptr;
 #if defined(HIP_UNCACHED_MEMORY)
-  if (hipExtMallocWithFlags(&ptr, CUDA_IPC_MIN, hipDeviceMallocUncached) != hipSuccess) {
+  if (hipExtMallocWithFlags(&ptr, CUDA_IPC_MIN, rcclDeviceMallocUncachedFlag()) != hipSuccess) {
 #else
   if (hipExtMallocWithFlags(&ptr, CUDA_IPC_MIN, hipDeviceMallocFinegrained) != hipSuccess) {
 #endif
@@ -454,7 +454,7 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
     size_t granularity = 0;
 
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-    prop.type = hipMemAllocationTypeUncached;
+    prop.type = rcclVmmAllocationType();
 #else
     prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif
@@ -1017,7 +1017,7 @@ static ncclResult_t p2pSendProxySetup(struct ncclProxyConnection* connection, st
     size_t ceBufferSize = p2pBuffSize(proxyState->cudaArch, proxyState->buffSizes, NCCL_PROTO_SIMPLE, true);
 #if defined(HIP_UNCACHED_MEMORY)
     NCCLCHECK(ncclCudaCalloc(&proxyInfo->ceDevBuff, ceBufferSize, proxyState->memManager, ncclMemPersist,
-                             hipDeviceMallocUncached));
+                             rcclDeviceMallocUncachedFlag()));
 #else
     NCCLCHECK(ncclCudaCalloc(&proxyInfo->ceDevBuff, ceBufferSize, proxyState->memManager, ncclMemPersist,
                              hipDeviceMallocFinegrained));
