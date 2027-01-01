@@ -35,6 +35,41 @@ test('published smoke retains nonempty load, download, and run request checks', 
   await checkPublishedData(page, testInfo);
 });
 
+test('published smoke accepts an index that loads after a transient HTTP 503', async ({ page }, testInfo) => {
+  let attempts = 0;
+  await installPublication(page, {
+    prefix: RAW_DATA_PREFIX,
+    beforeResponse: ({ relative }) => {
+      if (relative !== 'index.json') return undefined;
+      attempts += 1;
+      if (attempts !== 1) return undefined;
+      return { status: 503, headers: { 'retry-after': '0' }, body: 'Service unavailable' };
+    },
+  });
+
+  await checkPublishedData(page, testInfo);
+  expect(attempts).toBe(2);
+});
+
+test('published smoke accepts a run that loads after a transient HTTP 503', async ({ page }, testInfo) => {
+  const publication = createMaintainedPublication();
+  const runFile = publication.index.runFiles[0];
+  let attempts = 0;
+  await installPublication(page, {
+    prefix: RAW_DATA_PREFIX,
+    publication,
+    beforeResponse: ({ relative }) => {
+      if (relative !== runFile) return undefined;
+      attempts += 1;
+      if (attempts !== 1) return undefined;
+      return { status: 503, headers: { 'retry-after': '0' }, body: 'Service unavailable' };
+    },
+  });
+
+  await checkPublishedData(page, testInfo);
+  expect(attempts).toBe(2);
+});
+
 test('published smoke accepts valid empty index with a successful empty source download', async ({ page }, testInfo) => {
   await installPublication(page, {
     prefix: RAW_DATA_PREFIX,
@@ -62,7 +97,7 @@ for (const [name, response, failure] of [
 
 test('published smoke rejects network failure', async ({ page }, testInfo) => {
   await page.route(`${RAW_DATA_PREFIX}**`, (route) => route.abort('failed'));
-  await expect(checkPublishedData(page, testInfo, { timeout: 2_000 })).rejects.toThrow(/waitForResponse/);
+  await expect(checkPublishedData(page, testInfo)).rejects.toThrow(/Published index request must receive a response/);
 });
 
 for (const badRun of ['HTTP 404', 'invalid schema']) {

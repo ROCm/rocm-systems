@@ -230,22 +230,21 @@ def test_python_ci_names_its_current_workflow_responsibilities():
     assert step['run'] == 'python -m pytest scripts/dashboard-data/tests'
 
 
-def test_website_ci_runs_opt_in_published_data_production_smoke():
+def test_website_ci_runs_live_production_smoke_on_push_and_dispatch():
     workflow = yaml.safe_load((WORKFLOWS / 'rocjitsu-website-test.yml').read_text())
     job = workflow['jobs']['verify']
     steps = job['steps']
     smoke = next(
         (s for s in steps if s['name'] == 'Smoke test published dashboard data'), None
     )
-    assert (
-        smoke is not None
-    ), 'Website CI must test the new build against published data'
+    assert smoke is not None, 'Website CI must test the build against published data'
     assert (
         smoke['run']
         == 'npm run test:e2e:production -- tests/production/published-data.e2e.js'
     )
     assert smoke['env'] == {'PLAYWRIGHT_PUBLISHED_DATA': '1'}
-    assert 'if' not in smoke and 'continue-on-error' not in smoke
+    assert smoke['if'] == "github.event_name != 'pull_request'"
+    assert 'continue-on-error' not in smoke
     assert not job.get('continue-on-error', False)
     assert steps.index(smoke) > next(
         i for i, s in enumerate(steps) if s['name'] == 'Verify website'

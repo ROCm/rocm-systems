@@ -6,7 +6,8 @@ export const RAW_DATA_PREFIX = 'https://raw.githubusercontent.com/ROCm/rocm-syst
 export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = {}) {
   const pageErrors = [];
   const dialogs = [];
-  const runResponses = [];
+  const indexResponses = [];
+  const runResponses = new Map();
   const runRequests = [];
   const localDataRequests = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -15,8 +16,10 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
     await dialog.dismiss();
   });
   page.on('response', (response) => {
-    if (response.url().startsWith(`${RAW_DATA_PREFIX}runs/`)) {
-      runResponses.push({ url: response.url(), ok: response.ok() });
+    if (response.url() === `${RAW_DATA_PREFIX}index.json`) {
+      indexResponses.push(response);
+    } else if (response.url().startsWith(`${RAW_DATA_PREFIX}runs/`)) {
+      runResponses.set(response.url(), response.ok());
     }
   });
   page.on('request', (request) => {
@@ -29,18 +32,7 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
 
   // Observe the same real production UI in both live and deterministic boundary checks.
   try {
-    const indexResponsePending = page.waitForResponse(`${RAW_DATA_PREFIX}index.json`, { timeout });
     await page.goto('/');
-    const indexResponse = await indexResponsePending;
-    const missing = indexResponse.status() === 404;
-    let index;
-    if (!missing) {
-      expect(indexResponse.ok(), 'Published index HTTP status').toBe(true);
-      index = await indexResponse.json();
-      await testInfo.attach('published-index', { body: JSON.stringify(index, null, 2), contentType: 'application/json' });
-      expect(Array.isArray(index?.runFiles), 'Published index must list run files').toBe(true);
-    }
-
     const loadError = page.getByTestId('dashboard-data-error');
     const download = page.getByRole('button', { name: 'Download JSON', exact: true });
     // Wait for a terminal outcome, not an absent alert before fetch/adaptation settles.
@@ -49,7 +41,11 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
       return await download.isEnabled() ? 'loaded' : 'loading';
     }, { timeout, message: 'Published data must reach a terminal load state' }).not.toBe('loading');
     await expect(page.getByTestId('dashboard-data-loading')).toHaveCount(0);
-    if (missing) {
+
+    // The dashboard retries transient failures, so judge the index by its last response.
+    const indexResponse = indexResponses.at(-1);
+    expect(indexResponse, 'Published index request must receive a response').toBeDefined();
+    if (indexResponse.status() === 404) {
       // Only the specific missing-data banner is expected, not arbitrary loader errors.
       await expect(loadError).toBeVisible();
       await expect(loadError).toHaveText(/^No available test data\s*No published test data is available\.\s*Dashboard values will remain empty until benchmark data is published to the site\.\s*Retry$/);
@@ -57,6 +53,10 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
       expect(runRequests, 'Missing publication must not request runs').toEqual([]);
       return;
     }
+    expect(indexResponse.ok(), 'Published index HTTP status').toBe(true);
+    const index = await indexResponse.json();
+    await testInfo.attach('published-index', { body: JSON.stringify(index, null, 2), contentType: 'application/json' });
+    expect(Array.isArray(index?.runFiles), 'Published index must list run files').toBe(true);
     await expect(download, await loadError.count() ? await loadError.innerText() : 'Published data must load successfully').toBeEnabled();
     await expect(loadError).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
@@ -71,9 +71,9 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
     } else {
       expect(runRequests, 'Empty publication must not request runs').toEqual([]);
     }
-    expect([...new Set(runResponses.map(({ url }) => url))].sort())
+    expect([...runResponses.keys()].sort())
       .toEqual(index.runFiles.map((file) => `${RAW_DATA_PREFIX}${file}`).sort());
-    expect(runResponses.every(({ ok }) => ok), 'All published run requests must succeed').toBe(true);
+    expect([...runResponses.values()].every(Boolean), 'Every published run must load successfully').toBe(true);
   } finally {
     expect(pageErrors, 'Uncaught browser page errors').toEqual([]);
     expect(dialogs, 'Unexpected JavaScript dialogs').toEqual([]);

@@ -57,13 +57,14 @@ missing-data banner, disabled Download JSON, and no run requests; a valid empty
 without data-error banners or run requests; a nonempty index requires successful
 run loads and a source download matching the index and run count. Unexpected
 alerts, uncaught browser errors, and JavaScript dialogs fail in every state.
-Malformed data, other HTTP errors, network/CORS failures, and incompatible runs
-are failures, not skips.
+Malformed data, incompatible runs, and HTTP or network errors that prevent
+loading the publication fail the smoke test. Index and run requests that recover
+on retry count as successful loads.
 
-The website workflow runs this command separately after `npm run verify`, with
-the opt-in flag scoped to that step. Ordinary production and fixture suites
-remain deterministic; the smoke is skipped unless explicitly enabled. Failure
-traces use the existing production diagnostics directory.
+Pull requests run the deterministic production and fixture suites through
+`npm run verify`. On matching `develop` pushes and manual workflow runs, the
+website workflow also runs the live smoke after `npm run verify`, with the opt-in
+flag scoped to that step. Failure traces use the production diagnostics directory.
 
 This is partial consumer coverage: **the new build against currently published
 data**, not a deployed-consumer gate on benchmark publication. It neither tests

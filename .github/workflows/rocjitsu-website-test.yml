@@ -105,6 +105,8 @@ jobs:
         run: npm run verify
 
       - name: Smoke test published dashboard data
+        # Keep PR verification independent of GitHub Raw availability.
+        if: github.event_name != 'pull_request'
         env:
           PLAYWRIGHT_PUBLISHED_DATA: "1"
         run: npm run test:e2e:production -- tests/production/published-data.e2e.js
