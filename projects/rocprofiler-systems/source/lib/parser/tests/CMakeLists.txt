@@ -9,6 +9,7 @@ add_library(
     test_configuration_parser.cpp
     test_file_preset.cpp
     test_schema.cpp
+    test_schema_document.cpp
     test_schema_validator.cpp
     test_source_parsers.cpp
     test_value_text.cpp

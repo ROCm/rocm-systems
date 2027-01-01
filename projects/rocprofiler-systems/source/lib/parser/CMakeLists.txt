@@ -27,6 +27,7 @@ target_sources(
         ${CMAKE_CURRENT_SOURCE_DIR}/precedence.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/preset_parser.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/schema.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/schema_document.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/schema_validator.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/value_text.cpp
     PUBLIC
@@ -42,6 +43,7 @@ target_sources(
         ${CMAKE_CURRENT_SOURCE_DIR}/precedence.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/preset_parser.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/schema.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/schema_document.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/schema_validator.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/value_text.hpp
 )

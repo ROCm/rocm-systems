@@ -3,12 +3,14 @@
 
 #include "parser/file_parser.hpp"
 #include "parser/config_store.hpp"
+#include "parser/default_parser.hpp"
 #include "parser/parse_result.hpp"
 #include "parser/precedence.hpp"
 #include "parser/schema.hpp"
 #include "parser/value_text.hpp"
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
 
@@ -18,6 +20,9 @@
 #include <fstream>
 #include <limits>
 #include <optional>
+#include <ranges>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -206,6 +211,97 @@ append_category(nlohmann::json& document, const schema& config_schema,
     }
 }
 
+/// The defaults of @p config_schema, typed.
+/// @throws std::logic_error if a default_value is not a value its parameter accepts.
+typed_values_t
+checked_defaults(const schema& config_schema)
+{
+    auto defaults = default_parser{}.parse(config_schema);
+    if(!defaults.errors.empty())
+    {
+        throw std::logic_error(fmt::format("schema has an invalid default: {}",
+                                           fmt::join(defaults.errors, "; ")));
+    }
+    return std::move(defaults.values);
+}
+
+/// A parameter a configuration template writes, with its default.
+struct template_entry
+{
+    const schema_param*   param = nullptr;
+    const config_value_t* value = nullptr;
+};
+
+/// The parameters with a default in @p defaults whose id is not in @p omitted_ids, by
+/// category in the order of catalog_document(). Points into both arguments.
+std::vector<template_entry>
+template_entries(const schema& config_schema, const typed_values_t& defaults,
+                 std::span<const std::string_view> omitted_ids)
+{
+    const auto written = [&defaults, omitted_ids](const schema_param* param) {
+        return defaults.contains(param->id) &&
+               std::ranges::find(omitted_ids, param->id) == omitted_ids.end();
+    };
+    auto entries = std::vector<template_entry>{};
+    for(const auto& category_id : category_order(config_schema))
+    {
+        const auto params = config_schema.params_in_category(category_id);
+        for(const auto* param : params | std::views::filter(written))
+        {
+            entries.push_back({ .param = param, .value = &defaults.at(param->id) });
+        }
+    }
+    return entries;
+}
+
+void
+append_default(nlohmann::ordered_json& document, const schema& config_schema,
+               const template_entry& entry)
+{
+    const auto& param       = *entry.param;
+    auto&       category    = document[param.category];
+    const auto  comment_key = "_" + param.id;
+    if(!param.description.empty() && config_schema.find_param(comment_key) == nullptr)
+    {
+        category[comment_key] = param.description;
+    }
+    category[param.id] = nlohmann::ordered_json(json_value(*entry.value));
+}
+
+/// "[<prefix>.<category>]", or "[<category>]" without a prefix.
+std::string
+section_header(std::string_view section_prefix, std::string_view category_id)
+{
+    if(section_prefix.empty())
+    {
+        return fmt::format("[{}]\n", category_id);
+    }
+    return fmt::format("[{}.{}]\n", section_prefix, category_id);
+}
+
+/// Each line of @p description as a "# " comment line.
+void
+append_comment(std::string& text, std::string_view description)
+{
+    for(const auto line : description | std::views::split('\n'))
+    {
+        text += fmt::format("# {}\n", std::string_view{ line.begin(), line.end() });
+    }
+}
+
+/// "<id> = <value>", or "<id> =" for an empty value, so no line ends in a space.
+void
+append_setting(std::string& text, const template_entry& entry)
+{
+    const auto value = format_value(*entry.value);
+    if(value.empty())
+    {
+        text += fmt::format("{} =\n", entry.param->id);
+        return;
+    }
+    text += fmt::format("{} = {}\n", entry.param->id, value);
+}
+
 class document_reader
 {
 public:
@@ -314,6 +410,40 @@ catalog_document(const schema& config_schema, const resolved_config& resolved)
         append_category(document, config_schema, category_id, resolved);
     }
     return document;
+}
+
+nlohmann::ordered_json
+config_template(const schema&                     config_schema,
+                std::span<const std::string_view> omitted_ids)
+{
+    const auto defaults = checked_defaults(config_schema);
+    auto       document = nlohmann::ordered_json::object();
+    for(const auto& entry : template_entries(config_schema, defaults, omitted_ids))
+    {
+        append_default(document, config_schema, entry);
+    }
+    return document;
+}
+
+std::string
+config_template_text(const schema& config_schema, std::string_view section_prefix,
+                     std::span<const std::string_view> omitted_ids)
+{
+    const auto       defaults = checked_defaults(config_schema);
+    std::string      text;
+    std::string_view category_id;
+    for(const auto& entry : template_entries(config_schema, defaults, omitted_ids))
+    {
+        if(entry.param->category != category_id)
+        {
+            category_id = entry.param->category;
+            text +=
+                (text.empty() ? "" : "\n") + section_header(section_prefix, category_id);
+        }
+        append_comment(text, entry.param->description);
+        append_setting(text, entry);
+    }
+    return text;
 }
 
 parse_result
