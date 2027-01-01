@@ -6,12 +6,26 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added the vPod-configured accelerator state to fabric info**.  
+  - `amd-smi fabric` and `amdsmi_get_gpu_fabric_info()` report `VPOD_CONFIGURED` for an accelerator that is in a vPod but has not finished configuration (driver 66.2.0 or later). `CONFIGURED` now means configured in a pPod only.
+
 ### Changed
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
 
+### Upcoming Changes
+
+- **Deprecated the `CONFIGURED` fabric accelerator state**.  
+  - `CONFIGURED` is now an alias of `PPOD_CONFIGURED` and is slated for removal in a future ROCm release.
+    Use `PPOD_CONFIGURED` or `VPOD_CONFIGURED` in new code. Python and CLI output still show `CONFIGURED` for this state.
+
 ### Resolved Issues
+
+- **Fixed fabric info reporting `UNKNOWN` for an accelerator that is configured in a pPoD**.  
+  - amdgpu writes this state as `ppod_configured`. `amd-smi fabric` and `amdsmi_get_gpu_fabric_info()` now report it as `CONFIGURED` (`PPOD_CONFIGURED`).
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
