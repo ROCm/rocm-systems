@@ -11,6 +11,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
 
+- **A missing machine-id is now reported apart from hardware without a CUID**.  
+  - Without a valid `/etc/machine-id`, `amd-smi list` and `amd-smi static --cuid` show `cuid_metadata_status` as `amdsmi_error_40` (`AMDSMI_STATUS_NO_DATA`) instead of `not_supported`, and `amd-smi node --cuid` fails with exit status 40 instead of listing no components.
+
+- **Building against an installed `libamdcuid` now needs version 2.3 or later**.  
+  - With an older one installed, the in-tree `shared/cuid` sources are built and absorbed into `libamd_smi`.
+
 ### Resolved Issues
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
@@ -39,6 +45,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
+
+- **Fixed the CUID component list going stale or failing as a whole**.  
+  - `amd-smi node --cuid` and `amdsmi_get_cuid_components()` now look for components again on every call, so added and removed devices show up in a running process. A component that cannot be read is left out instead of failing the whole list.
+
+- **Fixed missing CUIDs on GPU compute partitions**.  
+  - Partitions now get their CUID on kernels before Linux 6.16, and in CPX mode also in a container that is given only some of a GPU's partitions (with an amdgpu driver from Linux 6.12 or later).
 
 ## amd_smi_lib for ROCm 10.3.0
 
