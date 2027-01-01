@@ -200,6 +200,13 @@ class FabricCommands:
                     gpu_handle, category_mask
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
+                # Telemetry alone needs the root-only IFoE device; say so instead of
+                # printing N/A. With topology also requested, keep N/A so it still prints.
+                if (
+                    e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM
+                    and not args.topology
+                ):
+                    raise PermissionError("Command requires elevation") from e
                 logging.debug(
                     "Failed to get fabric telemetry for GPU %s | %s", gpu_id, e.get_error_info()
                 )

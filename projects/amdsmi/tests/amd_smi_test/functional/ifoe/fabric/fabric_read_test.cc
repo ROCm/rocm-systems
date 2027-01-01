@@ -61,16 +61,18 @@ void TestFabricRead::Run(void) {
     auto device = processor_handles_[dv_ind];
     PrintDeviceHeader(device);
 
-    // Without a UALoE session the telemetry APIs must report NOT_SUPPORTED,
-    // not NOT_INIT.
+    // Without a UALoE session the telemetry APIs must report NOT_SUPPORTED, or
+    // NO_PERM when the IFoE device could not be opened for lack of permission
+    // (non-root user), not NOT_INIT.
     {
       amdsmi_fabric_telemetry_t* probe = nullptr;
       DISPLAY_AMDSMI_API("amdsmi_alloc_fabric_telemetry", "gpu=" + std::to_string(dv_ind),
                          VERB(STANDARD));
       err = amdsmi_alloc_fabric_telemetry(device, kAllCategories, &probe);
       DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_SUCCESS,
-                            AMDSMI_STATUS_NOT_SUPPORTED);
+                            AMDSMI_STATUS_NOT_SUPPORTED, AMDSMI_STATUS_NO_PERM);
       ASSERT_NE(err, AMDSMI_STATUS_NOT_INIT);
+      const amdsmi_status_t alloc_err = err;
       if (err == AMDSMI_STATUS_SUCCESS) {
         ASSERT_NE(probe, nullptr);
         DISPLAY_AMDSMI_API("amdsmi_get_fabric_telemetry_data", "gpu=" + std::to_string(dv_ind),
@@ -91,14 +93,22 @@ void TestFabricRead::Run(void) {
                            VERB(STANDARD));
         err = amdsmi_get_fabric_telemetry_data(device, &dummy);
         DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_SUCCESS,
-                              AMDSMI_STATUS_NOT_SUPPORTED);
+                              AMDSMI_STATUS_NOT_SUPPORTED, AMDSMI_STATUS_NO_PERM);
         ASSERT_NE(err, AMDSMI_STATUS_NOT_INIT);
+        if (alloc_err == AMDSMI_STATUS_NO_PERM) {
+          EXPECT_EQ(err, AMDSMI_STATUS_NO_PERM)
+              << "get must report the same permission denial as alloc";
+        }
         DISPLAY_AMDSMI_API("amdsmi_free_fabric_telemetry", "gpu=" + std::to_string(dv_ind),
                            VERB(STANDARD));
         err = amdsmi_free_fabric_telemetry(device, &dummy);
         DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_SUCCESS,
-                              AMDSMI_STATUS_NOT_SUPPORTED);
+                              AMDSMI_STATUS_NOT_SUPPORTED, AMDSMI_STATUS_NO_PERM);
         ASSERT_NE(err, AMDSMI_STATUS_NOT_INIT);
+        if (alloc_err == AMDSMI_STATUS_NO_PERM) {
+          EXPECT_EQ(err, AMDSMI_STATUS_NO_PERM)
+              << "free must report the same permission denial as alloc";
+        }
       }
     }
 
@@ -162,8 +172,16 @@ void TestFabricRead::Run(void) {
                        VERB(STANDARD));
     err = amdsmi_alloc_fabric_telemetry(device, kAllCategories, &tel);
     DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_SUCCESS,
-                          AMDSMI_STATUS_NOT_SUPPORTED);
+                          AMDSMI_STATUS_NOT_SUPPORTED, AMDSMI_STATUS_NO_PERM);
 
+    if (err == AMDSMI_STATUS_NO_PERM) {
+      IF_VERB(STANDARD) {
+        std::cout << "\t**amdsmi_alloc_fabric_telemetry() requires elevation"
+                     " (IFoE device not accessible)"
+                  << std::endl;
+      }
+      continue;
+    }
     if (err == AMDSMI_STATUS_NOT_SUPPORTED) {
       IF_VERB(STANDARD) {
         std::cout << "\t**amdsmi_alloc_fabric_telemetry() is not supported"
