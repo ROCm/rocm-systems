@@ -224,6 +224,12 @@ set(TEST_tile_put_wave_4d_strided 205)
 set(TEST_tile_get_wave_4d_strided 206)
 set(TEST_host_putmem_signal 207)
 set(TEST_host_putmem_signal_add 208)
+set(TEST_tile_shapes_put 209)
+set(TEST_tile_shapes_get 210)
+set(TEST_tile_shapes_put_wave 211)
+set(TEST_tile_shapes_get_wave 212)
+set(TEST_tile_shapes_put_wg 213)
+set(TEST_tile_shapes_get_wg 214)
 
 # MPI should already be found by the parent CMakeLists.txt
 # Use standard CMake MPI variables set by find_package(MPI)
@@ -586,6 +592,8 @@ function(add_rocshmem_functional_test)
         if(DEFINED TEST_ENV_VARS)
             list(APPEND combined_env_vars ${TEST_ENV_VARS})
         endif()
+        # Set by callers that register one test list in several modes (see add_tile_tests)
+        list(APPEND combined_env_vars ${TEST_MODE_ENV_VARS})
 
         # Build multi-dimensional labels
         # NOTE: Tier labels (quick/standard/comprehensive/full) are now applied
@@ -609,6 +617,9 @@ function(add_rocshmem_functional_test)
             list(APPEND all_labels ${TEST_EXTRA_LABELS})
         endif()
 
+        set(full_suffix ${TEST_MODE_SUFFIX} ${variant_suffix})
+        list(JOIN full_suffix "_" full_suffix)
+
         # Call internal function to create actual CTest test
         set(_extra_flags)
         if(TEST_NO_VERIFY)
@@ -627,7 +638,7 @@ function(add_rocshmem_functional_test)
             VOLUME_SIZE ${TEST_VOLUME_SIZE}
             LOCALBUFTYPE ${TEST_LOCALBUFTYPE}
             TIMEOUT ${TEST_TIMEOUT}
-            SUFFIX "${variant_suffix}"
+            SUFFIX "${full_suffix}"
             ENV_VARS ${combined_env_vars}
             LABELS "${all_labels}"
             ${_extra_flags}
@@ -1381,12 +1392,28 @@ endfunction()
 # Tile RMA Tests (2D/strided operations)
 ###############################################################################
 
+# Registers every tile test with SDMA off and, where SDMA is available, again with every tile that
+# SDMA can express taking the SDMA path.
 function(add_tile_tests)
+    set(TEST_MODE_ENV_VARS "ROCSHMEM_SDMA_ENABLED=0")
+    _add_tile_tests("ipc;gda" "")
+
+    # SDMA needs USE_IPC/USE_SDMA, and a single node (no MPI hostfile).
+    if(USE_IPC AND USE_SDMA AND (USE_SLR_LAUNCHER OR NOT DEFINED ENV{HOSTFILE}))
+        set(TEST_MODE_ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1"
+            "ROCSHMEM_SDMA_TILE_ENABLED=1" "ROCSHMEM_SDMA_TILE_THRESHOLD=0")
+        set(TEST_MODE_SUFFIX "sdma")
+        _add_tile_tests("ipc" "SDMA")
+    endif()
+endfunction()
+
+function(_add_tile_tests tile_backends tile_labels)
 	# Tile tests are only supported on IPC and GDA backends
     # These tests use 2D strided memory access patterns
-    begin_test_group(CATEGORY "TILE;RMA;PUT" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;RMA;PUT" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_put_contiguous RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_put_rowmajor RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
+        add_rocshmem_functional_test(NAME tile_put_rowmajor RANKS 2 WORKGROUPS 2 NUM_WF 1 MAX_MSG_SIZE 65536)
         add_rocshmem_functional_test(NAME tile_put_colmajor RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_put_arbitrary RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 16384)
         add_rocshmem_functional_test(NAME tile_put_1d RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
@@ -1394,7 +1421,7 @@ function(add_tile_tests)
 
     # Wavefront and workgroup tile put tests
     # NUM_WF 1: wg_size is set at runtime to 1 * GPU's wave-front size
-    begin_test_group(CATEGORY "TILE;RMA;PUT" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;RMA;PUT" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_put_wave_contiguous RANKS 2 WORKGROUPS 1 NUM_WF 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_put_wave_rowmajor RANKS 2 WORKGROUPS 1 NUM_WF 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_put_wave_colmajor RANKS 2 WORKGROUPS 1 NUM_WF 1 MAX_MSG_SIZE 1048576)
@@ -1404,9 +1431,10 @@ function(add_tile_tests)
         add_rocshmem_functional_test(NAME tile_put_wg_colmajor RANKS 2 WORKGROUPS 4 THREADS 1024 MAX_MSG_SIZE 1048576)
     end_test_group()
 
-    begin_test_group(CATEGORY "TILE;RMA;GET" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;RMA;GET" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_get_contiguous RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_get_rowmajor RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
+        add_rocshmem_functional_test(NAME tile_get_rowmajor RANKS 2 WORKGROUPS 2 NUM_WF 1 MAX_MSG_SIZE 65536)
         add_rocshmem_functional_test(NAME tile_get_colmajor RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_get_arbitrary RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 16384)
         add_rocshmem_functional_test(NAME tile_get_1d RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
@@ -1414,7 +1442,7 @@ function(add_tile_tests)
 
     # Wavefront and workgroup tile get tests
     # NUM_WF 1: wg_size is set at runtime to 1 * GPU's wave-front size
-    begin_test_group(CATEGORY "TILE;RMA;GET" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;RMA;GET" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_get_wave_contiguous RANKS 2 WORKGROUPS 1 NUM_WF 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_get_wave_rowmajor RANKS 2 WORKGROUPS 1 NUM_WF 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_get_wave_colmajor RANKS 2 WORKGROUPS 1 NUM_WF 1 MAX_MSG_SIZE 1048576)
@@ -1425,21 +1453,21 @@ function(add_tile_tests)
     end_test_group()
 
     # Non-zero start_coord put tests (fixed tile dimensions, no message size sweep)
-    begin_test_group(CATEGORY "TILE;RMA;PUT" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;RMA;PUT" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_put_rowmajor_start_coord RANKS 2 WORKGROUPS 1 THREADS 1)
         add_rocshmem_functional_test(NAME tile_put_wave_rowmajor_start_coord RANKS 2 WORKGROUPS 1 NUM_WF 1)
         add_rocshmem_functional_test(NAME tile_put_wg_rowmajor_start_coord RANKS 2 WORKGROUPS 1 THREADS 1024)
     end_test_group()
 
     # Non-zero start_coord get tests (fixed tile dimensions, no message size sweep)
-    begin_test_group(CATEGORY "TILE;RMA;GET" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;RMA;GET" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_get_rowmajor_start_coord RANKS 2 WORKGROUPS 1 THREADS 1)
         add_rocshmem_functional_test(NAME tile_get_wave_rowmajor_start_coord RANKS 2 WORKGROUPS 1 NUM_WF 1)
         add_rocshmem_functional_test(NAME tile_get_wg_rowmajor_start_coord RANKS 2 WORKGROUPS 1 THREADS 1024)
     end_test_group()
 
     # 3D and 4D tile RMA tests (fixed problem size, no message sweep)
-    begin_test_group(CATEGORY "TILE;RMA;ND" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;RMA;ND" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_put_3d    RANKS 2 WORKGROUPS 1 THREADS 1)
         add_rocshmem_functional_test(NAME tile_get_3d    RANKS 2 WORKGROUPS 1 THREADS 1)
         add_rocshmem_functional_test(NAME tile_put_wg_3d RANKS 2 WORKGROUPS 4 THREADS 1024)
@@ -1456,7 +1484,7 @@ function(add_tile_tests)
 
     # 3D and 4D strided tile RMA tests: 3D pads rows and planes (contiguous
     # runs), 4D uses an innermost stride of 2 (element-wise transfers)
-    begin_test_group(CATEGORY "TILE;RMA;ND" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;RMA;ND" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_put_3d_strided      RANKS 2 WORKGROUPS 1 THREADS 1)
         add_rocshmem_functional_test(NAME tile_get_3d_strided      RANKS 2 WORKGROUPS 1 THREADS 1)
         add_rocshmem_functional_test(NAME tile_put_wg_3d_strided   RANKS 2 WORKGROUPS 4 NUM_WF 16)
@@ -1471,9 +1499,21 @@ function(add_tile_tests)
         add_rocshmem_functional_test(NAME tile_get_wave_4d_strided RANKS 2 WORKGROUPS 1 NUM_WF 4)
     end_test_group()
 
+    # Edge-case geometries, with every byte of the destination checked
+    if(USE_IPC)
+        begin_test_group(CATEGORY "TILE;RMA;ND" TIER comprehensive BACKENDS "ipc" GPUS "all" EXTRA_LABELS ${tile_labels})
+            add_rocshmem_functional_test(NAME tile_shapes_put RANKS 2 WORKGROUPS 1 THREADS 1)
+            add_rocshmem_functional_test(NAME tile_shapes_get RANKS 2 WORKGROUPS 1 THREADS 1)
+            add_rocshmem_functional_test(NAME tile_shapes_put_wave RANKS 2 WORKGROUPS 1 NUM_WF 1)
+            add_rocshmem_functional_test(NAME tile_shapes_get_wave RANKS 2 WORKGROUPS 1 NUM_WF 1)
+            add_rocshmem_functional_test(NAME tile_shapes_put_wg RANKS 2 WORKGROUPS 1 THREADS 256)
+            add_rocshmem_functional_test(NAME tile_shapes_get_wg RANKS 2 WORKGROUPS 1 THREADS 256)
+        end_test_group()
+    endif()
+
     # Tile collective tests (broadcast and allgather)
     # NUM_WF 1: wg_size is set at runtime to 1 * GPU's wave-front size
-    begin_test_group(CATEGORY "TILE;COLLECTIVE;BROADCAST" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;COLLECTIVE;BROADCAST" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_broadcast RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_broadcast RANKS 4 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         # Wave-level broadcast - each wave uses its own context; MAX_NUM_CONTEXTS = WGs * NUM_WF
@@ -1483,7 +1523,7 @@ function(add_tile_tests)
         add_rocshmem_functional_test(NAME tile_broadcast_wg RANKS 4 WORKGROUPS 4 NUM_WF 1 MAX_MSG_SIZE 1048576)
     end_test_group()
 
-    begin_test_group(CATEGORY "TILE;COLLECTIVE;ALLGATHER" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;COLLECTIVE;ALLGATHER" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_allgather RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_allgather RANKS 4 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         # Wave-level allgather - each wave uses its own context; MAX_NUM_CONTEXTS = WGs * NUM_WF
@@ -1493,7 +1533,7 @@ function(add_tile_tests)
         add_rocshmem_functional_test(NAME tile_allgather_wg RANKS 4 WORKGROUPS 4 NUM_WF 1 MAX_MSG_SIZE 1048576)
     end_test_group()
 
-    begin_test_group(CATEGORY "TILE;COLLECTIVE;REDUCE" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+    begin_test_group(CATEGORY "TILE;COLLECTIVE;REDUCE" TIER comprehensive BACKENDS "${tile_backends}" GPUS "all" EXTRA_LABELS ${tile_labels})
         add_rocshmem_functional_test(NAME tile_reduce RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME tile_reduce RANKS 4 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 65536)
         # Wave-level reduce - each wave uses its own context; MAX_NUM_CONTEXTS = WGs * NUM_WF

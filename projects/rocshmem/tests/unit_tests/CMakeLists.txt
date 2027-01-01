@@ -66,6 +66,7 @@ target_sources(
     backend_bc_buffer_register_gtest.cpp
     anvil_engine_map_gtest.cpp
     sdma_agreement_gtest.cpp
+    sdma_tile_plan_gtest.cpp
     constmem_init_gtest.cpp
     init_status_gtest.cpp
 )

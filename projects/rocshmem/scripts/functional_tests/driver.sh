@@ -223,6 +223,12 @@ declare -A TEST_NUMBERS=(
   ["tile_get_wave_4d_strided"]="206"
   ["host_putmem_signal"]="207"
   ["host_putmem_signal_add"]="208"
+  ["tile_shapes_put"]="209"
+  ["tile_shapes_get"]="210"
+  ["tile_shapes_put_wave"]="211"
+  ["tile_shapes_get_wave"]="212"
+  ["tile_shapes_put_wg"]="213"
+  ["tile_shapes_get_wg"]="214"
 )
 
 # Detect which runtime to use
@@ -1150,6 +1156,12 @@ TestOther() {
   ExecTest  "fence_putwavenbichunks" 2       8     256        65536
 }
 
+# IPC-only tile configurations: a USE_IPC build, not a gda/ro suite, all ranks on this node.
+TilesUseIpc() {
+  [[ $TEST != ro* && $TEST != gda* && -z "$HOSTFILE" ]] &&
+    grep -q "USE_IPC.*: ON" <<< "$ROCSHMEM_BUILD_INFO"
+}
+
 TestTiles() {
   ##############################################################################
   #       | Name                      | Ranks | Workgroups | Threads | Max Message Size #
@@ -1179,6 +1191,9 @@ TestTiles() {
   ExecTest  "tile_get_wave_contiguous"  2       1            $WAVE_SIZE   1048576
   ExecTest  "tile_get_wave_rowmajor"    2       1            $WAVE_SIZE   1048576
   ExecTest  "tile_get_wave_colmajor"    2       1            $WAVE_SIZE   1048576
+  # Every lane of two workgroups transferring its own strided tile.
+  ExecTest  "tile_put_rowmajor"         2       2            $WAVE_SIZE   65536
+  ExecTest  "tile_get_rowmajor"         2       2            $WAVE_SIZE   65536
   ExecTest  "tile_put_rowmajor_start_coord"       2       1            1
   ExecTest  "tile_get_rowmajor_start_coord"       2       1            1
   ExecTest  "tile_put_wave_rowmajor_start_coord"  2       1            $WAVE_SIZE
@@ -1194,12 +1209,33 @@ TestTiles() {
   ExecTest  "tile_get_4d"                         2       1            1
   ExecTest  "tile_put_wg_4d"                      2       4            1024
   ExecTest  "tile_get_wg_4d"                      2       4            1024
+  ExecTest  "tile_put_3d_strided"                 2       1            1
+  ExecTest  "tile_put_wg_3d_strided"              2       4            1024
+  ExecTest  "tile_get_3d_strided"                 2       1            1
+  ExecTest  "tile_get_wg_3d_strided"              2       4            1024
+  ExecTest  "tile_put_4d_strided"                 2       1            1
+  ExecTest  "tile_put_wg_4d_strided"              2       4            1024
+  ExecTest  "tile_get_4d_strided"                 2       1            1
+  ExecTest  "tile_get_wg_4d_strided"              2       4            1024
   export ROCSHMEM_MAX_NUM_CONTEXTS=$((1 * 4))
   ExecTest  "tile_put_wave_3d"                    2       1            $((WAVE_SIZE * 4))
   ExecTest  "tile_get_wave_3d"                    2       1            $((WAVE_SIZE * 4))
   ExecTest  "tile_put_wave_4d"                    2       1            $((WAVE_SIZE * 4))
   ExecTest  "tile_get_wave_4d"                    2       1            $((WAVE_SIZE * 4))
+  ExecTest  "tile_put_wave_3d_strided"            2       1            $((WAVE_SIZE * 4))
+  ExecTest  "tile_get_wave_3d_strided"            2       1            $((WAVE_SIZE * 4))
+  ExecTest  "tile_put_wave_4d_strided"            2       1            $((WAVE_SIZE * 4))
+  ExecTest  "tile_get_wave_4d_strided"            2       1            $((WAVE_SIZE * 4))
   unset ROCSHMEM_MAX_NUM_CONTEXTS
+  # Edge-case geometries, with every byte of the destination checked
+  if TilesUseIpc; then
+    ExecTest  "tile_shapes_put"                     2       1            1
+    ExecTest  "tile_shapes_get"                     2       1            1
+    ExecTest  "tile_shapes_put_wave"                2       1            $WAVE_SIZE
+    ExecTest  "tile_shapes_get_wave"                2       1            $WAVE_SIZE
+    ExecTest  "tile_shapes_put_wg"                  2       1            256
+    ExecTest  "tile_shapes_get_wg"                  2       1            256
+  fi
   ExecTest  "tile_broadcast"            2       1            1            1048576
   ExecTest  "tile_broadcast"            4       1            1            1048576
   # tile_broadcast_wave: each wave uses its own context; set MAX_NUM_CONTEXTS = NUM_WGS * NUM_WF
