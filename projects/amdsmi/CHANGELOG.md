@@ -6,6 +6,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added a read-only Linux Go module**.  
+  - Provides GPU discovery, identity, telemetry, PCIe, XGMI link metrics, nearest GPUs, SOC P-state policies, current partition metadata, and ECC/RAS queries with native units and field availability preserved.
+
 ### Changed
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
@@ -33,6 +38,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
+
+- **Fixed missing peers in XGMI link metrics**.  
+  - `amdsmi_get_link_metrics()` now reports every XGMI link with its peer and counters, and GPUs without an XGMI port map report counters with unknown peers instead of failing.
+
+- **Fixed nearest-GPU topology results**.  
+  - Results are ordered by hop count then link weight, and the reported count stays within the returned handle array.
 
 - **Fixed GFX activity showing `N/A` on compute partitions after the first**.  
   - On partitions whose partition metrics report XCC busy values, `amdsmi_get_gpu_activity()` now succeeds, with `umc_activity` and `mm_activity` `N/A` after the first, and `amd-smi metric --usage`, `amd-smi monitor` and the default `amd-smi` view show the partition's own GFX activity.
