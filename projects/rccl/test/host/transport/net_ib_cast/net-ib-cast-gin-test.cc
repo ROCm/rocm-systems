@@ -1872,6 +1872,7 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlot_AddsOnTheHostCell) {
 // out, wait, add, copy it back, wait. The wait between the read and the write is what keeps the add from using a stale
 // value.
 TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlotOnACudaCell_ReadsAddsAndWritesBackOnThePrivateStream) {
+  // RCCL_IB_WRITE_ONLY_SIGNAL_MODE is unset: the default, mode 0, applies each signal on its own, with copies.
   uint64_t cell = 10;  // stands in for device memory: the fake copies are host copies
   std::vector<std::string> order;
   hipStream_t copyStream[2] = {nullptr, nullptr};
@@ -1919,6 +1920,259 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlotOnACudaCell_ReadsAddsA
   EXPECT_NE(copyStream[0], nullptr);
   EXPECT_EQ(copyStream[0], copyStream[1]);  // one stream for the whole update
   EXPECT_EQ(peers_[1].readPos, 1u);
+}
+
+// Mode 1 tests: a hook on the kernel launch stands in for the kernel.
+struct SigLaunch {
+  const void* fn;
+  unsigned grid, block;
+  hipStream_t stream;
+  int n;
+  IbCastSigBatchArgs args;
+};
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlotOnACudaCell_AppliesWithOneAsyncKernelLaunch) {
+  params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 1);
+  std::vector<SigLaunch> launches;
+  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
+    *s = reinterpret_cast<hipStream_t>(0x7e57);
+    return hipSuccess;
+  });
+  ScopedHook launch(g_hipLaunchKernel, [&](const void* fn, dim3 grid, dim3 block, void** args, size_t shmem,
+                                           hipStream_t st) {
+    EXPECT_EQ(shmem, 0u);
+    SigLaunch l {fn, grid.x, block.x, st, *static_cast<int*>(args[1]), *static_cast<IbCastSigBatchArgs*>(args[0])};
+    launches.push_back(l);
+    return hipSuccess;
+  });
+  // The signal is applied by the kernel alone: no copy of the cell and no wait on the stream.
+  ScopedHook copy(g_hipMemcpyAsync, [&](void*, const void*, size_t, hipMemcpyKind, hipStream_t) {
+    ADD_FAILURE() << "a GPU cell must not be read-modify-written with copies";
+    return hipSuccess;
+  });
+  ScopedHook sync(g_hipStreamSynchronize, [&](hipStream_t) {
+    ADD_FAILURE() << "the signal kernel launch is asynchronous";
+    return hipSuccess;
+  });
+  uint64_t cell = 10;  // stands in for device memory
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = IBCAST_GIN_OP_ATOMIC;
+  rx[0].cellAddr = (uint64_t)(uintptr_t)&cell;
+  rx[0].addend = 3;
+  rx[0].isCuda = 1;
+  peers_[1].rxMailbox = rx;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++) return 0;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  ASSERT_EQ(launches.size(), 1u);
+  EXPECT_EQ(launches[0].fn, (const void*)IbCastSigApplyKernel);
+  EXPECT_EQ(launches[0].grid, 1u);
+  EXPECT_EQ(launches[0].block, (unsigned)IBCAST_SIG_BATCH_MAX);
+  EXPECT_EQ(launches[0].stream, reinterpret_cast<hipStream_t>(0x7e57)) << "the thread's private stream";
+  ASSERT_EQ(launches[0].n, 1);
+  EXPECT_EQ(launches[0].args.e[0].addr, (uint64_t)(uintptr_t)&cell);
+  EXPECT_EQ(launches[0].args.e[0].add, 3u);
+  EXPECT_EQ(peers_[1].readPos, 1u);
+}
+
+// Only 0 and 1 exist. Any other value is reported and behaves as the default, mode 0: copies, no kernel.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_UnknownSignalMode_UsesCopiesNotTheKernel) {
+  params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 7);
+  uint64_t cell = 10;  // stands in for device memory: the fake copies are host copies
+  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
+    *s = reinterpret_cast<hipStream_t>(0x7e57);
+    return hipSuccess;
+  });
+  ScopedHook launch(g_hipLaunchKernel, [&](const void*, dim3, dim3, void**, size_t, hipStream_t) {
+    ADD_FAILURE() << "an unknown mode must not launch the signal kernel";
+    return hipSuccess;
+  });
+  ScopedHook copy(g_hipMemcpyAsync, [&](void* d, const void* s, size_t n, hipMemcpyKind, hipStream_t) {
+    memcpy(d, s, n);
+    return hipSuccess;
+  });
+  ScopedHook sync(g_hipStreamSynchronize, [](hipStream_t) { return hipSuccess; });
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = IBCAST_GIN_OP_ATOMIC;
+  rx[0].cellAddr = (uint64_t)(uintptr_t)&cell;
+  rx[0].addend = 3;
+  rx[0].isCuda = 1;
+  peers_[1].rxMailbox = rx;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++) return 0;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  EXPECT_EQ(cell, 13u);
+  EXPECT_EQ(copy.calls, 2);
+}
+
+// Signals to the same cell within one pass are summed into one entry; other cells keep their own, in arrival order. The
+// whole pass is one launch.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlotsOnACudaCell_SameCellSummedIntoOneEntryPerLaunch) {
+  params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 1);
+  std::vector<SigLaunch> launches;
+  ScopedHook launch(g_hipLaunchKernel, [&](const void* fn, dim3 grid, dim3 block, void** args, size_t,
+                                           hipStream_t st) {
+    launches.push_back(
+        {fn, grid.x, block.x, st, *static_cast<int*>(args[1]), *static_cast<IbCastSigBatchArgs*>(args[0])});
+    return hipSuccess;
+  });
+  uint64_t cellA = 0, cellB = 0;
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  const uint64_t cells[3] = {(uint64_t)(uintptr_t)&cellA, (uint64_t)(uintptr_t)&cellB, (uint64_t)(uintptr_t)&cellA};
+  const uint64_t adds[3] = {3, 4, 5};
+  for (int i = 0; i < 3; i++) {
+    rx[i].op = IBCAST_GIN_OP_ATOMIC;
+    rx[i].cellAddr = cells[i];
+    rx[i].addend = adds[i];
+    rx[i].isCuda = 1;
+  }
+  peers_[1].rxMailbox = rx;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++) return 0;
+    for (int i = 0; i < 3; i++) {
+      memset(&wc[i], 0, sizeof(wc[i]));
+      wc[i].status = IBV_WC_SUCCESS;
+      wc[i].opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+      wc[i].imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+      wc[i].wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    }
+    return 3;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  ASSERT_EQ(launches.size(), 1u);
+  ASSERT_EQ(launches[0].n, 2);
+  EXPECT_EQ(launches[0].args.e[0].addr, cells[0]);
+  EXPECT_EQ(launches[0].args.e[0].add, 8u) << "3 + 5 on the same cell";
+  EXPECT_EQ(launches[0].args.e[1].addr, cells[1]);
+  EXPECT_EQ(launches[0].args.e[1].add, 4u);
+  EXPECT_EQ(peers_[1].readPos, 3u);
+}
+
+// A pass without GPU signals launches nothing, and a failed launch is reported by the progress call.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_NoGpuSignal_NoLaunch_FailedLaunchIsReported) {
+  params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 1);
+  int launches = 0;
+  hipError_t launchResult = hipSuccess;
+  ScopedHook launch(g_hipLaunchKernel, [&](const void*, dim3, dim3, void**, size_t, hipStream_t) {
+    launches++;
+    return launchResult;
+  });
+  uint64_t cell = 0;
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = IBCAST_GIN_OP_ATOMIC;
+  rx[0].cellAddr = (uint64_t)(uintptr_t)&cell;
+  rx[0].addend = 1;
+  rx[0].isCuda = 1;
+  peers_[1].rxMailbox = rx;
+  bool deliver = false;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (!deliver) return 0;
+    deliver = false;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  EXPECT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  EXPECT_EQ(launches, 0);
+
+  deliver = true;
+  launchResult = hipErrorLaunchFailure;
+  EXPECT_NE(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  EXPECT_EQ(launches, 1);
+}
+
+// A batch holds IBCAST_SIG_BATCH_MAX entries. The 32nd distinct cell fills it and flushes it at once, so the 33rd
+// starts the next batch instead of writing past the end of the first. A cell on another device also ends the batch:
+// one launch runs on one device.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, BatchSignal_FullBatchFlushesAtOnceAndTheNextCellStartsANewBatch) {
+  params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 1);
+  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
+    *s = reinterpret_cast<hipStream_t>(0x7e57);
+    return hipSuccess;
+  });
+  std::vector<SigLaunch> launches;
+  ScopedHook launch(g_hipLaunchKernel, [&](const void* fn, dim3 grid, dim3 block, void** args, size_t,
+                                           hipStream_t st) {
+    launches.push_back(
+        {fn, grid.x, block.x, st, *static_cast<int*>(args[1]), *static_cast<IbCastSigBatchArgs*>(args[0])});
+    return hipSuccess;
+  });
+  const int total = IBCAST_SIG_BATCH_MAX + 1;
+  for (int i = 0; i < total; i++) {
+    ASSERT_EQ(IbCastRmaBatchSignal(0x1000 + 8 * i, 1 + i), ncclSuccess);
+    EXPECT_EQ(launches.size(), i + 1 < IBCAST_SIG_BATCH_MAX ? 0u : 1u) << "after cell " << i;
+  }
+  ASSERT_EQ(IbCastRmaFlushSignalBatch(), ncclSuccess);
+  ASSERT_EQ(launches.size(), 2u);
+  ASSERT_EQ(launches[0].n, IBCAST_SIG_BATCH_MAX);
+  for (int i = 0; i < IBCAST_SIG_BATCH_MAX; i++) {
+    EXPECT_EQ(launches[0].args.e[i].addr, (uint64_t)(0x1000 + 8 * i)) << i;
+    EXPECT_EQ(launches[0].args.e[i].add, (uint64_t)(1 + i)) << i;
+  }
+  ASSERT_EQ(launches[1].n, 1);
+  EXPECT_EQ(launches[1].args.e[0].addr, (uint64_t)(0x1000 + 8 * IBCAST_SIG_BATCH_MAX));
+  EXPECT_EQ(launches[1].args.e[0].add, (uint64_t)total);
+}
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, BatchSignal_CellOnAnotherDeviceFlushesTheBatchOnTheDeviceThatOwnsIt) {
+  params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 1);
+  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
+    *s = reinterpret_cast<hipStream_t>(0x7e57);
+    return hipSuccess;
+  });
+  // Addresses below 0x2000 live on device 0, the rest on device 1.
+  ScopedHook attrs(g_hipPointerGetAttributes, [](hipPointerAttribute_t* attr, const void* ptr) {
+    *attr = hipPointerAttribute_t{};
+    attr->device = reinterpret_cast<uintptr_t>(ptr) < 0x2000 ? 0 : 1;
+    return hipSuccess;
+  });
+  struct Launch {
+    int device;
+    int n;
+    uint64_t addr0;
+  };
+  std::vector<Launch> launches;
+  ScopedHook launch(g_hipLaunchKernel, [&](const void*, dim3, dim3, void** args, size_t, hipStream_t) {
+    int dev = -1;
+    EXPECT_EQ(hipGetDevice(&dev), hipSuccess);
+    launches.push_back({dev, *static_cast<int*>(args[1]), static_cast<IbCastSigBatchArgs*>(args[0])->e[0].addr});
+    return hipSuccess;
+  });
+  int callerDev = -1;
+  ASSERT_EQ(hipGetDevice(&callerDev), hipSuccess);
+  ASSERT_EQ(IbCastRmaBatchSignal(0x1000, 1), ncclSuccess);
+  ASSERT_EQ(IbCastRmaBatchSignal(0x1008, 1), ncclSuccess);
+  EXPECT_TRUE(launches.empty()) << "same device: still collecting";
+  ASSERT_EQ(IbCastRmaBatchSignal(0x3000, 1), ncclSuccess);
+  ASSERT_EQ(launches.size(), 1u) << "the device-0 batch goes out before the device-1 cell is added";
+  EXPECT_EQ(launches[0].device, 0);
+  EXPECT_EQ(launches[0].n, 2);
+  EXPECT_EQ(launches[0].addr0, 0x1000u);
+  ASSERT_EQ(IbCastRmaFlushSignalBatch(), ncclSuccess);
+  ASSERT_EQ(launches.size(), 2u);
+  EXPECT_EQ(launches[1].device, 1);
+  EXPECT_EQ(launches[1].n, 1);
+  EXPECT_EQ(launches[1].addr0, 0x3000u);
+  int after = -1;
+  ASSERT_EQ(hipGetDevice(&after), hipSuccess);
+  EXPECT_EQ(after, callerDev) << "the caller's device is restored";
 }
 
 // Once a request's one signaled work request completes on the send CQ, test() reports it done and releases it. Before

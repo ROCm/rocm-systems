@@ -7,6 +7,7 @@
 #include "device.h"
 #include "collectives.h"
 #include "common.h"
+#include "gin/gin_signal_batch.h"
 
 #ifndef RCCL_DEVICE_LINKER
 __shared__ ncclShmemData ncclShmem;
@@ -60,4 +61,11 @@ __device__ void ncclDevFunc_Nop() {}
 // nanoseconds with the same ncclGpuTimerScale as the progress-counter timestamps.
 __global__ void ncclProgressCounterCaptureGpuTime(uint64_t* out) {
   if (threadIdx.x == 0) *out = globaltimer();
+}
+
+// Applies one batch of IB-CAST write-only signal adds to GPU-resident cells (see gin/gin_signal_batch.h). Launched by
+// the target's progress thread on its private stream; system-scope atomics keep it coherent with the waiting kernels.
+__global__ void IbCastSigApplyKernel(IbCastSigBatchArgs a, int n) {
+  int i = threadIdx.x;
+  if (i < n) atomicAdd_system((unsigned long long*)(uintptr_t)a.e[i].addr, (unsigned long long)a.e[i].add);
 }

@@ -66,6 +66,7 @@ ASSERT_HOOK_MATCHES_PROD(g_hipStreamWaitValue64,          hipStreamWaitValue64);
 ASSERT_HOOK_MATCHES_PROD(g_hipMemcpyBatchAsync,           hipMemcpyBatchAsync);
 #endif
 ASSERT_HOOK_MATCHES_PROD(g_hipMemset,                     hipMemset);
+ASSERT_HOOK_MATCHES_PROD(g_hipPointerGetAttributes,       hipPointerGetAttributes);
 ASSERT_HOOK_MATCHES_PROD(g_hipDeviceGet,                  hipDeviceGet);
 ASSERT_HOOK_MATCHES_PROD(g_hipMemPoolCreate,              hipMemPoolCreate);
 ASSERT_HOOK_MATCHES_PROD(g_hipMemPoolDestroy,             hipMemPoolDestroy);
@@ -504,6 +505,9 @@ static hipError_t DefaultHipDrvGetErrorString(hipError_t, const char** str)
 }
 std::function<hipError_t(hipError_t, const char**)> g_hipDrvGetErrorString = DefaultHipDrvGetErrorString;
 std::function<hipError_t(void*, int, size_t)> g_hipMemset = DefaultHipMemset;
+static hipError_t DefaultHipPointerGetAttributes(hipPointerAttribute_t*, const void*) { return hipErrorInvalidValue; }
+std::function<hipError_t(hipPointerAttribute_t*, const void*)> g_hipPointerGetAttributes =
+    DefaultHipPointerGetAttributes;
 #if defined(RCCL_CUMEM_DMABUF_EXPORT_SUPPORTED)
 static hipError_t DefaultHipMemGetHandleForAddressRange(void*, hipDeviceptr_t, size_t, hipMemRangeHandleType,
                                                         unsigned long long) {
@@ -799,6 +803,7 @@ void ResetHipFakes()
     g_hipStreamCreateWithPriority   = DefaultHipStreamCreateWithPriority;
     g_hipDrvGetErrorString          = DefaultHipDrvGetErrorString;
     g_hipMemset                     = DefaultHipMemset;
+    g_hipPointerGetAttributes       = DefaultHipPointerGetAttributes;
 #if defined(RCCL_CUMEM_DMABUF_EXPORT_SUPPORTED)
     g_hipMemGetHandleForAddressRange = DefaultHipMemGetHandleForAddressRange;
 #endif
@@ -1172,7 +1177,10 @@ hipError_t hipStreamWaitEvent(hipStream_t stream, hipEvent_t event, unsigned int
 hipError_t hipStreamCreate(hipStream_t*) { return hipErrorInvalidValue; }
 // hipStreamCreateWithPriority / hipDeviceGetStreamPriorityRange are defined
 // above (seam-routed) -- the develop merge added plainer duplicates here.
-hipError_t hipPointerGetAttributes(hipPointerAttribute_t*, const void*) { return hipErrorInvalidValue; }
+hipError_t hipPointerGetAttributes(hipPointerAttribute_t* attr, const void* ptr)
+{
+    return g_hipPointerGetAttributes(attr, ptr);
+}
 hipError_t hipHostGetDevicePointer(void** devPtr, void* hostPtr, unsigned int flags)
 {
     return g_hipHostGetDevicePointer(devPtr, hostPtr, flags);

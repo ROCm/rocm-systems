@@ -264,12 +264,24 @@ the flush QP, so it keeps the loopback READ on AINIC.
 ## CPU signal apply
 
 The target's progress thread applies a `ATOMIC` mailbox slot to the signal cell.
-For a GPU cell it does a read-modify-write with `cudaMemcpyAsync` on a private
+A host cell is bumped with a host atomic add. How a GPU cell is applied is
+selected by `RCCL_IB_WRITE_ONLY_SIGNAL_MODE`.
+
+**Mode 0 (default).** A read-modify-write with `cudaMemcpyAsync` on a private
 non-blocking stream (one per progress thread and device), under a process-wide
 mutex because two contexts can signal the same cell. A blocking `cudaMemcpy`
 would go through the legacy default stream and be ordered behind the kernel that
 is polling the cell, so the kernel would wait for the signal and the signal
-would wait for the kernel.
+would wait for the kernel. Each signal costs two synchronous copies.
+
+**Mode 1 (batched kernel).** During one progress pass the thread collects the
+adds (up to 32). Adds to the same cell are summed into one entry. At the end of
+the pass it launches `IbCastSigApplyKernel` (`src/device/common.cu`), one block
+that applies each entry with a system-scope atomic add, on the same kind of
+private stream. The launch is asynchronous: the thread never waits for the
+kernel, so a pass costs one launch instead of two synchronous copies per signal.
+The kernel still needs a free compute unit; if running kernels fill the GPU
+while they wait for signals, the apply kernel is not scheduled.
 
 ## Source
 
