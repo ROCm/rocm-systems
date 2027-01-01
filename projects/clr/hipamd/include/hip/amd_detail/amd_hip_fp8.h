@@ -974,9 +974,10 @@ constexpr __hip_internal::uint16_t bf16_sign_mask = 0x8000U;
 constexpr __hip_internal::uint32_t float_sign_mask = 0x80000000U;
 constexpr __hip_internal::uint64_t double_sign_mask = 0x8000000000000000U;
 
-constexpr __hip_internal::uint16_t bf16_half_sig_bit = 0x0040U;
-constexpr __hip_internal::uint32_t float_half_sig_bit = 0x00400000U;
-constexpr __hip_internal::uint64_t double_half_sig_bit = 0x0008000000000000U;
+// 2^-127, the smallest e8m0 value (code 0x00), as bf16, float and double bit patterns
+constexpr __hip_internal::uint16_t bf16_e8m0_min = 0x0040U;
+constexpr __hip_internal::uint32_t float_e8m0_min = 0x00400000U;
+constexpr __hip_internal::uint64_t double_e8m0_min = 0x3800000000000000U;
 
 __FP8_HOST_DEVICE_STATIC__ float __internal_cvt_e8m0_to_float(const __hip_fp8_storage_t x) {
   union {
@@ -986,7 +987,7 @@ __FP8_HOST_DEVICE_STATIC__ float __internal_cvt_e8m0_to_float(const __hip_fp8_st
 
   switch (x) {
     case 0x00U: {
-      ret.as_int = float_half_sig_bit;
+      ret.as_int = float_e8m0_min;
       break;
     }
     case hip_detail::e8m0_NaN:
@@ -1064,9 +1065,10 @@ __FP8_HOST_DEVICE_STATIC__ __hip_fp8_storage_t __hip_cvt_double_to_e8m0(
     }
   }
 
-  // If there is a mantissa and the exp wont overflow round up
+  // If there is a mantissa and the exp wont overflow round up. Values up to 2^-127 (code 0x00)
+  // already round up to code 0x00.
   if ((rounding == hipRoundPosInf) && (u.as_int & hip_detail::double_sig_mask) &&
-      (!((u.as_int & ~hip_detail::double_sign_mask) < hip_detail::double_half_sig_bit)) &&
+      ((u.as_int & ~hip_detail::double_sign_mask) > hip_detail::double_e8m0_min) &&
       (e8m0 < hip_detail::e8m0_NaN)) {
     ++e8m0;
   }
@@ -1089,9 +1091,10 @@ __FP8_HOST_DEVICE_STATIC__ __hip_fp8_storage_t __hip_cvt_float_to_e8m0(
   // Shifts out mantissa bits from float dtype
   __hip_fp8_storage_t e8m0 = static_cast<unsigned char>(u.as_int >> 23);
 
-  // If there is a mantissa and the exp wont overflow round up
+  // If there is a mantissa and the exp wont overflow round up. Values up to 2^-127 (code 0x00)
+  // already round up to code 0x00.
   if ((rounding == hipRoundPosInf) && (u.as_int & hip_detail::float_sig_mask) &&
-      (!((u.as_int & ~hip_detail::float_sign_mask) < hip_detail::float_half_sig_bit)) &&
+      ((u.as_int & ~hip_detail::float_sign_mask) > hip_detail::float_e8m0_min) &&
       (e8m0 < hip_detail::e8m0_NaN)) {
     ++e8m0;
   }
@@ -1110,9 +1113,10 @@ __hip_cvt_bfloat16raw_to_e8m0(const __hip_bfloat16_raw hr, const __hip_saturatio
   // Shifts out mantissa bits from bf16 dtype
   __hip_fp8_storage_t e8m0 = static_cast<unsigned char>(hr.x >> 7);
 
-  // If there is a mantissa and the exp wont overflow round up
+  // If there is a mantissa and the exp wont overflow round up. Values up to 2^-127 (code 0x00)
+  // already round up to code 0x00.
   if ((rounding == hipRoundPosInf) && (hr.x & hip_detail::bf16_sig_mask) &&
-      (!((hr.x & ~hip_detail::bf16_sign_mask) < hip_detail::bf16_half_sig_bit)) &&
+      ((hr.x & ~hip_detail::bf16_sign_mask) > hip_detail::bf16_e8m0_min) &&
       (e8m0 < hip_detail::e8m0_NaN)) {
     ++e8m0;
   }
@@ -1129,7 +1133,7 @@ __FP8_HOST_DEVICE_STATIC__ __hip_bfloat16_raw
 __hip_cvt_e8m0_to_bf16raw(const __hip_fp8_storage_t x) {
   switch (x) {
     case 0x00U:
-      return __hip_bfloat16_raw{hip_detail::bf16_half_sig_bit};
+      return __hip_bfloat16_raw{hip_detail::bf16_e8m0_min};
     case hip_detail::e8m0_NaN:
       return __hip_bfloat16_raw{hip_detail::bf16_NaN};
     default:

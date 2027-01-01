@@ -381,6 +381,9 @@ deviceLib:
   Unit_e8m0_int_conversions_saturation_boundary:
     <<: *level_default
     tags: [types]
+  Unit_e8m0_round_up_near_smallest_value:
+    <<: *level_default
+    tags: [types]
   Unit_all_fp6_ocp_vector_cvt_interger_data:
     level: [*level_0, *level_default]
     tags: [types]

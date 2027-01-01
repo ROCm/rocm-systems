@@ -7,6 +7,7 @@
 #include <hip_test_common.hh>
 #include <hip/hip_fp8.h>
 #include <cmath>
+#include <ios>
 #include <limits>
 #include <type_traits>
 
@@ -248,7 +249,7 @@ HIP_TEST_CASE(Unit__hip_cvt_double_to_e8m0) {
                             1e38,
                             -1e38,
                             // tiny underflow example -> underflows to 0x00
-                            // rounding-to-+Inf promotes to 0x01
+                            // rounding-to-+Inf also gives 0x00 (2^-127 is the smallest value)
                             1e-50,
                             -1e-50,
                             // smallest double-subnormal (denorm_min) -> underflows to 0x00;
@@ -274,7 +275,7 @@ HIP_TEST_CASE(Unit__hip_cvt_double_to_e8m0) {
 
   if (rounding == hipRoundPosInf) {
     exp = {0x00U, 0x7EU, 0x7FU, 0x81U, 0x82U, 0x82U, 0x7EU, 0x7FU, 0x81U, 0x82U, 0x82U, 0xFE, 0xFE,
-           0x01U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x01U};
+           0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x01U};
   } else {
     exp = {0x00U, 0x7EU, 0x7EU, 0x81U, 0x81U, 0x82U, 0x7EU, 0x7EU, 0x81U, 0x81U, 0x82U, 0xFD, 0xFD,
            0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x01U};
@@ -709,5 +710,89 @@ HIP_TEMPLATE_TEST_CASE(Unit_e8m0_int_conversions_saturation_boundary, int, unsig
     INFO("encoding:0x" << std::hex << static_cast<unsigned>(in[i]) << std::dec
                        << " out:" << out[i] << " expected_max:" << expected_max);
     REQUIRE(out[i] == expected_max);
+  }
+}
+
+// Rounding up (hipRoundPosInf) to e8m0: 2^-127 is code 0x00, so it and every smaller magnitude
+// give 0x00; only magnitudes above 2^-127 round up to 0x01 or more.
+// https://github.com/ROCm/rocm-systems/issues/13523
+HIP_TEST_CASE(Unit_e8m0_round_up_near_smallest_value) {
+  bool run_on_host = GENERATE(true, false);
+  __hip_saturation_t saturation = GENERATE(__HIP_NOSAT, __HIP_SATFINITE);
+  const hipRoundMode rounding = hipRoundPosInf;
+
+  SECTION("float") {
+    const float p127 = std::ldexp(1.0f, -127);  // float subnormal 0x00400000
+    const float p126 = std::ldexp(1.0f, -126);
+    std::vector<float> in = {p127,
+                             -p127,
+                             std::ldexp(1.0f, -128),
+                             std::numeric_limits<float>::denorm_min(),
+                             std::nextafter(p127, 1.0f),
+                             std::ldexp(1.5f, -127),
+                             p126,
+                             std::nextafter(p126, 1.0f)};
+    std::vector<unsigned char> exp = {0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x01U, 0x01U, 0x02U};
+    std::vector<unsigned char> out(in.size());
+    if (run_on_host) {
+      host_cvt_float_to_e8m0(in, out, saturation, rounding);
+    } else {
+      device_cvt_float_to_e8m0(in, out, saturation, rounding);
+    }
+    for (size_t i = 0; i < in.size(); ++i) {
+      INFO("input:" << std::hexfloat << in[i] << " out:" << +out[i] << " exp:" << +exp[i]);
+      REQUIRE(out[i] == exp[i]);
+    }
+  }
+
+  SECTION("double") {
+    const double p127 = std::ldexp(1.0, -127);
+    const double p126 = std::ldexp(1.0, -126);
+    std::vector<double> in = {p127,
+                              -p127,
+                              std::ldexp(1.5, -200),
+                              -std::ldexp(1.5, -200),
+                              std::nextafter(p127, 0.0),
+                              3 * std::numeric_limits<double>::denorm_min(),
+                              std::nextafter(p127, 1.0),
+                              std::ldexp(1.5, -127),
+                              p126,
+                              std::nextafter(p126, 1.0)};
+    std::vector<unsigned char> exp = {0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                      0x00U, 0x01U, 0x01U, 0x01U, 0x02U};
+    std::vector<unsigned char> out(in.size());
+    if (run_on_host) {
+      host_cvt_double_to_e8m0(in, out, saturation, rounding);
+    } else {
+      device_cvt_double_to_e8m0(in, out, saturation, rounding);
+    }
+    for (size_t i = 0; i < in.size(); ++i) {
+      INFO("input:" << std::hexfloat << in[i] << " out:" << +out[i] << " exp:" << +exp[i]);
+      REQUIRE(out[i] == exp[i]);
+    }
+  }
+
+  SECTION("bfloat16") {
+    // bf16 0x0040 is 2^-127, 0x0080 is 2^-126
+    std::vector<unsigned short> bits = {0x0040, 0x8040, 0x0020, 0x0001,
+                                        0x0041, 0x0060, 0x0080, 0x0081};
+    std::vector<__hip_bfloat16> in;
+    for (unsigned short b : bits) {
+      __hip_bfloat16_raw raw;
+      raw.x = b;
+      in.push_back(__hip_bfloat16(raw));
+    }
+    std::vector<unsigned char> exp = {0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x01U, 0x01U, 0x02U};
+    std::vector<unsigned char> out(in.size());
+    if (run_on_host) {
+      host_cvt_bfloat16raw_to_e8m0(in, out, saturation, rounding);
+    } else {
+      device_cvt_bfloat16raw_to_e8m0(in, out, saturation, rounding);
+    }
+    for (size_t i = 0; i < in.size(); ++i) {
+      INFO("bf16 bits:0x" << std::hex << bits[i] << std::dec << " out:" << +out[i]
+                          << " exp:" << +exp[i]);
+      REQUIRE(out[i] == exp[i]);
+    }
   }
 }
