@@ -408,11 +408,18 @@ ncclConfig_t
   (all-to-all, scatter, gather). It does not restrict which peers a rank is allowed
   to communicate with.
 
-  The value is read in two places only: the per-peer channel tiling enabled by
-  ``RCCL_SATURATE_P2P_NCHANNELS`` (on by default for gfx1250 only), and the
-  multi-node per-peer reduction, which requires more than one node and
-  ``nChannelsPerNetPeer`` left unset. A single-node job on another architecture
-  with default settings is unaffected by this field.
+  The per-peer channel count is sized from it in three places only: the per-peer
+  channel tiling enabled by ``RCCL_SATURATE_P2P_NCHANNELS`` (on by default for
+  gfx1250 only), the single-node reduction for GPUs split into compute
+  partitions, and the multi-node per-peer reduction, which requires more than one
+  node and ``nChannelsPerNetPeer`` left unset.
+
+  Scheduling also reads it on every architecture: below the communicator size,
+  a send/recv starts from the whole per-peer count instead of its share across
+  all ranks. Message size and transport limits can still lower the final count.
+  A transfer to one peer then tends to use more channels, and send/recv-based
+  collectives on the same communicator share them across peers and can run
+  slower. The per-peer count never exceeds 128 channels.
 
   Defaults to ``NCCL_CONFIG_UNDEF_INT``, which resolves to the number of ranks in
   the communicator. Values greater than the number of ranks are capped to the

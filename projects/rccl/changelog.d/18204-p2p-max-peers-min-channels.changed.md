@@ -1,0 +1,1 @@
+* `NCCL_P2P_MAX_PEERS` below the communicator size now also makes each send/recv start from the whole per-peer channel count instead of its share across all ranks. Message size and transport limits can still lower the final count.

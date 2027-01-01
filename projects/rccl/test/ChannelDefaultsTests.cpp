@@ -8,7 +8,7 @@
 // ncclTopoComputeP2pChannels (src/graph/paths.cc):
 //
 //   gfx942 / gfx950 -> 4 * CHANNEL_LIMIT (64)
-//   gfx1250         -> MAXCHANNELS
+//   gfx1250         -> MAXCHANNELS, at most NCCL_MAX_P2P_POOL_CHANNELS (256)
 //
 // and that setting NCCL_MAX_P2P_NCHANNELS is what moves the bound off that default.
 //
@@ -37,6 +37,7 @@ namespace
 constexpr int kDefaultCollChannels = MAXCHANNELS;   // pool the P2P side inherits
 constexpr int kInputChannelsPerPeer = 8;            // as set by ncclTopoComputeP2pChannelsPerPeer
 constexpr int kNonGfx1250Default = 4 * CHANNEL_LIMIT;
+constexpr int kGfx1250Default = std::min((int)MAXCHANNELS, NCCL_MAX_P2P_POOL_CHANNELS);
 
 struct ResolvedChannels
 {
@@ -200,7 +201,7 @@ TEST(ChannelDefaults, Gfx950_DefaultsTo64)
 TEST(ChannelDefaults, Gfx1250_DefaultsToMaxChannels)
 {
     const ResolvedChannels r = ResolveP2pChannels("gfx1250", /*nRanks=*/8);
-    EXPECT_EQ(r.p2pnChannels, (int)MAXCHANNELS);
+    EXPECT_EQ(r.p2pnChannels, kGfx1250Default);
     ExpectPoolInvariant(r);
 }
 
@@ -364,7 +365,7 @@ TEST(ChannelDefaults, Gfx1250_SaturateCanBeDisabled)
         []()
         {
             const ResolvedChannels r = ResolveP2pChannels("gfx1250", /*nRanks=*/8);
-            EXPECT_EQ(r.p2pnChannels, (int)MAXCHANNELS);
+            EXPECT_EQ(r.p2pnChannels, kGfx1250Default);
             EXPECT_EQ(r.p2pnChannelsPerPeer, kInputChannelsPerPeer);
             ExpectPoolInvariant(r);
         },
@@ -395,7 +396,7 @@ TEST(ChannelDefaults, Gfx1250_SaturateDividesByMaxP2pPeers)
 {
     const ResolvedChannels r = ResolveP2pChannels("gfx1250", /*nRanks=*/8, kDefaultCollChannels,
                                                   /*nNodes=*/1, /*allRanksLocal=*/false, /*maxP2pPeers=*/2);
-    EXPECT_EQ(r.p2pnChannelsPerPeer, pow2Down(r.p2pnChannels / 2));
+    EXPECT_EQ(r.p2pnChannelsPerPeer, std::min(pow2Down(r.p2pnChannels / 2), 128));
     EXPECT_GT(r.p2pnChannelsPerPeer, pow2Down(r.p2pnChannels / 8)) << "must not divide by nRanks";
     ExpectPoolInvariant(r);
 }
@@ -409,12 +410,13 @@ TEST(ChannelDefaults, Gfx1250_MaxP2pPeersEqualsNRanks_MatchesLegacy)
     ExpectPoolInvariant(r);
 }
 
-// One peer takes the whole pool. The pool invariant still has to hold at the extreme.
+// One peer takes the whole pool, up to the 128 channels a P2P work can store. The pool invariant still has to
+// hold at the extreme.
 TEST(ChannelDefaults, Gfx1250_MaxP2pPeersOne_TakesWholePoolPerPeer)
 {
     const ResolvedChannels r = ResolveP2pChannels("gfx1250", /*nRanks=*/8, kDefaultCollChannels,
                                                   /*nNodes=*/1, /*allRanksLocal=*/false, /*maxP2pPeers=*/1);
-    EXPECT_EQ(r.p2pnChannelsPerPeer, r.p2pnChannels);
+    EXPECT_EQ(r.p2pnChannelsPerPeer, std::min(r.p2pnChannels, 128));
     ExpectPoolInvariant(r);
 }
 
@@ -452,7 +454,7 @@ TEST(ChannelDefaults, Gfx1250_CopyEngineDoesNotChangeCommunicatorChannels)
         []()
         {
             const ResolvedChannels r = ResolveP2pChannels("gfx1250", /*nRanks=*/8);
-            EXPECT_EQ(r.p2pnChannels, (int)MAXCHANNELS);
+            EXPECT_EQ(r.p2pnChannels, kGfx1250Default);
             EXPECT_EQ(r.p2pnChannelsPerPeer, pow2Down(r.p2pnChannels / 8));
             ExpectPoolInvariant(r);
         },

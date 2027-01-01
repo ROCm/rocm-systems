@@ -461,7 +461,7 @@ __device__ __forceinline__ uint32_t progressCounterScanBatch() {
     // P2P completion is owned by the channel running part 0, with the same mapping arguments as sendrecv.h.
     for (int w = 0; w < ncclShmem.nWorks; w++) {
       struct ncclDevWorkP2p* work = (struct ncclDevWorkP2p*)(ncclShmem.workStorage + w * ncclShmem.workSize);
-      if (ncclP2pChannelRunsFirstPart(work->nP2pChannels, work->channelBase, ncclShmem.channelId,
+      if (ncclP2pChannelRunsFirstPart(ncclP2pWorkPoolChannels(work), work->channelBase, ncclShmem.channelId,
                                       ncclShmem.comm.p2pnChannelsPerPeer, ncclShmem.comm.nNodes,
                                       ncclShmem.comm.p2pChannelShiftSize)) {
         count++;
