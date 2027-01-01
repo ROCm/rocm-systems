@@ -1,0 +1,1 @@
+* `RCCL_FABRIC_CHECK_ON_ERROR` (default `1`): on the first unexpected `CUDACHECK` or `CUCHECK` failure on a known GPU, RCCL re-reads that GPU's UALoE fabric state and appends it to the error, flagging a vPoD state, bandwidth share, or vPoD assignment that changed since initialization. Set `0` to skip the re-read.

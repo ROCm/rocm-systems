@@ -552,6 +552,8 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   /* DMA-BUF support */
   if (resources->useGdr && resources->useDmaBuf && ncclCuMemEnable()) {
+    // RCCL: the fallbacks below recover these failures, so they must not set ncclGetLastError or take the fabric note.
+    rcclNoWarnScope noWarn(NCCL_NET);
     CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)mapMem->cpuPtr, mapMem->size,
                                               CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
                                               getHandleForAddressRangeFlags(resources->useGdr)),
@@ -669,6 +671,8 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   /* DMA-BUF support */
   if (resources->useGdr && resources->useDmaBuf && ncclCuMemEnable()) {
+    // RCCL: the fallbacks below recover these failures, so they must not set ncclGetLastError or take the fabric note.
+    rcclNoWarnScope noWarn(NCCL_NET);
     CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)mapMem->cpuPtr, mapMem->size,
                                               CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
                                               getHandleForAddressRangeFlags(resources->useGdr)),
@@ -1506,6 +1510,8 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
 #if CUDART_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   /* DMA-BUF support */
   if (resources->useGdr && resources->useDmaBuf && ncclCuMemEnable()) {
+    // RCCL: the fallbacks below recover these failures, so they must not set ncclGetLastError or take the fabric note.
+    rcclNoWarnScope noWarn(NCCL_NET);
     CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
                                               CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
                                               getHandleForAddressRangeFlags(resources->useGdr)),
@@ -1575,6 +1581,8 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
 #if CUDART_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   /* DMA-BUF support */
   if (resources->useGdr && resources->useDmaBuf && ncclCuMemEnable()) {
+    // RCCL: the fallbacks below recover these failures, so they must not set ncclGetLastError or take the fabric note.
+    rcclNoWarnScope noWarn(NCCL_NET);
     CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
                                               CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
                                               getHandleForAddressRangeFlags(resources->useGdr)),

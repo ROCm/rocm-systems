@@ -2114,6 +2114,12 @@
           "test_filter": "Register.ProcessIsolatedRegisterTests"
         },
         {
+          "name": "HipErrorLastError",
+          "description": "Verify injected HIP failures reach ncclGetLastError with the failing call and site; on a GPU in an active UALoE vPoD the fabric note is added and RCCL_FABRIC_CHECK_ON_ERROR=0 removes it, off the fabric those cases skip",
+          "test_filter": "HipErrorLastError.*",
+          "timeout": 120
+        },
+        {
           "name": "Register.P2pIpcSegmentReuse",
           "description": "Verify a reused P2P IPC registration stays in bounds when the registered buffer spans multiple cuMem segments",
           "test_filter": "Register.P2pIpcSegmentReuse"

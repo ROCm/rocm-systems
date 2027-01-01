@@ -11,6 +11,7 @@
 #include "nccl.h"
 #include "nccl_common.h"
 #include <stdio.h>
+#include <string.h>
 #include <thread>
 #include "compiler.h"
 
@@ -60,6 +61,22 @@ extern char ncclLastError[];
     ncclDebugNoWarn = oldNoWarn; \
   } while (0)
 
+// NOWARN for the rest of a scope. Unlike the macro, it is restored on a return or a goto out of the scope.
+class rcclNoWarnScope {
+public:
+  explicit rcclNoWarnScope(int flags) : old_(ncclDebugNoWarn) {
+    ncclDebugNoWarn = flags;
+  }
+  ~rcclNoWarnScope() {
+    ncclDebugNoWarn = old_;
+  }
+  rcclNoWarnScope(const rcclNoWarnScope&) = delete;
+  rcclNoWarnScope& operator=(const rcclNoWarnScope&) = delete;
+
+private:
+  int old_;
+};
+
 #define INFO(FLAGS, ...) \
   do { \
     if (ncclDebugShouldLog(NCCL_LOG_INFO, (unsigned long)(FLAGS), ncclDebugMask)) \
@@ -108,10 +125,41 @@ void ncclResetDebugInit();
 }
 #endif
 
-// RCCL custom error message handling.
-static inline ncclResult_t rcclCudaErrorHandler(cudaError_t err) {
-    // Print the cuda error
-  ERROR("HIP failure: '%s'", cudaGetErrorString(err));
+#if !defined(NCCL_OS_WINDOWS)
+// Weak so the host micro tests, which stub ncclDebugLog and link neither debug.cc nor
+// amdsmi_wrap.cc, still link. Null-check before calling.
+void ncclDebugSetLastError(const char* msg) __attribute__((weak));
+void rcclFabricErrorNote(char* note, size_t len) __attribute__((weak));
+#define RCCL_HAVE_ERROR_HOOKS 1
+#endif
+
+// Leaves note empty when there is nothing to add.
+static inline void rcclFabricNoteIfLinked(char* note, size_t len) {
+  if (len > 0) note[0] = '\0';
+#ifdef RCCL_HAVE_ERROR_HOOKS
+  if (rcclFabricErrorNote) rcclFabricErrorNote(note, len);
+#endif
+}
+
+// RCCL custom error message handling. The defaulted file and line resolve at the caller.
+static inline ncclResult_t rcclCudaErrorHandler(cudaError_t err, const char* call = nullptr,
+                                                const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+  const char* slash = strrchr(file, '/');
+  const char* fileName = slash != nullptr ? slash + 1 : file;
+  char fabricNote[256] = "";
+  // The note describes the current GPU. After a failed set-device that is still the previous one, and an invalid or
+  // missing device names none, so the note would describe a GPU the call did not target.
+  const bool deviceUnknown = err == cudaErrorInvalidDevice || err == cudaErrorNoDevice ||
+                             (call != nullptr && strstr(call, "SetDevice(") != nullptr);
+  if (!deviceUnknown) rcclFabricNoteIfLinked(fabricNote, sizeof(fabricNote));
+  char msg[512];
+  snprintf(msg, sizeof(msg), "HIP failure %d '%s'%s%.160s at %s:%d%s", (int)err, cudaGetErrorString(err),
+           call != nullptr ? " from " : "", call != nullptr ? call : "", fileName, line, fabricNote);
+  ncclDebugLog(NCCL_LOG_ERROR, NCCL_ALL, file, line, "%s", msg);
+  // ERROR does not set ncclLastError, which is what ncclGetLastError() and rccl-tests report.
+#ifdef RCCL_HAVE_ERROR_HOOKS
+  if (ncclDebugSetLastError) ncclDebugSetLastError(msg);
+#endif
 
     // Special error message here:
   switch (err) {

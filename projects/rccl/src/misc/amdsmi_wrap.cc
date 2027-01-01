@@ -3,6 +3,7 @@
 #include "amdsmi_wrap.h"
 #include "alt_rsmi.h"
 #include "core.h"
+#include "nvmlwrap.h"
 #include "utils.h"
 #include <algorithm>
 #include <cstdio>
@@ -63,6 +64,7 @@ RCCL_PARAM(UseAmdSmiLib, "USE_AMD_SMI_LIB",
 
 RCCL_PARAM(FabricTelemetryEnable, "FABRIC_TELEMETRY_ENABLE", 0); // Opt-in: sample and log fabric telemetry
 RCCL_PARAM(FabricTelemetryIntervalMs, "FABRIC_TELEMETRY_INTERVAL_MS", 1000); // Sampling period in milliseconds
+RCCL_PARAM(FabricCheckOnError, "FABRIC_CHECK_ON_ERROR", 1); // Re-read fabric state on the first HIP failure
 
 #include <dlfcn.h>
 #define RCCL_AMDSMI_FN(name, rettype, arglist) rettype(*pfn_##name) arglist = nullptr;
@@ -142,6 +144,10 @@ ncclResult_t fabricInitResult = ncclSuccess;
 // Whether fabric discovery ended up on sysfs rather than the library's typed path.
 // Written once under fabricLock during initialization, read afterwards.
 bool fabricUsedSysfs = false;
+// Set once amdsmiFabricDevices is fully populated; fabricInitialized is set before the table is.
+std::atomic<bool> fabricCacheReady{false};
+// Set by the first rcclFabricErrorNote() that gets past its checks; later HIP failures add no note.
+std::atomic<bool> fabricErrorNoteTaken{false};
 std::mutex amdSmiInitLock;
 ncclResult_t amdSmiInitResult = ncclSuccess;
 bool amdSmiInitCalled = false;
@@ -605,6 +611,58 @@ ncclResult_t amd_smi_getFirmwareVersion(uint32_t deviceIndex, uint64_t* fwVersio
  * networking, similar to how nvmlwrap.cc provides MNNVL support for NVIDIA.
  ************************************************************************/
 
+// Reads one device's fabric info. On failure devInfo is zeroed (fabricSupported false) and false is returned.
+static bool readFabricDeviceInfo(uint32_t d, bool useSysfs, struct amdsmiFabricDeviceInfo* devInfo) {
+  memset(devInfo, 0, sizeof(*devInfo));
+
+  if (useSysfs) {
+    ARSMI_fabricInfo arsmiInfo;
+    if (ARSMI_get_fabric_info(d, &arsmiInfo) != 0) return false;
+    devInfo->fabricSupported = (bool)arsmiInfo.supported;
+    devInfo->fabricType = (amdsmi_fabric_type_t)arsmiInfo.fabric_type;
+    devInfo->state = (amdsmi_fabric_accelerator_vpod_state_t)arsmiInfo.accel_state;
+    devInfo->acceleratorId = arsmiInfo.accel_id;
+    devInfo->bandwidth = arsmiInfo.bandwidth;
+    devInfo->latency = arsmiInfo.latency;
+    memcpy(devInfo->clusterUuid, arsmiInfo.ppod_id, sizeof(devInfo->clusterUuid));
+    devInfo->ppodSize = arsmiInfo.ppod_size;
+    devInfo->cliqueId = arsmiInfo.vpod_id;
+    devInfo->vpodSize = arsmiInfo.vpod_size;
+    return true;
+  }
+
+  amdsmi_processor_handle procHandle;
+  if (getProcessorHandle(d, &procHandle) != ncclSuccess || !amd_smi_FabricFunctionsLoaded()) {
+    WARN("AMD SMI fabric: unable to get processor handle or fabric functions not loaded for device %u, skipping "
+         "fabric detection",
+         d);
+    return false;
+  }
+  amdsmi_fabric_info_t fabricInfo;
+  memset(&fabricInfo, 0, sizeof(fabricInfo));
+  amdsmi_status_t status = pfn_amdsmi_get_gpu_fabric_info(procHandle, &fabricInfo);
+  if (status != AMDSMI_STATUS_SUCCESS) return false;
+  const uint32_t fabricVersion = amdSmiFabricInfoVersion(fabricInfo);
+  if (!amdSmiFabricVersionUsable(fabricVersion)) {
+    WARN("AMD SMI fabric: unexpected fabric info version %u for device %u, expected %u", fabricVersion, d,
+         AMDSMI_FABRIC_INFO_CURRENT_VERSION);
+    return false;
+  }
+  const amdsmi_fabric_info_v1_t* v1 = amdSmiFabricInfoV1(fabricInfo);
+  devInfo->fabricSupported = amdSmiFabricStateUsable(v1->fabric_type, v1->accel_state);
+  devInfo->fabricType = v1->fabric_type;
+  devInfo->state = v1->accel_state;
+  devInfo->acceleratorId = v1->accelerator_id;
+  // amd-smi leaves a field it could not read at UINT32_MAX; 0 is how an unreported bandwidth is carried on.
+  devInfo->bandwidth = v1->bandwidth == UINT32_MAX ? 0 : v1->bandwidth;
+  devInfo->latency = v1->latency;
+  memcpy(devInfo->clusterUuid, v1->ppod_id, sizeof(v1->ppod_id));
+  devInfo->ppodSize = v1->ppod_size;
+  devInfo->cliqueId = v1->vpod_id;
+  devInfo->vpodSize = v1->vpod_size;
+  return true;
+}
+
 ncclResult_t amd_smi_ensureFabricInitialized() {
   // Optimization to avoid repeatedly grabbing the lock when we only want to
   // read from the global tables (same pattern as ncclNvmlEnsureInitialized)
@@ -702,60 +760,7 @@ ncclResult_t amd_smi_ensureFabricInitialized() {
 
   for (uint32_t d = 0; d < numDevs; d++) {
     struct amdsmiFabricDeviceInfo* devInfo = &amdsmiFabricDevices[d];
-    memset(devInfo, 0, sizeof(*devInfo));
-
-    if (useSysfs) {
-      ARSMI_fabricInfo arsmiInfo;
-      if (ARSMI_get_fabric_info(d, &arsmiInfo) != 0) {
-        devInfo->fabricSupported = false;
-        continue;
-      }
-      devInfo->fabricSupported = (bool)arsmiInfo.supported;
-      devInfo->fabricType = (amdsmi_fabric_type_t)arsmiInfo.fabric_type;
-      devInfo->state = (amdsmi_fabric_accelerator_vpod_state_t)arsmiInfo.accel_state;
-      devInfo->acceleratorId = arsmiInfo.accel_id;
-      devInfo->bandwidth = arsmiInfo.bandwidth;
-      devInfo->latency = arsmiInfo.latency;
-      memcpy(devInfo->clusterUuid, arsmiInfo.ppod_id, sizeof(devInfo->clusterUuid));
-      devInfo->ppodSize = arsmiInfo.ppod_size;
-      devInfo->cliqueId = arsmiInfo.vpod_id;
-      devInfo->vpodSize = arsmiInfo.vpod_size;
-    } else {
-      amdsmi_processor_handle procHandle;
-      if (getProcessorHandle(d, &procHandle) != ncclSuccess || !amd_smi_FabricFunctionsLoaded()) {
-        WARN("AMD SMI fabric: unable to get processor handle or fabric functions not loaded for device %u, skipping "
-             "fabric detection",
-             d);
-        devInfo->fabricSupported = false;
-        continue;
-      }
-      amdsmi_fabric_info_t fabricInfo;
-      memset(&fabricInfo, 0, sizeof(fabricInfo));
-      amdsmi_status_t status = pfn_amdsmi_get_gpu_fabric_info(procHandle, &fabricInfo);
-      if (status != AMDSMI_STATUS_SUCCESS) {
-        devInfo->fabricSupported = false;
-        continue;
-      }
-      const uint32_t fabricVersion = amdSmiFabricInfoVersion(fabricInfo);
-      if (!amdSmiFabricVersionUsable(fabricVersion)) {
-        WARN("AMD SMI fabric: unexpected fabric info version %u for device %u, expected %u", fabricVersion, d,
-             AMDSMI_FABRIC_INFO_CURRENT_VERSION);
-        devInfo->fabricSupported = false;
-        continue;
-      }
-      const amdsmi_fabric_info_v1_t* v1 = amdSmiFabricInfoV1(fabricInfo);
-      devInfo->fabricSupported = amdSmiFabricStateUsable(v1->fabric_type, v1->accel_state);
-      devInfo->fabricType = v1->fabric_type;
-      devInfo->state = v1->accel_state;
-      devInfo->acceleratorId = v1->accelerator_id;
-      // amd-smi leaves a field it could not read at UINT32_MAX; 0 is how an unreported bandwidth is carried on.
-      devInfo->bandwidth = v1->bandwidth == UINT32_MAX ? 0 : v1->bandwidth;
-      devInfo->latency = v1->latency;
-      memcpy(devInfo->clusterUuid, v1->ppod_id, sizeof(v1->ppod_id));
-      devInfo->ppodSize = v1->ppod_size;
-      devInfo->cliqueId = v1->vpod_id;
-      devInfo->vpodSize = v1->vpod_size;
-    }
+    (void)readFabricDeviceInfo(d, useSysfs, devInfo);
 
     if (devInfo->fabricSupported) {
       uint64_t uuidHigh, uuidLow;
@@ -769,6 +774,7 @@ ncclResult_t amd_smi_ensureFabricInitialized() {
     }
   }
 
+  fabricCacheReady.store(true, std::memory_order_release);
   fabricInitResult = ncclSuccess;
   return fabricInitResult;
 }
@@ -794,6 +800,43 @@ ncclResult_t amd_smi_getFabricDeviceInfo(uint32_t deviceIndex, struct amdsmiFabr
 
   *info = amdsmiFabricDevices[deviceIndex];
   return ncclSuccess;
+}
+
+void rcclFabricErrorNote(char* note, size_t len) {
+  if (len == 0) return;
+  note[0] = '\0';
+  if (rcclParamFabricCheckOnError() == 0) return;
+  // A failure under NOWARN is expected or recovered, so it must not use up the once-per-process note.
+  if (ncclDebugNoWarn != 0) return;
+  // Never initialize anything from an error path; only compare against a finished cache.
+  if (!fabricCacheReady.load(std::memory_order_acquire) || amdsmiFabricDeviceCount == 0) return;
+  if (std::none_of(amdsmiFabricDevices, amdsmiFabricDevices + amdsmiFabricDeviceCount,
+                   [](const amdsmiFabricDeviceInfo& info) { return info.fabricSupported; })) {
+    return;
+  }
+  // Before the lock: a HIP failure in the calls below re-enters here on the thread that holds it.
+  if (fabricErrorNoteTaken.load(std::memory_order_acquire)) return;
+  // amdSmiInitLock keeps amd_smi_init and amd_smi_shutdown from running under the reads below. They make no
+  // HIP calls while holding it, so a busy lock belongs to another thread and the note is skipped.
+  std::unique_lock<std::mutex> lock(amdSmiInitLock, std::try_to_lock);
+  if (!lock.owns_lock() || !amdSmiInitCalled) return;
+  // Once per process: later failures are usually fallout of the first.
+  if (fabricErrorNoteTaken.exchange(true)) return;
+
+  int dev = -1;
+  char busId[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
+  if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetPCIBusId(busId, sizeof(busId), dev) != cudaSuccess) return;
+  // The note reports a failed lookup or read, so their WARNs go to INFO; amd-smi ERROR lines still print.
+  uint32_t d = UINT32_MAX;
+  ncclResult_t lookup = ncclInternalError;
+  NOWARN(lookup = amd_smi_getDeviceIndexByPciBusId(busId, &d), NCCL_INIT);
+  if (lookup != ncclSuccess || d >= (uint32_t)amdsmiFabricDeviceCount) return;
+  if (!amdsmiFabricDevices[d].fabricSupported) return;
+
+  struct amdsmiFabricDeviceInfo now;
+  bool readOk = false;
+  NOWARN(readOk = readFabricDeviceInfo(d, fabricUsedSysfs, &now), NCCL_INIT);
+  amdSmiFabricFormatErrorNote(amdsmiFabricDevices[d], readOk ? &now : nullptr, busId, note, len);
 }
 
 ncclResult_t amd_smi_getFabricBandwidth(uint32_t deviceIndex, uint32_t* bandwidthMBps) {

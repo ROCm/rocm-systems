@@ -443,4 +443,108 @@ TEST(AmdSmiFabricTelemAbi, UnknownVersionTakesTheSaferConvention)
     EXPECT_TRUE(amdSmiTelemIdUsesOutParam(kAmdSmiLibVersionUnknown));
 }
 
+// ---------------------------------------------------------------------------
+// Fabric note appended to a HIP failure
+//
+// On the first HIP failure RCCL re-reads the failing GPU's fabric state and
+// compares it with what it cached at init, so a drained or down port, a vPoD
+// that left ACTIVE, or a reassignment shows up in the RCCL error itself.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+amdsmiFabricDeviceInfo activeFabric()
+{
+    amdsmiFabricDeviceInfo info = {};
+    info.fabricSupported = true;
+    info.fabricType = AMDSMI_FABRIC_TYPE_UALOE;
+    info.state = AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ACTIVE;
+    info.bandwidth = 360000;
+    info.cliqueId = 3;
+    info.vpodSize = 72;
+    return info;
+}
+} // namespace
+
+TEST(AmdSmiFabricErrorNote, StateNamesCoverEveryState)
+{
+    EXPECT_STREQ(amdSmiFabricStateName(AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNCONFIGURED), "UNCONFIGURED");
+    EXPECT_STREQ(amdSmiFabricStateName(AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_CONFIGURED), "CONFIGURED");
+    EXPECT_STREQ(amdSmiFabricStateName(AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_READY), "READY");
+    EXPECT_STREQ(amdSmiFabricStateName(AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ACTIVE), "ACTIVE");
+    EXPECT_STREQ(amdSmiFabricStateName(AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ERROR), "ERROR");
+    EXPECT_STREQ(amdSmiFabricStateName(AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNKNOWN), "UNKNOWN");
+}
+
+TEST(AmdSmiFabricErrorNote, UnchangedStateIsReportedAsUnchanged)
+{
+    const amdsmiFabricDeviceInfo atInit = activeFabric();
+    char note[256];
+    amdSmiFabricFormatErrorNote(atInit, &atInit, "0000:05:00.0", note, sizeof(note));
+    EXPECT_STREQ(note, " [fabric 0000:05:00.0: state ACTIVE, bw 360.0 GB/s, vPoD 3 size 72, unchanged since init]");
+}
+
+// A drained or down port leaves the vPoD ACTIVE but lowers its bandwidth share.
+TEST(AmdSmiFabricErrorNote, BandwidthDropIsReportedAsChange)
+{
+    const amdsmiFabricDeviceInfo atInit = activeFabric();
+    amdsmiFabricDeviceInfo now = atInit;
+    now.bandwidth = 350000;
+    char note[256];
+    amdSmiFabricFormatErrorNote(atInit, &now, "0000:05:00.0", note, sizeof(note));
+    EXPECT_STREQ(note, " [fabric 0000:05:00.0 changed since init: state ACTIVE->ACTIVE, bw 360.0->350.0 GB/s, "
+                       "vPoD 3 size 72->3 size 72; check AFM/IFoE and dmesg]");
+}
+
+TEST(AmdSmiFabricErrorNote, StateLossIsReportedAsChange)
+{
+    const amdsmiFabricDeviceInfo atInit = activeFabric();
+    amdsmiFabricDeviceInfo now = atInit;
+    now.fabricSupported = false;
+    now.state = AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ERROR;
+    char note[256];
+    amdSmiFabricFormatErrorNote(atInit, &now, "0000:05:00.0", note, sizeof(note));
+    EXPECT_NE(strstr(note, "state ACTIVE->ERROR"), nullptr) << note;
+}
+
+TEST(AmdSmiFabricErrorNote, VpodReassignmentIsReportedAsChange)
+{
+    const amdsmiFabricDeviceInfo atInit = activeFabric();
+    amdsmiFabricDeviceInfo now = atInit;
+    now.cliqueId = 4;
+    now.vpodSize = 64;
+    char note[256];
+    amdSmiFabricFormatErrorNote(atInit, &now, "0000:05:00.0", note, sizeof(note));
+    EXPECT_NE(strstr(note, "vPoD 3 size 72->4 size 64"), nullptr) << note;
+}
+
+TEST(AmdSmiFabricErrorNote, FailedReadOnFabricGpuIsReported)
+{
+    const amdsmiFabricDeviceInfo atInit = activeFabric();
+    char note[256];
+    amdSmiFabricFormatErrorNote(atInit, nullptr, "0000:05:00.0", note, sizeof(note));
+    EXPECT_STREQ(note, " [fabric 0000:05:00.0: state read failed after the error, was ACTIVE at init; "
+                       "check AFM/IFoE and dmesg]");
+}
+
+TEST(AmdSmiFabricErrorNote, NonFabricGpuAddsNothing)
+{
+    const amdsmiFabricDeviceInfo atInit = {};
+    char note[256] = "stale";
+    amdSmiFabricFormatErrorNote(atInit, &atInit, "0000:05:00.0", note, sizeof(note));
+    EXPECT_STREQ(note, "");
+    strcpy(note, "stale");
+    amdSmiFabricFormatErrorNote(atInit, nullptr, "0000:05:00.0", note, sizeof(note));
+    EXPECT_STREQ(note, "");
+}
+
+// The note is spliced into a fixed-size HIP failure message, so it must truncate rather than overrun.
+TEST(AmdSmiFabricErrorNote, TruncatesToBuffer)
+{
+    const amdsmiFabricDeviceInfo atInit = activeFabric();
+    char note[16];
+    amdSmiFabricFormatErrorNote(atInit, &atInit, "0000:05:00.0", note, sizeof(note));
+    EXPECT_EQ(strlen(note), sizeof(note) - 1);
+}
+
 } // namespace RcclUnitTesting

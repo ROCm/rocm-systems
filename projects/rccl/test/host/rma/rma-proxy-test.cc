@@ -708,6 +708,25 @@ TEST_F(RmaProxyRegisterWindowTest, FlagOffOrSingleSegment_KeepsTheDevelopPath) {
     }
 }
 
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+// RCCL: the regMrSym fallback recovers a failed export, so it must not set ncclGetLastError() or take the
+// fabric note.
+TEST_F(RmaProxyRegisterWindowTest, CuMemExportFails_ExportsUnderNoWarnAndRegistersPlain) {
+    ScopedHook cuMemOn(g_cuMemEnable, [] { return 1; });
+    std::vector<int> exportNoWarn;
+    ScopedHook exportFails(g_hipMemGetHandleForAddressRange,
+                           [&exportNoWarn](void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long) {
+                               exportNoWarn.push_back(ncclDebugNoWarn);
+                               return hipErrorNotSupported;
+                           });
+    ASSERT_EQ(ncclSuccess, ncclRmaProxyRegister(comm_.get(), window_, sizeof(window_), wins_));
+    EXPECT_EQ(std::vector<int>{NCCL_NET}, exportNoWarn);
+    EXPECT_EQ(0, ncclDebugNoWarn);
+    ASSERT_EQ(1u, rmaNet_.regs.size());
+    EXPECT_FALSE(rmaNet_.regs[0].dmaBuf);
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // Whichever type is chosen, the proxy polls these signals from the host, so the
 // registration must keep NCCL_NET_MR_FLAG_FORCE_SO.
