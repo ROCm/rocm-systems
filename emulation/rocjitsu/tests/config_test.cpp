@@ -13,6 +13,7 @@
 
 #include "checkpoint_generated.h"
 #include "embedded_schema.h"
+#include "rj_arith/rj_arith.h"
 #include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/code/kernel_descriptor_abi.h"
 #include "rocjitsu/config/checkpoint.h"
@@ -207,7 +208,7 @@ bool replace_exactly_once(std::string &text, std::string_view from, std::string_
 }
 
 std::string system_graph_test_config(std::string_view manifest) {
-  return std::string(R"({"config_version":1,"vm":{"arch":"cdna5","gpu":{"device":{
+  return std::string(R"({"config_version":2,"vm":{"arch":"cdna5","gpu":{"device":{
     "gpu_id":1250,"unique_id":1250,"num_sdma_engines":0}}},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"}]}},"system":)") +
@@ -215,7 +216,7 @@ std::string system_graph_test_config(std::string_view manifest) {
 }
 
 std::string link_expression_config(std::string_view definition) {
-  return std::string(R"json({"config_version":1,"vm":{"arch":"cdna3"},"topology":{
+  return std::string(R"json({"config_version":2,"vm":{"arch":"cdna3"},"topology":{
     "root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"}]},"links":[)json") +
          std::string(definition) + "]}}";
@@ -346,7 +347,7 @@ TEST(ConfigExpressionTest, ExpandedLinksOwnNamesAfterParsing) {
 TEST(ConfigExpressionTest, ComponentRangeOverflowReturnsThroughBothLoaders) {
   for (const char *range : {"part[18446744073709551616:1]", "part[0:18446744073709551616]"}) {
     SCOPED_TRACE(range);
-    const auto json = std::string(R"json({"config_version":1,"vm":{"arch":"cdna3"},"topology":{
+    const auto json = std::string(R"json({"config_version":2,"vm":{"arch":"cdna3"},"topology":{
       "root":{"name":"soc","type":"soc","children":[
         {"name":"vram","type":"gpu_memory"},{"name":")json") +
                       range + R"json(","type":"composite"}]}}})json";
@@ -371,7 +372,7 @@ TEST(ConfigLoaderTest, RelatedReadsPreserveIndependentSettingsAndStorage) {
   auto check = [&](const fb::SimulationConfig *cfg) {
     const std::string nested = "\xef\xbb\xbf"
                                R"(/* config */ {
-      "config_version":1,"cpu_thread_budget":8,"unknown":0
+      "config_version":2,"cpu_thread_budget":8,"unknown":0
     } // end)";
     auto parsed = config::with_parsed_simulation_config_json(nested, kEmbeddedSchema,
                                                              diagnostic.emitter(), budget);
@@ -386,11 +387,11 @@ TEST(ConfigLoaderTest, RelatedReadsPreserveIndependentSettingsAndStorage) {
     return util::Result::success();
   };
   EXPECT_TRUE(
-      config::with_parsed_simulation_config_json(R"({"config_version":1,"cpu_thread_budget":4})",
+      config::with_parsed_simulation_config_json(R"({"config_version":2,"cpu_thread_budget":4})",
                                                  kEmbeddedSchema, diagnostic.emitter(), check)
           .succeeded());
   auto recovered =
-      config::with_parsed_simulation_config_json(R"({"config_version":1,"cpu_thread_budget":16})",
+      config::with_parsed_simulation_config_json(R"({"config_version":2,"cpu_thread_budget":16})",
                                                  kEmbeddedSchema, diagnostic.emitter(), budget);
   ASSERT_FALSE(recovered.failed());
   EXPECT_EQ(recovered.value(), 16u);
@@ -402,7 +403,7 @@ TEST(ConfigLoaderTest, RelatedReadsPreserveIndependentSettingsAndStorage) {
 TEST(ConfigHelperTest, ScopedParserRejectsTrailingObjectsAndSchemaDirectives) {
   config::ConfigParseScope scope;
   util::StringDiagnostic diagnostic;
-  const std::string json = R"({"config_version":1,"cpu_thread_budget":4})";
+  const std::string json = R"({"config_version":2,"cpu_thread_budget":4})";
   auto parse = [&](const std::string &input) {
     return config::with_parsed_simulation_config_json(
         input, kEmbeddedSchema, diagnostic.emitter(),
@@ -422,9 +423,9 @@ TEST(ConfigHelperTest, ScopedParserRejectsTrailingObjectsAndSchemaDirectives) {
 TEST(ConfigHelperTest, StrictSectionValidationRestoresSimulationRoot) {
   config::ConfigParseScope scope;
   util::StringDiagnostic diagnostic;
-  const std::string valid = R"({"config_version":1,"cpu_thread_budget":8,"unknown":0,
+  const std::string valid = R"({"config_version":2,"cpu_thread_budget":8,"unknown":0,
     "arithmetic":{"semantics":"loose"},"statistics":{"enabled":true}})";
-  const std::string invalid = R"({"config_version":1,
+  const std::string invalid = R"({"config_version":2,
     "arithmetic":{"semantics":"loose","typo":0},"statistics":{"enabled":true,"typo":0}})";
   for (auto validate :
        {config::validate_arithmetic_config_json, config::validate_statistics_config_json}) {
@@ -448,12 +449,12 @@ TEST(ConfigLoaderTest, ThreadSettingsRejectInvalidMetadata) {
     const char *json;
     const char *message;
   } cases[] = {
-      {R"({"config_version":1,"topology":{}})", "Thread allocation requires vm.arch and topology"},
-      {R"({"config_version":1,"vm":{},"topology":{}})",
+      {R"({"config_version":2,"topology":{}})", "Thread allocation requires vm.arch and topology"},
+      {R"({"config_version":2,"vm":{},"topology":{}})",
        "Thread allocation requires vm.arch and topology"},
-      {R"({"config_version":1,"vm":{"arch":"cdna3"}})",
+      {R"({"config_version":2,"vm":{"arch":"cdna3"}})",
        "Thread allocation requires vm.arch and topology"},
-      {R"({"config_version":1,"vm":{"arch":"invalid"},"topology":{}})",
+      {R"({"config_version":2,"vm":{"arch":"invalid"},"topology":{}})",
        "Invalid vm.arch for thread allocation"},
   };
   for (const auto &test : cases) {
@@ -495,7 +496,7 @@ TEST(ConfigLoaderTest, ThreadSettingsRejectTopologyCapacityOverflowBeforeConstru
   };
   for (const char *components : children) {
     SCOPED_TRACE(components);
-    const auto json = std::string(R"({"config_version":1,"vm":{"arch":"cdna3"},"topology":{
+    const auto json = std::string(R"({"config_version":2,"vm":{"arch":"cdna3"},"topology":{
       "root":{"name":"soc","type":"soc","children":)") +
                       components + "}}}";
     std::vector<std::string> messages;
@@ -519,7 +520,7 @@ TEST(ConfigLoaderTest, ThreadSettingsRejectTopologyCapacityOverflowBeforeConstru
 }
 
 TEST(ConfigLoaderTest, ThreadSettingsRejectTotalXcdOverflow) {
-  const char *json = R"({"config_version":1,"vm":{"arch":"cdna3","gpu":{"num_gpus":2,"device":{
+  const char *json = R"({"config_version":2,"vm":{"arch":"cdna3","gpu":{"num_gpus":2,"device":{
     "gpu_id":1250,"unique_id":1250,"num_sdma_engines":0}}},"topology":{
     "root":{"name":"soc","type":"soc","children":[
       {"name":"part[0:65536]","children":[{"name":"xcd[0:32768]","type":"xcd"}]}]}}})";
@@ -536,7 +537,7 @@ TEST(ConfigLoaderTest, ThreadSettingsRejectTotalXcdOverflow) {
 }
 
 TEST(ConfigExpressionTest, ComponentRangesPreserveHalfOpenAndEmptySemantics) {
-  const std::string json = R"json({"config_version":1,"vm":{"arch":"cdna3"},"topology":{
+  const std::string json = R"json({"config_version":2,"vm":{"arch":"cdna3"},"topology":{
     "root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"part[4294967294:4294967295]","type":"composite"},
@@ -553,7 +554,7 @@ TEST(ConfigExpressionTest, ComponentRangesPreserveHalfOpenAndEmptySemantics) {
 }
 
 TEST(ConfigExpressionTest, ComponentRangesExpandOnlyMatchingNames) {
-  const std::string json = R"json({"config_version":1,"vm":{"arch":"cdna3"},"topology":{
+  const std::string json = R"json({"config_version":2,"vm":{"arch":"cdna3"},"topology":{
     "root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"[1:3]x"},{"name":"_s1[01:02][2:4]"},
@@ -1108,7 +1109,7 @@ TEST(SystemGraphTest, RejectsManifestWithNonGpuTopologyRoot) {
 TEST(SystemGraphTest, KeepsLegacyUnknownFieldsButRejectsManifestTypos) {
   config::SystemGraph legacy;
   ASSERT_TRUE(load_system_graph_from_string_valid(
-      legacy, R"({"config_version":1,"future_field":1,"vm":{"arch":"cdna5"}})",
+      legacy, R"({"config_version":2,"future_field":1,"vm":{"arch":"cdna5"}})",
       rocjitsu::kEmbeddedSchema));
   EXPECT_FALSE(legacy.explicit_manifest);
 
@@ -1651,6 +1652,24 @@ TEST(SystemGraphTest, LegacyOneGpuKeepsRenderMinorCompatibility) {
   EXPECT_EQ(by_legacy_minor->gpu_id, by_configured_minor->gpu_id);
 }
 
+TEST(SystemGraphTest, GlobalArithmeticReachesEachGpu) {
+  std::string json;
+  ASSERT_TRUE(system_graph_thread_test_config(json));
+  json.insert(json.find('{') + 1, R"("arithmetic":{"semantics":"bit_exact_strict"},)");
+  rj_vm_t *raw = nullptr;
+  ASSERT_EQ(rj_vm_create_from_string_for_node(json.c_str(), "tray7", RJ_VM_MODE_LOCAL, &raw),
+            ROCJITSU_STATUS_SUCCESS);
+  std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, &rj_vm_destroy);
+  ASSERT_EQ(vm->vm->num_socs(), 2u);
+  for (size_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
+    const auto &cus = vm->vm->soc(gpu)->all_cus();
+    ASSERT_FALSE(cus.empty()) << gpu;
+    EXPECT_EQ(cus.front()->arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT)
+        << gpu;
+  }
+}
+
 TEST(SystemGraphTest, RejectsMultiGpuCheckpointWithoutWritingFile) {
   std::string json;
   ASSERT_TRUE(system_graph_thread_test_config(json));
@@ -1699,7 +1718,7 @@ TEST(ConfigLoaderTest, MatchesFullConstructionForRepositoryConfigurations) {
 }
 
 TEST(ConfigLoaderTest, MatchesConstructorResourceAndTypeErrors) {
-  const std::string prefix = R"({ "config_version": 1, "vm": { "arch": "cdna3" }, "topology": {
+  const std::string prefix = R"({ "config_version": 2, "vm": { "arch": "cdna3" }, "topology": {
     "root": { "name": "soc", "type": "soc", "children": [
       { "name": "mem", "type": "gpu_memory" },
       { "name": "cu", "type": "compute_unit", "config": [)";
@@ -1725,7 +1744,7 @@ TEST(ConfigLoaderTest, ValidationReportsParseAndDeviceFailures) {
   for (const auto &test_case :
        {Case{"{", "Failed to parse JSON config:"},
         Case{
-            R"({"config_version":1,"vm":{"arch":"cdna3","gpu":{"device":{"num_sdma_engines":1}}}})",
+            R"({"config_version":2,"vm":{"arch":"cdna3","gpu":{"device":{"num_sdma_engines":1}}}})",
             "vm.gpu.device.num_sdma_queues_per_engine"}}) {
     SCOPED_TRACE(test_case.message);
     test::ScopedTempFile file;
@@ -1772,7 +1791,7 @@ TEST(ConfigLoaderTest, LoadCdna2Config) {
 
 util::FailureOr<std::pair<uint32_t, uint32_t>>
 run_two_spi_dispatch(util::DiagnosticEmitter emit_error) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -1861,7 +1880,7 @@ TEST(ConfigLoaderTest, ImageAddressingUsesEachDeviceIdentity) {
   for (uint32_t version : {100300u, 100301u}) {
     SCOPED_TRACE(version);
     const std::string json = std::string(R"({
-      "config_version": 1,
+      "config_version": 2,
       "num_threads": 1,
       "vm": {"arch": "rdna2", "gpu": {"device": {
         "gfx_target_version": )") +
@@ -1899,7 +1918,7 @@ TEST(ConfigLoaderTest, PartialDeviceIdentityRetainsWorkingImageDefaults) {
   for (std::string_view architecture : {"cdna2", "rdna2", "rdna3"}) {
     SCOPED_TRACE(architecture);
     std::string json = R"({
-      "config_version": 1,
+      "config_version": 2,
       "num_threads": 1,
       "vm": {"arch": "cdna2", "gpu": {"device": {"num_sdma_engines": 0}}},
       "topology": {"root": {"name": "soc", "type": "soc", "children": [
@@ -2007,7 +2026,7 @@ TEST(ConfigLoaderTest, LoadsThePciSectionThroughBothEntryPoints) {
 TEST(ConfigLoaderTest, ResolvesGenerationTopologyThroughBothFileEntryPoints) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks": 1,
     "num_threads": 1,
     "vm": {
@@ -2061,7 +2080,7 @@ TEST(ConfigLoaderTest, ResolvesGenerationTopologyThroughBothFileEntryPoints) {
 TEST(ConfigLoaderTest, ResolvesGenerationTopologyThroughDbtGuestFileEntryPoint) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-    "config_version": 1,
+    "config_version": 2,
     "dbt_guest": {
       "guest_device": {"gfx_target_version": 120500, "num_sdma_engines": 0}
     }
@@ -2179,7 +2198,7 @@ TEST(ConfigLoaderTest, CdnaLocationsSurviveTopologyInitializationAndCheckpoint) 
     util::StringDiagnostic admission_diagnostic;
     SCOPED_TRACE(arch);
     std::string json = R"({
-      "config_version": 1,
+      "config_version": 2,
       "num_threads": 1,
       "vm": {"arch": "cdna3", "gpu": {"device": {
         "num_sdma_engines": 0, "num_cu_per_sh": 2, "num_shader_arrays_per_engine": 1
@@ -2266,7 +2285,7 @@ TEST(ConfigLoaderTest, CdnaMultiArrayGeometryKeepsCuIdUnsupported) {
   for (const char *arch : {"cdna3", "cdna4"}) {
     SCOPED_TRACE(arch);
     std::string json = R"({
-      "config_version": 1,
+      "config_version": 2,
       "num_threads": 1,
       "vm": {"arch": "cdna3", "gpu": {"device": {
         "num_sdma_engines": 0, "num_cu_per_sh": 2, "num_shader_arrays_per_engine": 2
@@ -2347,7 +2366,7 @@ TEST(ConfigLoaderTest, LaterShaderEngineMismatchInvalidatesAllShaderArrayWidths)
   for (uint32_t second_engine_cus : {2u, 0u}) {
     SCOPED_TRACE(second_engine_cus);
     std::string json = R"({
-      "config_version": 1,
+      "config_version": 2,
       "num_threads": 1,
       "vm": {"arch": "cdna5", "gpu": {"device": {
         "gfx_target_version": 120500, "num_sdma_engines": 0,
@@ -2395,7 +2414,7 @@ TEST(ConfigLoaderTest, LaterShaderEngineMismatchInvalidatesAllShaderArrayWidths)
 TEST(ConfigLoaderTest, ShaderEngineRootAssignsDistinctCuLocations) {
   config::LoadedConfig loaded;
   ASSERT_TRUE(test::load_valid_config_from_string(R"({
-    "config_version": 1,
+    "config_version": 2,
     "num_threads": 1,
     "vm": {"arch": "cdna3", "gpu": {"device": {
       "gfx_target_version": 90402, "num_sdma_engines": 0,
@@ -2423,7 +2442,7 @@ TEST(ConfigLoaderTest, DirectCuShaderArrayGeometryRequiresMatchingCount) {
   for (uint32_t num_cus : {4u, 3u}) {
     SCOPED_TRACE(num_cus);
     std::string json = R"({
-      "config_version": 1,
+      "config_version": 2,
       "num_threads": 1,
       "vm": {"arch": "cdna5", "gpu": {"device": {
         "gfx_target_version": 120500, "num_sdma_engines": 0,
@@ -2680,7 +2699,7 @@ TEST(ConfigLoaderTest, LoadRdnaKmdConfigs) {
 
 TEST(ConfigLoaderTest, EachComputeUnitUsesItsOwnXcdL2RegardlessOfDeclarationOrder) {
   const char *json = R"({
-    "config_version":1,
+    "config_version":2,
     "vm":{"arch":"cdna3"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
@@ -2816,7 +2835,7 @@ TEST(ConfigLoaderTest, Gfx1151HighSgprsAndVccStayWithinTheirWave) {
 
 TEST(ConfigLoaderTest, BuildFromJsonString) {
   const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks": 5000,
     "num_threads": 1,
     "vm": { "arch": "cdna3" },
@@ -2890,7 +2909,7 @@ TEST(ConfigLoaderTest, BuildFromJsonString) {
 
 TEST(ConfigLoaderTest, ExecModeClockedStringSelectsClockedMode) {
   const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks": 1000,
     "num_threads": 1,
     "exec_mode": "clocked",
@@ -2913,7 +2932,7 @@ TEST(ConfigLoaderTest, ExecModeClockedStringSelectsClockedMode) {
 
 TEST(ConfigLoaderTest, ComputeUnitFunctionalQuantumUsesDeclarativeValue) {
   const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks": 1000,
     "num_threads": 1,
     "vm": { "arch": "cdna3" },
@@ -2950,7 +2969,7 @@ TEST(ConfigLoaderTest, ComputeUnitFunctionalQuantumUsesDeclarativeValue) {
 
 TEST(ConfigLoaderTest, DeviceCapabilityFieldsDefaultToAutoCompute) {
   const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks": 5000,
     "num_threads": 1,
     "vm": {
@@ -2992,7 +3011,7 @@ TEST(ConfigLoaderTest, DeviceCapabilityFieldsDefaultToAutoCompute) {
 
 TEST(ConfigLoaderTest, DeviceCapabilityFieldsRoundTripFromJson) {
   const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks": 5000,
     "num_threads": 1,
     "vm": {
@@ -3036,7 +3055,7 @@ TEST(ConfigLoaderTest, DeviceCapabilityFieldsRoundTripFromJson) {
 TEST(ConfigLoaderTest, LoadsDbtOnlyConfigWithoutVmOrTopology) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-      "config_version": 1,
+      "config_version": 2,
       "dbt_guest": {
         "enabled": true,
         "guest_isa": "gfx950",
@@ -3095,7 +3114,7 @@ TEST(ConfigLoaderTest, RejectsMissingOrZeroSdmaQueuesWhenRegularEnginesArePresen
   util::StringDiagnostic config_diagnostic;
   test::ScopedTempFile missing;
   ASSERT_TRUE(write_temp_config(missing, R"({
-      "config_version": 1,
+      "config_version": 2,
       "dbt_guest": {
         "guest_device": {
           "num_sdma_engines": 1
@@ -3104,7 +3123,7 @@ TEST(ConfigLoaderTest, RejectsMissingOrZeroSdmaQueuesWhenRegularEnginesArePresen
     })"));
   test::ScopedTempFile zero;
   ASSERT_TRUE(write_temp_config(zero, R"({
-      "config_version": 1,
+      "config_version": 2,
       "dbt_guest": {
         "guest_device": {
           "num_sdma_engines": 1,
@@ -3125,7 +3144,7 @@ TEST(ConfigLoaderTest, RejectsMissingOrZeroSdmaQueuesWhenRegularEnginesArePresen
 TEST(ConfigLoaderTest, SdmaQueueValidationIdentifiesVmDevicePath) {
   util::StringDiagnostic config_diagnostic;
   const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks": 1,
     "num_threads": 1,
     "vm": {
@@ -3163,7 +3182,7 @@ TEST(ConfigLoaderTest, SdmaQueueValidationIdentifiesVmDevicePath) {
 TEST(ConfigLoaderTest, AllowsZeroSdmaQueuesWithoutRegularEngines) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-      "config_version": 1,
+      "config_version": 2,
       "dbt_guest": {
         "guest_device": {
           "num_sdma_engines": 0,
@@ -3283,7 +3302,7 @@ TEST(ConfigLoaderTest, LoadsDbtGuestSiliconRevisions) {
   // config here, which would foreclose this profile.
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-      "config_version": 1,
+      "config_version": 2,
       "dbt_guest": {
         "enabled": true,
         "guest_isa": "gfx1250",
@@ -3332,7 +3351,7 @@ TEST(ConfigLoaderTest, RejectsDbtGuestDeviceWithInconsistentSimdCount) {
   util::StringDiagnostic config_diagnostic;
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-      "config_version": 1,
+      "config_version": 2,
       "dbt_guest": {
         "enabled": true,
         "guest_isa": "gfx950",
@@ -3412,13 +3431,13 @@ TEST(ConfigLoaderTest, DbtGuestRequiresConfigVersion) {
   util::StringDiagnostic diagnostic;
   EXPECT_TRUE(config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter()).failed());
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("missing required config_version"));
-  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("only integer 1 is supported"));
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("only integer 2 is supported"));
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr(std::string(config::kConfigVersionGuide)));
 }
 
 TEST(ConfigLoaderTest, MissingDbtGuestConfigReturnsDefaults) {
   test::ScopedTempFile file;
-  ASSERT_TRUE(write_temp_config(file, R"({"config_version":1})"));
+  ASSERT_TRUE(write_temp_config(file, R"({"config_version":2})"));
 
   util::StringDiagnostic dbt_diagnostic;
   auto dbt_result = config::load_dbt_guest_config_from_file(file.path(), dbt_diagnostic.emitter());
@@ -3438,7 +3457,7 @@ TEST(ConfigLoaderTest, MissingDbtGuestConfigReturnsDefaults) {
 TEST(ConfigLoaderTest, MissingDbtGuestDeviceLeavesDeviceAbsent) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "host_cpu_level": "scalar",
         "dbt_guest": {
           "enabled": true,
@@ -3499,16 +3518,16 @@ TEST(ConfigHelperTest, ParserFailuresDoNotInvokeCallback) {
        {Case{"{}", "invalid schema", "Failed to parse schema:"},
         Case{"{", kEmbeddedSchema, "Failed to parse JSON config:"},
         Case{"{}", kEmbeddedSchema, "missing required config_version"},
-        Case{R"({"vm":{"config_version":1}})", kEmbeddedSchema, "missing required config_version"},
+        Case{R"({"vm":{"config_version":2}})", kEmbeddedSchema, "missing required config_version"},
         Case{R"({"config_version":0})", kEmbeddedSchema, "config_version 0"},
-        Case{R"({"config_version":2})", kEmbeddedSchema,
-             "config_version 2 (only integer 1 is supported). See "
+        Case{R"({"config_version":1})", kEmbeddedSchema,
+             "config_version 1 (only integer 2 is supported). See "
              "https://rocm.github.io/rocm-systems/rocjitsu/configuration/#config-version"},
-        Case{R"({"config_version":"1"})", kEmbeddedSchema, "only integer 1 is supported"},
-        Case{R"({"config_version":true})", kEmbeddedSchema, "only integer 1 is supported"},
-        Case{R"({"config_version":1.0})", kEmbeddedSchema, "only integer 1 is supported"},
-        Case{R"({"config_version":null})", kEmbeddedSchema, "only integer 1 is supported"},
-        Case{R"({"config_version":1,"config_version":2})", kEmbeddedSchema, "config_version"}}) {
+        Case{R"({"config_version":"2"})", kEmbeddedSchema, "only integer 2 is supported"},
+        Case{R"({"config_version":true})", kEmbeddedSchema, "only integer 2 is supported"},
+        Case{R"({"config_version":2.0})", kEmbeddedSchema, "only integer 2 is supported"},
+        Case{R"({"config_version":null})", kEmbeddedSchema, "only integer 2 is supported"},
+        Case{R"({"config_version":2,"config_version":2})", kEmbeddedSchema, "config_version"}}) {
     SCOPED_TRACE(test_case.message);
     util::StringDiagnostic diagnostic;
     unsigned calls = 0;
@@ -3532,7 +3551,7 @@ TEST(ConfigHelperTest, UnversionedSchemaMismatchIncludesMigrationGuide) {
   EXPECT_TRUE(result.failed());
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("Failed to parse JSON config:"));
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("missing required config_version"));
-  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("only integer 1 is supported"));
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("only integer 2 is supported"));
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("configuration/#config-version"));
 }
 
@@ -3540,7 +3559,7 @@ TEST(ConfigHelperTest, ParserReturnsCallbackValue) {
   util::StringDiagnostic diagnostic;
   unsigned calls = 0;
   auto result = config::with_parsed_simulation_config_json(
-      R"({"config_version":1})", kEmbeddedSchema, diagnostic.emitter(),
+      R"({"config_version":2})", kEmbeddedSchema, diagnostic.emitter(),
       [&](const fb::SimulationConfig *parsed) -> util::FailureOr<uint32_t> {
         ++calls;
         return parsed->cpu_dispatch_threads();
@@ -3556,7 +3575,7 @@ TEST(ConfigHelperTest, ParserPropagatesCallbackFailureWithoutRepeatingDiagnostic
   auto sink = [&](std::string_view message) { messages.emplace_back(message); };
   util::DiagnosticEmitter emit_error(sink);
   auto result = config::with_parsed_simulation_config_json(
-      R"({"config_version":1})", kEmbeddedSchema, emit_error,
+      R"({"config_version":2})", kEmbeddedSchema, emit_error,
       [&](const fb::SimulationConfig *) -> util::FailureOr<uint32_t> {
         return emit_error.emit() << "callback failed";
       });
@@ -3597,7 +3616,7 @@ TEST(ConfigLoaderTest, RuntimeConfigDistinguishesAbsentHandoffFromMissingConfig)
 TEST(ConfigLoaderTest, MalformedDbtGuestConfigReturnsFailure) {
   util::StringDiagnostic config_diagnostic;
   test::ScopedTempFile file;
-  ASSERT_TRUE(write_temp_config(file, R"({ "config_version": 1, "dbt_guest": )"));
+  ASSERT_TRUE(write_temp_config(file, R"({ "config_version": 2, "dbt_guest": )"));
 
   auto result = config::load_dbt_guest_config_from_file(file.path(), config_diagnostic.emitter());
   EXPECT_TRUE(result.failed());
@@ -3607,7 +3626,7 @@ TEST(ConfigLoaderTest, MalformedDbtGuestConfigReturnsFailure) {
 TEST(ConfigLoaderTest, LoadsSimulatorDbtBackendConfig) {
   test::ScopedTempFile external_file;
   ASSERT_TRUE(write_temp_config(external_file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "guest_isa": "gfx950",
@@ -3618,7 +3637,7 @@ TEST(ConfigLoaderTest, LoadsSimulatorDbtBackendConfig) {
       })"));
   test::ScopedTempFile self_contained_file;
   ASSERT_TRUE(write_temp_config(self_contained_file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "guest_isa": "gfx950",
@@ -3648,7 +3667,7 @@ TEST(ConfigLoaderTest, LoadsSimulatorDbtBackendConfig) {
 TEST(ConfigLoaderTest, LoadsExplicitHardwareDbtBackendConfig) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "execution_backend": "hardware"
@@ -3764,7 +3783,7 @@ TEST(EffectiveConfigTest, TopLevelFieldRemovalAcceptsEmptyObject) {
 
 TEST(EffectiveConfigTest, ReplacesTheBudgetAndLeavesEveryOtherFieldAsWritten) {
   const std::string json = R"({
-  "config_version": 1,
+  "config_version": 2,
   "max_ticks": 4,
   "cpu_thread_budget": 32,
   "num_threads": 2
@@ -3773,7 +3792,7 @@ TEST(EffectiveConfigTest, ReplacesTheBudgetAndLeavesEveryOtherFieldAsWritten) {
   FailureOr<std::string> rewritten = config::json_with_cpu_thread_budget(json, 4);
   ASSERT_TRUE(rewritten.succeeded());
   EXPECT_EQ(rewritten.value(), R"({
-  "config_version": 1,
+  "config_version": 2,
   "max_ticks": 4,
   "cpu_thread_budget": 4,
   "num_threads": 2
@@ -3782,14 +3801,14 @@ TEST(EffectiveConfigTest, ReplacesTheBudgetAndLeavesEveryOtherFieldAsWritten) {
 
 TEST(EffectiveConfigTest, AddsTheBudgetToConfigsThatDoNotAskForOne) {
   FailureOr<std::string> inserted =
-      config::json_with_cpu_thread_budget(R"({"config_version":1})", 8);
+      config::json_with_cpu_thread_budget(R"({"config_version":2})", 8);
   ASSERT_TRUE(inserted.succeeded());
-  EXPECT_EQ(inserted.value(), R"({"cpu_thread_budget": 8,"config_version":1})");
+  EXPECT_EQ(inserted.value(), R"({"cpu_thread_budget": 8,"config_version":2})");
 
   FailureOr<std::string> prefixed =
-      config::json_with_cpu_thread_budget(R"({"config_version":1,"num_threads": 2})", 8);
+      config::json_with_cpu_thread_budget(R"({"config_version":2,"num_threads": 2})", 8);
   ASSERT_TRUE(prefixed.succeeded());
-  EXPECT_EQ(prefixed.value(), R"({"cpu_thread_budget": 8,"config_version":1,"num_threads": 2})");
+  EXPECT_EQ(prefixed.value(), R"({"cpu_thread_budget": 8,"config_version":2,"num_threads": 2})");
 }
 
 // The nested name is an unknown field the config parser discards, so only the scanner
@@ -3797,41 +3816,41 @@ TEST(EffectiveConfigTest, AddsTheBudgetToConfigsThatDoNotAskForOne) {
 // config's own budget instead of the requested one.
 TEST(EffectiveConfigTest, SetsTheTopLevelBudgetAndNotANestedFieldOfTheSameName) {
   FailureOr<std::string> rewritten = config::json_with_cpu_thread_budget(
-      R"({"config_version":1,"vm": {"cpu_thread_budget": 1}})", 6);
+      R"({"config_version":2,"vm": {"cpu_thread_budget": 1}})", 6);
   ASSERT_TRUE(rewritten.succeeded());
   EXPECT_EQ(rewritten.value(),
-            R"({"cpu_thread_budget": 6,"config_version":1,"vm": {"cpu_thread_budget": 1}})");
+            R"({"cpu_thread_budget": 6,"config_version":2,"vm": {"cpu_thread_budget": 1}})");
 }
 
 TEST(EffectiveConfigTest, AcceptsTheCommentsAndBareKeysTheConfigParserAccepts) {
   FailureOr<std::string> rewritten = config::json_with_cpu_thread_budget(
-      "{\n  config_version: 1,\n  // ceiling\n  cpu_thread_budget: 32\n}", 2);
+      "{\n  config_version: 2,\n  // ceiling\n  cpu_thread_budget: 32\n}", 2);
   ASSERT_TRUE(rewritten.succeeded());
-  EXPECT_EQ(rewritten.value(), "{\n  config_version: 1,\n  // ceiling\n  cpu_thread_budget: 2\n}");
+  EXPECT_EQ(rewritten.value(), "{\n  config_version: 2,\n  // ceiling\n  cpu_thread_budget: 2\n}");
 }
 
 TEST(EffectiveConfigTest, PreservesCommentsAdjacentToScalarValues) {
   FailureOr<std::string> block_comment = config::json_with_cpu_thread_budget(
-      R"({"config_version":1,"cpu_thread_budget":32/*,}*/})", 4);
+      R"({"config_version":2,"cpu_thread_budget":32/*,}*/})", 4);
   ASSERT_TRUE(block_comment.succeeded());
-  EXPECT_EQ(block_comment.value(), R"({"config_version":1,"cpu_thread_budget":4/*,}*/})");
+  EXPECT_EQ(block_comment.value(), R"({"config_version":2,"cpu_thread_budget":4/*,}*/})");
 
   FailureOr<std::string> line_comment = config::json_with_cpu_thread_budget(
-      "{\"config_version\":1,\"cpu_thread_budget\":32// ceiling\n}", 4);
+      "{\"config_version\":2,\"cpu_thread_budget\":32// ceiling\n}", 4);
   ASSERT_TRUE(line_comment.succeeded());
-  EXPECT_EQ(line_comment.value(), "{\"config_version\":1,\"cpu_thread_budget\":4// ceiling\n}");
+  EXPECT_EQ(line_comment.value(), "{\"config_version\":2,\"cpu_thread_budget\":4// ceiling\n}");
 }
 
 TEST(EffectiveConfigTest, MatchesSingleQuotedAndEscapedQuotedFieldNames) {
   FailureOr<std::string> single_quoted =
-      config::json_with_cpu_thread_budget(R"({"config_version":1,'cpu_thread_budget':32})", 4);
+      config::json_with_cpu_thread_budget(R"({"config_version":2,'cpu_thread_budget':32})", 4);
   ASSERT_TRUE(single_quoted.succeeded());
-  EXPECT_EQ(single_quoted.value(), R"({"config_version":1,'cpu_thread_budget':4})");
+  EXPECT_EQ(single_quoted.value(), R"({"config_version":2,'cpu_thread_budget':4})");
 
   FailureOr<std::string> escaped =
-      config::json_with_cpu_thread_budget(R"({"config_version":1,"cpu_thread_budge\u0074":32})", 4);
+      config::json_with_cpu_thread_budget(R"({"config_version":2,"cpu_thread_budge\u0074":32})", 4);
   ASSERT_TRUE(escaped.succeeded());
-  EXPECT_EQ(escaped.value(), R"({"config_version":1,"cpu_thread_budge\u0074":4})");
+  EXPECT_EQ(escaped.value(), R"({"config_version":2,"cpu_thread_budge\u0074":4})");
 }
 
 TEST(EffectiveConfigTest, ReportsAnUnknownFieldNameEscape) {
@@ -3845,7 +3864,7 @@ TEST(EffectiveConfigTest, ReportsAnUnknownFieldNameEscape) {
 TEST(EffectiveConfigTest, CombinesWaitCheckingAndBudgetWithoutChangingOtherFields) {
   const std::string json = R"({
   // Keep omitted automatic settings and unknown fields intact.
-  config_version: 1,
+  config_version: 2,
   wait_checking: 'off',
   cpu_thread_budget: 32,
   future: {wait_checking: 'off'}
@@ -3885,19 +3904,19 @@ TEST(EffectiveConfigTest, DetectsRequiredExecutionPlugins) {
 
 TEST(EffectiveConfigTest, AppliesThreadLaunchOptionsWithoutChangingNestedNames) {
   const std::string json =
-      R"({"config_version":1,"num_threads":8,"cpu_dispatch_threads":17,"async_helper_threads":8,"vm":{"num_threads":4}})";
+      R"({"config_version":2,"num_threads":8,"cpu_dispatch_threads":17,"async_helper_threads":8,"vm":{"num_threads":4}})";
 
   auto rewritten = config::json_with_launch_overrides(
       json, {.num_threads = 2, .cpu_dispatch_threads = 3, .async_helper_threads = 0});
   ASSERT_TRUE(rewritten.succeeded());
   EXPECT_EQ(
       rewritten.value(),
-      R"({"config_version":1,"num_threads":2,"cpu_dispatch_threads":3,"async_helper_threads":0,"vm":{"num_threads":4}})");
+      R"({"config_version":2,"num_threads":2,"cpu_dispatch_threads":3,"async_helper_threads":0,"vm":{"num_threads":4}})");
 
   auto automatic_helpers = config::json_with_launch_overrides(
-      R"({"config_version":1,"async_helper_threads":0})", {.async_helper_threads = -1});
+      R"({"config_version":2,"async_helper_threads":0})", {.async_helper_threads = -1});
   ASSERT_TRUE(automatic_helpers.succeeded());
-  EXPECT_EQ(automatic_helpers.value(), R"({"config_version":1,"async_helper_threads":-1})");
+  EXPECT_EQ(automatic_helpers.value(), R"({"config_version":2,"async_helper_threads":-1})");
 }
 
 TEST(EffectiveConfigTest, AddsLaunchPluginsAndPreservesExistingRequirements) {
@@ -4000,13 +4019,13 @@ TEST(EffectiveConfigTest, GpusPerNodeRewritesLegacyConfigBeforeGraphValidation) 
   overrides.gpus_per_node = 1;
 
   auto oversized = config::json_with_launch_overrides(
-      R"({"config_version":1,"vm":{"arch":"cdna3","gpu":{"num_gpus":129,"device":{"gpu_id":1,"unique_id":1}}}})",
+      R"({"config_version":2,"vm":{"arch":"cdna3","gpu":{"num_gpus":129,"device":{"gpu_id":1,"unique_id":1}}}})",
       overrides);
   ASSERT_TRUE(oversized.succeeded());
   EXPECT_THAT(oversized.value(), testing::HasSubstr(R"("num_gpus":1)"));
 
   auto missing_device = config::json_with_launch_overrides(
-      R"({"config_version":1,"vm":{"arch":"cdna3","gpu":{"num_gpus":2}}})", overrides);
+      R"({"config_version":2,"vm":{"arch":"cdna3","gpu":{"num_gpus":2}}})", overrides);
   ASSERT_TRUE(missing_device.succeeded());
   EXPECT_THAT(missing_device.value(), testing::HasSubstr(R"("num_gpus":1)"));
 }
@@ -4016,7 +4035,7 @@ TEST(EffectiveConfigTest, GpusPerNodeRejectsLegacyConfigWithoutDeviceIdentity) {
   overrides.gpus_per_node = 2;
   util::StringDiagnostic diagnostic;
   auto rewritten = config::json_with_launch_overrides(
-      R"({"config_version":1,"vm":{"arch":"cdna3","gpu":{}}})", overrides, diagnostic.emitter());
+      R"({"config_version":2,"vm":{"arch":"cdna3","gpu":{}}})", overrides, diagnostic.emitter());
   EXPECT_TRUE(rewritten.failed());
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("simulation config vm.gpu has no device"));
 }
@@ -4024,7 +4043,7 @@ TEST(EffectiveConfigTest, GpusPerNodeRejectsLegacyConfigWithoutDeviceIdentity) {
 TEST(SystemGraphTest, RejectsUnsupportedLegacyGpuReplication) {
   util::StringDiagnostic missing_device_diagnostic;
   auto missing_device = config::load_system_graph_from_string(
-      R"({"config_version":1,"vm":{"arch":"cdna3","gpu":{"num_gpus":2}}})",
+      R"({"config_version":2,"vm":{"arch":"cdna3","gpu":{"num_gpus":2}}})",
       rocjitsu::kEmbeddedSchema, missing_device_diagnostic.emitter());
   EXPECT_TRUE(missing_device.failed());
   EXPECT_THAT(missing_device_diagnostic.message(),
@@ -4032,7 +4051,7 @@ TEST(SystemGraphTest, RejectsUnsupportedLegacyGpuReplication) {
 
   util::StringDiagnostic too_many_diagnostic;
   auto too_many = config::load_system_graph_from_string(
-      R"({"config_version":1,"vm":{"arch":"cdna3","gpu":{"num_gpus":129,"device":{"gpu_id":1,"unique_id":1}}}})",
+      R"({"config_version":2,"vm":{"arch":"cdna3","gpu":{"num_gpus":129,"device":{"gpu_id":1,"unique_id":1}}}})",
       rocjitsu::kEmbeddedSchema, too_many_diagnostic.emitter());
   EXPECT_TRUE(too_many.failed());
   EXPECT_THAT(too_many_diagnostic.message(),
@@ -4391,7 +4410,7 @@ TEST(ConfigLoaderTest, LoadsDbtRuntimeConfigHandoffFromInvocationDirectory) {
   ASSERT_TRUE(runtime.initialize("rocjitsu-runtime-config-handoff-"));
   test::ScopedTempFile config_file;
   ASSERT_TRUE(write_temp_config(config_file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "guest_isa": "gfx950",
@@ -4430,7 +4449,7 @@ TEST(ConfigLoaderTest, ReadsRuntimeHandoffLargerThan4095Bytes) {
   // Same treatment as the KFD-side test: a temp directory already deeper than the path being
   // built is a limit of where the test runs, not a defect in the reader, so it must skip.
   const test::LongPathHandoff handoff = test::install_oversized_handoff(runtime.path(), R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "guest_isa": "gfx950",
@@ -4460,7 +4479,7 @@ TEST(ConfigLoaderTest, RejectsPathOnlyHandoffForAutomaticDbtHost) {
   ASSERT_TRUE(runtime.initialize("rocjitsu-runtime-config-automatic-"));
   test::ScopedTempFile config_file;
   ASSERT_TRUE(write_temp_config(config_file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "guest_isa": "gfx950",
@@ -4491,7 +4510,7 @@ TEST(ConfigLoaderTest, AllowsPathOnlyHandoffWithoutAutomaticDbtHost) {
        }) {
     test::ScopedTempFile config_file;
     ASSERT_TRUE(
-        write_temp_config(config_file, R"({"config_version":1,)" + std::string(dbt_guest) + "}"));
+        write_temp_config(config_file, R"({"config_version":2,)" + std::string(dbt_guest) + "}"));
     {
       std::ofstream handoff(std::filesystem::path(runtime.path()) / "config_path");
       handoff << config_file.path() << '\n';
@@ -4511,7 +4530,7 @@ TEST(ConfigLoaderTest, RejectsEmptyDbtExecutionBackend) {
   util::StringDiagnostic config_diagnostic;
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "execution_backend": ""
@@ -4527,7 +4546,7 @@ TEST(ConfigLoaderTest, RejectsMisspelledDbtExecutionBackend) {
   util::StringDiagnostic config_diagnostic;
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "execution_backed": "simulator"
@@ -4542,7 +4561,7 @@ TEST(ConfigLoaderTest, RejectsMisspelledDbtExecutionBackend) {
 TEST(ConfigLoaderTest, AllowsPluginFieldsDuringStrictDbtValidation) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "plugins": {"race": {}},
         "require_all_plugins": true,
         "required_plugins": ["race"],
@@ -4561,7 +4580,7 @@ TEST(ConfigLoaderTest, AllowsPluginFieldsDuringStrictDbtValidation) {
 TEST(ConfigLoaderTest, RejectsMalformedJsonWhileIgnoringPluginFields) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "plugins": {"race": {}
       )"));
 
@@ -4573,7 +4592,7 @@ TEST(ConfigLoaderTest, RejectsMalformedJsonWhileIgnoringPluginFields) {
 TEST(ConfigLoaderTest, AllowsEscapedPluginFieldsDuringStrictDbtValidation) {
   const std::array<std::string, 2> configs{
       R"({
-        "config_version": 1,
+        "config_version": 2,
         "plugin\u0073": {"race": {}},
         "require_all_plugin\u0073": true,
         "required_plugin\u0073": ["race"],
@@ -4583,7 +4602,7 @@ TEST(ConfigLoaderTest, AllowsEscapedPluginFieldsDuringStrictDbtValidation) {
         }
       })",
       std::string("\xef\xbb\xbf") + R"({
-        "config_version": 1,
+        "config_version": 2,
         "plugin\x73": {"race": {}},
         "require_all_plugin\x73": true,
         "required_plugin\x73": ["race"],
@@ -4606,7 +4625,7 @@ TEST(ConfigLoaderTest, AllowsEscapedPluginFieldsDuringStrictDbtValidation) {
 TEST(ConfigLoaderTest, StillRejectsMisspelledDbtFieldsWithPluginFieldsPresent) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "plugins": {"race": {}},
         "require_all_plugins": true,
         "required_plugins": ["race"],
@@ -4691,7 +4710,7 @@ TEST(ConfigLoaderTest, DisabledDbtBackendSkipsBackendSpecificValidation) {
   util::StringDiagnostic config_diagnostic;
   test::ScopedTempFile simulator_file;
   ASSERT_TRUE(write_temp_config(simulator_file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": false,
           "execution_backend": "simulator"
@@ -4699,7 +4718,7 @@ TEST(ConfigLoaderTest, DisabledDbtBackendSkipsBackendSpecificValidation) {
       })"));
   test::ScopedTempFile hardware_file;
   ASSERT_TRUE(write_temp_config(hardware_file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": false,
           "execution_backend": "hardware",
@@ -4730,7 +4749,7 @@ TEST(ConfigLoaderTest, RejectsUnknownDbtExecutionBackend) {
   util::StringDiagnostic config_diagnostic;
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "execution_backend": "magic"
@@ -4746,7 +4765,7 @@ TEST(ConfigLoaderTest, RejectsSimulatorConfigForHardwareDbtBackend) {
   util::StringDiagnostic config_diagnostic;
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
-        "config_version": 1,
+        "config_version": 2,
         "dbt_guest": {
           "enabled": true,
           "execution_backend": "hardware",
@@ -4761,7 +4780,7 @@ TEST(ConfigLoaderTest, RejectsSimulatorConfigForHardwareDbtBackend) {
 }
 
 TEST(ConfigLoaderTest, Gfx1250ComputeUnitDefaultsCoverTtmpAndHighVgprs) {
-  const char *json = R"({"config_version":1,"max_ticks":1000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":1000,"num_threads":1,
     "vm":{"arch":"cdna5"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
@@ -4807,7 +4826,7 @@ void expect_config_target_failure(const std::string &json, const char *message) 
 
 std::string grouped_cu_topology(std::string_view children, uint32_t arrays = 1,
                                 uint32_t cus_per_array = 4) {
-  return std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4","gpu":{"device":{
+  return std::string(R"({"config_version":2,"num_threads":1,"vm":{"arch":"rdna4","gpu":{"device":{
     "gfx_target_version":120001,"num_sdma_engines":0,"num_shader_arrays_per_engine":)") +
          std::to_string(arrays) + R"(,"num_cu_per_sh":)" + std::to_string(cus_per_array) +
          R"(}}},"topology":{"root":{"name":"soc","type":"soc","children":[
@@ -4901,7 +4920,7 @@ TEST(ConfigLoaderTest, StandaloneShaderEngineUsesDisjointFixedScratchIds) {
         declared_device ? R"(,"gpu":{"device":{"num_sdma_engines":0,"max_slots_scratch_cu":16}})"
                         : "";
     const std::string json =
-        R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4")" + device +
+        R"({"config_version":2,"num_threads":1,"vm":{"arch":"rdna4")" + device +
         R"(},"topology":{"root":{"name":"se","type":"shader_engine","children":[
         {"name":"vram","type":"gpu_memory"},
         {"name":"pair","type":"wgp","children":[
@@ -4932,7 +4951,7 @@ TEST(ConfigLoaderTest, FixedScratchIdsMustFitTheShaderEngineCount) {
        {Case{2, UINT32_MAX - 4, true}, Case{2, UINT32_MAX - 3, false}, Case{4, 1u << 31, false}}) {
     SCOPED_TRACE(testing::Message() << c.num_cus << " CUs, stride " << c.stride);
     const std::string json =
-        R"({"config_version":1,"vm":{"arch":"rdna4","gpu":{"device":{"num_sdma_engines":0,"max_slots_scratch_cu":)" +
+        R"({"config_version":2,"vm":{"arch":"rdna4","gpu":{"device":{"num_sdma_engines":0,"max_slots_scratch_cu":)" +
         std::to_string(c.stride) +
         R"(}}},"topology":{"root":{"name":"se","type":"shader_engine","children":[
          {"name":"vram","type":"gpu_memory"},{"name":"cu[0:)" +
@@ -4954,7 +4973,7 @@ TEST(ConfigLoaderTest, FixedScratchIdsMustFitTheShaderEngineCount) {
 
 TEST(ConfigLoaderTest, StandaloneShaderEngineWiresDeclaredWgpToCommandProcessor) {
   using namespace amdhsa;
-  const auto json = R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
+  const auto json = R"({"config_version":2,"num_threads":1,"vm":{"arch":"rdna4"},
     "topology":{"root":{"name":"se","type":"shader_engine","children":[
       {"name":"vram","type":"gpu_memory"},{"name":"cp","type":"command_processor"},
       {"name":"l2","type":"l2_cache"},
@@ -5043,14 +5062,12 @@ TEST(ConfigLoaderTest, ComponentOverridesApplyInOrderBeforeTopLevelPolicies) {
        "config":[{"key":"gws_wait_limit","value":"10"}]}]})");
   config::LaunchOverrides overrides;
   overrides.component_config = {{"compute_unit", "gws_wait_limit", "20"},
-                                {"compute_unit", "arithmetic_semantics", "loose"}};
+                                {"compute_unit", "memory_wait_diagnostics", "off"}};
   util::StringDiagnostic diagnostic;
   auto first = config::json_with_launch_overrides(json, overrides, diagnostic.emitter());
   ASSERT_TRUE(first.succeeded()) << diagnostic.message();
-  auto entries =
-      config::parse_component_config("compute_unit:gws_wait_limit=30,memory_wait_diagnostics=warn,"
-                                     "arithmetic_semantics=bit_exact_best_effort",
-                                     diagnostic.emitter());
+  auto entries = config::parse_component_config(
+      "compute_unit:gws_wait_limit=30,memory_wait_diagnostics=warn", diagnostic.emitter());
   ASSERT_TRUE(entries.succeeded()) << diagnostic.message();
   overrides.component_config = std::move(entries).value();
   overrides.wait_checking = config::WaitChecking::Off;
@@ -5062,23 +5079,52 @@ TEST(ConfigLoaderTest, ComponentOverridesApplyInOrderBeforeTopLevelPolicies) {
   for (const auto *cu : loaded.soc()->xcd(0)->shader_engine(0)->compute_units()) {
     EXPECT_EQ(cu->config().gws_wait_limit, 30u);
     EXPECT_EQ(cu->config().memory_wait_diagnostics, amdgpu::MemoryWaitDiagnostics::Off);
-    EXPECT_EQ(cu->config().arithmetic.semantics, amdgpu::ArithmeticSemantics::BitExactBestEffort);
   }
 }
 
 TEST(ConfigLoaderTest, ComponentOverridesValidateEachCuPolicyBeforeReplacement) {
-  for (const auto *key : {"arithmetic_semantics", "memory_wait_diagnostics", "xcnt_diagnostics"}) {
+  for (const auto *key : {"memory_wait_diagnostics", "xcnt_diagnostics"}) {
     SCOPED_TRACE(key);
     auto json = grouped_cu_topology(R"({"name":"cu[0:4]","type":"compute_unit"})");
     json.insert(
         json.find(R"("root")"),
         std::format(R"("overrides":[{{"type":"compute_unit","key":"{}","value":"typo"}}],)", key));
-    const auto *valid = std::string_view(key) == "arithmetic_semantics" ? "loose" : "warn";
     config::LaunchOverrides overrides;
-    overrides.component_config = {{"compute_unit", key, valid}};
+    overrides.component_config = {{"compute_unit", key, "warn"}};
     util::StringDiagnostic diagnostic;
     EXPECT_TRUE(config::json_with_launch_overrides(json, overrides, diagnostic.emitter()).failed());
     EXPECT_THAT(diagnostic.message(), testing::HasSubstr(key));
+  }
+}
+
+TEST(ConfigLoaderTest, RejectsPositionalArithmeticInComponentSettingsAndOverrides) {
+  auto declaration = grouped_cu_topology(R"({"type":"compute_unit","name":"cu[0:4]",
+      "config":[["arithmetic_semantics","bit_exact_strict"]]})");
+  auto override = grouped_cu_topology(R"({"type":"compute_unit","name":"cu[0:4]"})");
+  override.insert(override.find(R"("root")"),
+                  R"("overrides":[["compute_unit","arithmetic_semantics","bit_exact_strict"]],)");
+  for (const auto &json : {declaration, override}) {
+    util::StringDiagnostic diagnostic;
+    EXPECT_TRUE(
+        config::load_config_from_string(json, kEmbeddedSchema, diagnostic.emitter()).failed());
+    EXPECT_THAT(
+        diagnostic.message(),
+        testing::HasSubstr("arithmetic_semantics belongs in the top-level arithmetic policy"));
+  }
+}
+
+TEST(ConfigLoaderTest, ComponentOverridesRejectArithmeticAtAnyComponentType) {
+  const auto json = grouped_cu_topology(R"({"type":"compute_unit","name":"cu[0:4]"})");
+  for (const auto *type : {"compute_unit", "wgp"}) {
+    for (const auto *key : {"arithmetic_semantics", "arithmetic_strict"}) {
+      config::LaunchOverrides overrides;
+      overrides.component_config = {
+          {type, key, std::string_view(key) == "arithmetic_strict" ? "false" : "loose"}};
+      util::StringDiagnostic diagnostic;
+      EXPECT_TRUE(
+          config::json_with_launch_overrides(json, overrides, diagnostic.emitter()).failed());
+      EXPECT_THAT(diagnostic.message(), testing::HasSubstr("top-level arithmetic"));
+    }
   }
 }
 
@@ -5098,7 +5144,7 @@ TEST(ConfigLoaderTest, ComponentOverridesRejectUnmatchedTypesAndKeys) {
 }
 
 TEST(ConfigLoaderTest, ComponentOverrideNeedsAnExpandedInstance) {
-  constexpr auto json = R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna3"},
+  constexpr auto json = R"({"config_version":2,"num_threads":1,"vm":{"arch":"cdna3"},
       "topology":{"root":{"type":"soc","children":[{"type":"gpu_memory","name":"vram"},
         {"type":"iod","name":"iod[0:0]"}]}}})";
   config::LaunchOverrides overrides;
@@ -5136,7 +5182,7 @@ TEST(ConfigLoaderTest, RejectsInvalidComponentIntegersWithoutThrowing) {
       SCOPED_TRACE(field.key);
       SCOPED_TRACE(value);
       const std::string json =
-          std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna3"},
+          std::string(R"({"config_version":2,"num_threads":1,"vm":{"arch":"cdna3"},
         "topology":{"root":{"name":"soc","type":"soc","children":[
           {"name":"vram","type":"gpu_memory"},
           {"name":"rejected","type":")") +
@@ -5163,7 +5209,7 @@ TEST(ConfigLoaderTest, PreservesComponentIntegerPrefixesSignsAndNarrowing) {
   for (const auto &test_case : cases) {
     SCOPED_TRACE(test_case.text);
     const std::string json =
-        std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna3"},
+        std::string(R"({"config_version":2,"num_threads":1,"vm":{"arch":"cdna3"},
       "topology":{"root":{"name":"soc","type":"soc","children":[
         {"name":"vram","type":"gpu_memory"},
         {"name":"cu","type":"compute_unit","config":[
@@ -5178,7 +5224,7 @@ TEST(ConfigLoaderTest, PreservesComponentIntegerPrefixesSignsAndNarrowing) {
 }
 
 TEST(ConfigLoaderTest, PropagatesRootComputeUnitFailure) {
-  const std::string json = R"({"config_version":1,"vm":{"arch":"cdna3"},"topology":{
+  const std::string json = R"({"config_version":2,"vm":{"arch":"cdna3"},"topology":{
     "root":{"name":"rejected","type":"compute_unit","config":[
       {"key":"num_wf_slots","value":"33"}]}}})";
   expect_config_target_failure(json, "num_wf_slots exceeds the ISA maximum of 32");
@@ -5196,7 +5242,7 @@ TEST(ConfigLoaderTest, RejectsInvalidCuAfterConstructingSibling) {
   for (const auto &test_case : cases) {
     SCOPED_TRACE(test_case.key);
     const std::string json =
-        std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna3"},
+        std::string(R"({"config_version":2,"num_threads":1,"vm":{"arch":"cdna3"},
       "topology":{"root":{"name":"soc","type":"soc","children":[
         {"name":"vram","type":"gpu_memory"},
         {"name":"accepted","type":"compute_unit"},
@@ -5218,21 +5264,21 @@ TEST(ConfigLoaderTest, RejectsInvalidCuAfterConstructingSibling) {
 }
 
 TEST(ConfigLoaderTest, RejectsMissingOrInvalidArchitecture) {
-  const std::array<const char *, 3> configs{R"({"config_version":1})",
-                                            R"({"config_version":1,"vm":{}})",
-                                            R"({"config_version":1,"vm":{"arch":"invalid"}})"};
+  const std::array<const char *, 3> configs{R"({"config_version":2})",
+                                            R"({"config_version":2,"vm":{}})",
+                                            R"({"config_version":2,"vm":{"arch":"invalid"}})"};
   for (const char *json : configs) {
     expect_config_target_failure(json, "Missing or invalid 'arch' in vm configuration");
   }
 }
 
 TEST(ConfigLoaderTest, RejectsInvalidTarget) {
-  expect_config_target_failure(R"({"config_version":1,"vm":{"arch":"cdna4","target":"invalid"}})",
+  expect_config_target_failure(R"({"config_version":2,"vm":{"arch":"cdna4","target":"invalid"}})",
                                "Missing or invalid 'target' in vm configuration: invalid");
 }
 
 TEST(ConfigLoaderTest, RejectsTargetFromDifferentArchitecture) {
-  expect_config_target_failure(R"({"config_version":1,"vm":{"arch":"cdna4","target":"gfx1250"}})",
+  expect_config_target_failure(R"({"config_version":2,"vm":{"arch":"cdna4","target":"gfx1250"}})",
                                "vm target does not belong to the selected architecture");
 }
 
@@ -5284,7 +5330,7 @@ TEST(ConfigLoaderTest, RejectsTargetVersionMismatch) {
 
 TEST(ConfigLoaderTest, DispatchDistributesAcrossCUs) {
   util::StringDiagnostic admission_diagnostic;
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -5374,7 +5420,7 @@ std::string functional_quantum_checkpoint_config(uint32_t first, uint32_t second
   const std::string lds =
       lds_size_kib ? R"({"key":"lds_size_kb","value":")" + std::to_string(lds_size_kib) + R"("},)"
                    : "";
-  return R"({"config_version":1,"max_ticks":10000,"num_threads":1,"exec_mode":"functional",
+  return R"({"config_version":2,"max_ticks":10000,"num_threads":1,"exec_mode":"functional",
     "vm":{"arch":"cdna3"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
@@ -5883,7 +5929,7 @@ TEST(CApiTest, InvalidTopologyLinkPreservesHandleAndEntryPointStatus) {
   for (uint32_t num_gpus : {1u, 2u}) {
     SCOPED_TRACE(::testing::Message() << "num_gpus=" << num_gpus);
     const std::string json =
-        std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna3",
+        std::string(R"({"config_version":2,"num_threads":1,"vm":{"arch":"cdna3",
       "gpu":{"device":{"gpu_id":1,"unique_id":1,"num_sdma_engines":0},"num_gpus":)") +
         std::to_string(num_gpus) +
         R"(}},
@@ -7299,7 +7345,7 @@ TEST(CheckpointTest, PreservesCdnaSimdIdsWithSparseWaveSlots) {
 }
 
 TEST(CheckpointTest, SaveAndRestoreMemory) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"exec_mode":"clocked",
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,"exec_mode":"clocked",
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -7503,7 +7549,7 @@ TEST(CheckpointTest, Cdna3AndCdna4RestorePerWaveVgprAllocationAndDescriptorBound
 }
 
 TEST(CheckpointTest, SaveAndRestoreAccVgprs) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -7609,7 +7655,7 @@ TEST(CheckpointTest, SaveAndRestoreAccVgprs) {
 }
 
 TEST(CheckpointTest, SaveAndRestoreRdnaWave64State) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"rdna4"},
     "topology":{
       "root":{
@@ -8269,7 +8315,7 @@ TEST(CheckpointTest, Rdna4RestoreBarrierPhaseWaitersAndSingleSurvivor) {
 }
 
 TEST(CheckpointTest, SaveAndRestoreHwregState) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna5"},
     "topology":{
       "root":{
@@ -8353,7 +8399,7 @@ TEST(CheckpointTest, SaveAndRestoreHwregState) {
 }
 
 TEST(CheckpointTest, SaveAndRestoreCdnaBranchStack) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna4"},
     "topology":{
       "root":{
@@ -8472,7 +8518,7 @@ TEST(CheckpointTest, RejectsPausedAqlQueueUntilItsWavesResume) {
 // exposed through CWSR, and any pending debugger edit to that mask. Checkpoint
 // records omit this state and the debugger state needed to resume a stopped wave.
 TEST(CheckpointTest, RefusesToSaveTrappedOrDebuggerStoppedWaves) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna5"},
     "topology":{
       "root":{
@@ -8697,7 +8743,7 @@ TEST(CheckpointTest, Rdna2WaitsForAqlCompletionSignalsOnEveryXcd) {
 
 TEST(CheckpointTest, Rdna2WaitsForUnlaunchedAqlWorkgroupsBeforeSaving) {
   const char *json =
-      R"({"config_version":1,"max_ticks":100000,"num_threads":1,"exec_mode":"functional",
+      R"({"config_version":2,"max_ticks":100000,"num_threads":1,"exec_mode":"functional",
     "vm":{"arch":"rdna2"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
@@ -8794,7 +8840,7 @@ TEST(CheckpointTest, Rdna2ChecksWorkgroupsInPeerAqlInboxBeforeSaving) {
 
 TEST(CheckpointTest, SparseRdna2WavesPreserveVgprBaseThroughAqlRestore) {
   const char *json =
-      R"({"config_version":1,"max_ticks":100000,"num_threads":1,"exec_mode":"functional",
+      R"({"config_version":2,"max_ticks":100000,"num_threads":1,"exec_mode":"functional",
     "vm":{"arch":"rdna2"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
@@ -9676,7 +9722,7 @@ TEST(CheckpointTest, RefusesToSaveParkedGwsWave) {
 // coordinate publishes the wrong workgroup in TTMP8/9/10 at trap entry and can
 // no longer be matched to its own CWSR record.
 TEST(CheckpointTest, RoundTripsWorkgroupCoordinates) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -9733,7 +9779,7 @@ TEST(CheckpointTest, RoundTripsWorkgroupCoordinates) {
 }
 
 std::string functional_dispatch_threads_config(uint32_t threads, uint32_t num_cus = 7) {
-  return R"({"config_version":1,"max_ticks":1000,"num_threads":1,"exec_mode":"functional",
+  return R"({"config_version":2,"max_ticks":1000,"num_threads":1,"exec_mode":"functional",
     "cpu_dispatch_threads":)" +
          std::to_string(threads) + R"(,
     "vm":{"arch":"cdna3"},
@@ -9847,7 +9893,7 @@ TEST(CApiTest, AutoFunctionalDispatchBudgetAppliesToEveryGpu) {
 }
 
 TEST(CApiTest, CreateAndDestroyFromString) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -9881,7 +9927,7 @@ TEST(CApiTest, CreateAndDestroyFromString) {
 }
 
 TEST(CApiTest, ClockedDispatchStaysEventDriven) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
     "exec_mode":"clocked","cpu_dispatch_threads":8,
     "vm":{"arch":"cdna3"},
     "topology":{
@@ -10215,7 +10261,7 @@ TEST(CApiTest, CheckpointRoundTripPreservesAutomaticFunctionalDispatch) {
 
 TEST(CApiTest, CheckpointRoundTripPreservesFunctionalDispatchControls) {
   const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks":10000,"num_threads":1,"exec_mode":"functional",
     "cpu_dispatch_threads":5,
     "vm":{"arch":"cdna3"},
@@ -10313,7 +10359,7 @@ TEST(CApiTest, InvalidConfigsReturnEntryPointSpecificStatus) {
   for (const std::string &json :
        {std::string("{"), std::string("{}"),
         link_expression_config(R"json({"pattern":"src -> dst","where_expr":"missing"})json"),
-        std::string(R"json({"config_version":1,"vm":{"arch":"cdna3"},"topology":{
+        std::string(R"json({"config_version":2,"vm":{"arch":"cdna3"},"topology":{
              "root":{"name":"soc","type":"soc","children":[
                {"name":"part[0:18446744073709551616]","type":"composite"}]}}})json")}) {
     SCOPED_TRACE(json);

@@ -595,7 +595,7 @@ TEST_P(IsaTest, MultipleWavesPerWorkgroup) {
 }
 
 TEST_P(IsaTest, RunToCompletion) {
-  std::string json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":")" +
+  std::string json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,"vm":{"arch":")" +
                      arch() +
                      R"("},)"
                      R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
@@ -1266,7 +1266,7 @@ TEST(AqlDispatchTest, PoolFindsWavesAdmittedBeforeEngineAttachment) {
 
 TEST(AqlDispatchTest, PoolContinuationLetsPeerCommandProcessorSatisfyPollingWave) {
   util::StringDiagnostic admission_diagnostic;
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna4"},
+  const char *json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna4"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"xcd0","type":"xcd","children":[

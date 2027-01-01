@@ -27,7 +27,7 @@ objects for the virtual machine and the topology.
 
 ``` json
 {
-  "config_version": 1,
+  "config_version": 2,
   "max_ticks": 100000,
   "num_threads": 1,
   "cpu_dispatch_threads": 0,

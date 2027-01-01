@@ -97,7 +97,7 @@ struct VmFixture {
       }
     }
 
-    std::string json = R"({"config_version":1,"max_ticks":)" + std::to_string(max_ticks) +
+    std::string json = R"({"config_version":2,"max_ticks":)" + std::to_string(max_ticks) +
                        R"(,"exec_mode":")" + std::string(exec_mode) +
                        R"(","num_threads":1,"vm":{"arch":")" + std::string(arch) +
                        R"("},)"

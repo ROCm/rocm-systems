@@ -329,12 +329,11 @@ util::Result restore_vgpr_block_into_zeroed_storage(amdgpu::ComputeUnitCore &cu,
 }
 
 /// @brief Serialize the SoC configuration into a FlatBuffer SimulationConfig.
-flatbuffers::Offset<fb::SimulationConfig>
-serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
-                 const simdojo::SimulationEngine::Config &engine_config,
-                 uint32_t cpu_dispatch_threads, uint32_t cpu_thread_budget,
-                 std::span<const ExecutionThreadChoice> thread_allocations,
-                 bool legacy_auto_dispatch, int32_t async_helper_threads) {
+flatbuffers::Offset<fb::SimulationConfig> serialize_config(
+    flatbuffers::FlatBufferBuilder &builder, const SoC &soc, amdgpu::ArithmeticPolicy arithmetic,
+    const simdojo::SimulationEngine::Config &engine_config, uint32_t cpu_dispatch_threads,
+    uint32_t cpu_thread_budget, std::span<const ExecutionThreadChoice> thread_allocations,
+    bool legacy_auto_dispatch, int32_t async_helper_threads) {
   auto arch_str = builder.CreateString(arch_to_string(soc.arch()));
   auto exec_mode_str = builder.CreateString(
       soc.exec_mode() == simdojo::ExecMode::CLOCKED ? "clocked" : "functional");
@@ -363,8 +362,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
         fb_cu = fb::CreateComputeUnitConfig(
             builder, cu_cfg.num_wf_slots, cu_cfg.sgprs_per_wf, cu_cfg.vgprs_per_wf,
             cu_cfg.lds_size_kb, cu_cfg.functional_quantum,
-            se->compute_unit(0)->scratch_ids_per_cu(), cu_cfg.gws_wait_limit,
-            arithmetic_to_fb(builder, cu_cfg.arithmetic));
+            se->compute_unit(0)->scratch_ids_per_cu(), cu_cfg.gws_wait_limit);
         builder.ForceDefaults(false);
       }
     }
@@ -390,7 +388,8 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
   builder.ForceDefaults(true);
   auto result = fb::CreateSimulationConfig(
       builder, engine_config.max_ticks, engine_config.num_threads, exec_mode_str, fb_vm, 0, 0,
-      cpu_dispatch_threads, cpu_thread_budget, fb_choices, async_helper_threads);
+      cpu_dispatch_threads, cpu_thread_budget, fb_choices, async_helper_threads, 0, 0, 0,
+      arithmetic_to_fb(builder, arithmetic));
   builder.ForceDefaults(false);
   return result;
 }
@@ -414,6 +413,11 @@ config_from_checkpoint(const fb::SimulationConfig *fb_config, util::DiagnosticEm
   vm_config.soc.exec_mode =
       parse_exec_mode(fb_config->exec_mode() ? fb_config->exec_mode()->str() : "");
 
+  auto global = arithmetic_from_fb(fb_config->arithmetic(), emit_error);
+  if (global.failed()) {
+    return util::Result::failure();
+  }
+  vm_config.soc.xcd.shader_engine.compute_unit.arithmetic = global.value();
   if (auto *gpu = vm->gpu()) {
     vm_config.soc.num_xcds = gpu->num_xcds();
     vm_config.soc.num_iods = gpu->num_iods();
@@ -426,11 +430,16 @@ config_from_checkpoint(const fb::SimulationConfig *fb_config, util::DiagnosticEm
         vm_config.soc.xcd.shader_engine.cus_per_shader_array = se->cus_per_shader_array();
         if (auto *cu = se->compute_unit()) {
           auto &cu_cfg = vm_config.soc.xcd.shader_engine.compute_unit;
-          auto arithmetic = arithmetic_from_fb(cu->arithmetic(), emit_error);
-          if (arithmetic.failed()) {
-            return util::Result::failure();
+          if (cu->arithmetic()) {
+            auto legacy = arithmetic_from_fb(cu->arithmetic(), emit_error);
+            if (legacy.failed()) {
+              return util::Result::failure();
+            }
+            if (fb_config->arithmetic() && global.value() != legacy.value()) {
+              return emit_error.emit() << "Conflicting checkpoint arithmetic policies";
+            }
+            cu_cfg.arithmetic = legacy.value();
           }
-          cu_cfg.arithmetic = arithmetic.value();
           cu_cfg.num_wf_slots = cu->num_wf_slots();
           cu_cfg.sgprs_per_wf = cu->sgprs_per_wf();
           cu_cfg.vgprs_per_wf = cu->vgprs_per_wf();
@@ -549,11 +558,18 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
 
   // The serialization traversal must cover every CU, including those nested
   // outside the XCD/SE hierarchy accepted by the checkpoint format.
+  std::optional<amdgpu::ArithmeticPolicy> arithmetic;
   std::unordered_set<const amdgpu::ComputeUnitCore *> serialized_cus;
   for (const auto *xcd : soc.xcds()) {
     for (const auto *se : xcd->shader_engines()) {
       for (uint32_t i = 0; i < se->num_compute_units(); ++i) {
-        serialized_cus.insert(se->compute_unit(i));
+        const auto *cu = se->compute_unit(i);
+        const auto policy = cu->config().arithmetic;
+        if (arithmetic && *arithmetic != policy) {
+          return emit_error.emit() << "Cannot checkpoint nonuniform arithmetic policies";
+        }
+        arithmetic = policy;
+        serialized_cus.insert(cu);
       }
     }
   }
@@ -898,9 +914,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
             builder, name, wfs_vec, 0, cu->config().functional_quantum, true,
             cu->config().memory_wait_diagnostics != amdgpu::MemoryWaitDiagnostics::Off,
             cu->config().xcnt_diagnostics != amdgpu::MemoryWaitDiagnostics::Off,
-            cu->config().gws_wait_limit, arithmetic_to_fb(builder, cu->config().arithmetic),
-            cu_resources, register_blocks.empty() ? 0 : builder.CreateVector(register_blocks), lds,
-            lds_cursor, cu_scheduling, cu->cycle_count(), group_vec,
+            cu->config().gws_wait_limit, 0, cu_resources,
+            register_blocks.empty() ? 0 : builder.CreateVector(register_blocks), lds, lds_cursor,
+            cu_scheduling, cu->cycle_count(), group_vec,
             gfx10 ? std::nullopt : std::optional{cu->model_realtime_timestamp()}, saved_levels);
 
         cu_offsets.push_back(cus);
@@ -942,11 +958,12 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
   auto cu_vec = builder.CreateVector(cu_offsets);
   auto pages_vec = builder.CreateVector(page_offsets);
   auto mem_state = fb::CreateGpuMemoryState(builder, pages_vec);
-  auto config_offset = serialize_config(builder, soc, engine_config, cpu_dispatch_threads,
-                                        cpu_thread_budget, thread_allocations,
-                                        legacy_auto_dispatch && cpu_dispatch_threads == 0 &&
-                                            cpu_thread_budget == 0 && thread_allocations.empty(),
-                                        async_helper_threads);
+  auto config_offset =
+      serialize_config(builder, soc, arithmetic.value_or(amdgpu::ArithmeticPolicy{}), engine_config,
+                       cpu_dispatch_threads, cpu_thread_budget, thread_allocations,
+                       legacy_auto_dispatch && cpu_dispatch_threads == 0 &&
+                           cpu_thread_budget == 0 && thread_allocations.empty(),
+                       async_helper_threads);
 
   auto checkpoint =
       fb::CreateSimulationCheckpoint(builder, tick, config_offset, cu_vec, cp_offset, mem_state);
@@ -1129,6 +1146,31 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
 
   // Restore wavefront state in compute units.
   if (auto *cu_states = checkpoint->compute_units()) {
+    // Old writers could record a policy in each CU. Missing records inherit the template.
+    std::optional<amdgpu::ArithmeticPolicy> uniform;
+    if (fb_config->arithmetic()) {
+      uniform = vm_config.soc.xcd.shader_engine.compute_unit.arithmetic;
+    }
+    for (size_t i = 0; i < all_cus.size(); ++i) {
+      const auto *state = i < cu_states->size() ? cu_states->Get(i) : nullptr;
+      auto policy = all_cus[i]->config().arithmetic;
+      if (state && state->arithmetic()) {
+        auto legacy = arithmetic_from_fb(state->arithmetic(), emit_error);
+        if (legacy.failed()) {
+          return util::Result::failure();
+        }
+        policy = legacy.value();
+      }
+      if (uniform && *uniform != policy) {
+        return emit_error.emit() << "Cannot restore nonuniform checkpoint arithmetic policies";
+      }
+      uniform = policy;
+    }
+    if (uniform && *uniform != vm_config.soc.xcd.shader_engine.compute_unit.arithmetic) {
+      for (auto *cu : all_cus) {
+        cu->restore_arithmetic_policy(*uniform);
+      }
+    }
     for (size_t i = 0; i < cu_states->size() && i < all_cus.size(); ++i) {
       auto *cu_state = cu_states->Get(i);
       if (!cu_state) {
@@ -1163,13 +1205,6 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
       }
       if (cu_state->gws_wait_limit()) {
         cu->set_gws_wait_limit(*cu_state->gws_wait_limit());
-      }
-      if (cu_state->arithmetic()) {
-        auto arithmetic = arithmetic_from_fb(cu_state->arithmetic(), emit_error);
-        if (arithmetic.failed()) {
-          return util::Result::failure();
-        }
-        cu->restore_arithmetic_policy(arithmetic.value());
       }
       if (cu_state->functional_quantum_present()) {
         cu->set_functional_quantum(cu_state->functional_quantum());

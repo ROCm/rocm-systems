@@ -781,25 +781,11 @@ constexpr NumericCuSetting kNumericCuSettings[] = {
     {"functional_quantum", &CuConfig::functional_quantum},
 };
 
-util::FailureOr<amdgpu::ArithmeticPolicy>
-arithmetic_from_config(const ComponentConfig &cfg, util::DiagnosticEmitter emit_error) {
-  auto value = [&](const char *key, const char *fallback) -> std::string_view {
-    auto it = cfg.find(key);
-    return it == cfg.end() ? std::string_view(fallback) : std::string_view(it->second);
-  };
-  for (const auto &[key, unused] : cfg) {
-    if (key.starts_with("arithmetic_") && key != "arithmetic_semantics") {
-      return emit_error.emit() << "Unknown per-CU arithmetic key: " << key;
-    }
-  }
-  return parse_arithmetic_config(value("arithmetic_semantics", "loose"), emit_error,
-                                 "arithmetic_semantics");
-}
-
 // Host dispatch and GPU image configuration shared by a GPU's component factories.
 struct ComponentExecutionConfig {
   uint64_t host_cpu_flags;
   uint32_t image_config;
+  amdgpu::ArithmeticPolicy arithmetic;
 };
 
 enum class BuildMode { Full, Validate };
@@ -812,11 +798,7 @@ parse_compute_unit_config(const ComponentConfig &cfg, rocjitsu::IsaFamily arch,
   cc.arch = arch;
   cc.async_resources = resources;
   cc.target = target;
-  auto arithmetic = arithmetic_from_config(cfg, emit_error);
-  if (arithmetic.failed()) {
-    return util::Result::failure();
-  }
-  cc.arithmetic = arithmetic.value();
+  cc.arithmetic = execution.arithmetic;
   cc.image_gb_addr_config = execution.image_config;
   cc.host_cpu_flags = execution.host_cpu_flags;
   cc.num_wf_slots = 10;
@@ -1086,22 +1068,16 @@ ComponentResult make_component(ComponentBuild &build, simdojo::CompositeComponen
   return component;
 }
 
-// Validate each declared or overridden CU policy before a later value can hide it.
-util::Result validate_cu_policy(std::string_view key, const flatbuffers::String *value,
-                                util::DiagnosticEmitter emit_error) {
-  if (key == "memory_wait_diagnostics" || key == "xcnt_diagnostics") {
+// Validate each component setting before a later value can hide it.
+util::Result validate_component_setting(std::string_view type, std::string_view key,
+                                        const flatbuffers::String *value,
+                                        util::DiagnosticEmitter emit_error) {
+  if (validate_component_key(key, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  if (type == "compute_unit" && (key == "memory_wait_diagnostics" || key == "xcnt_diagnostics")) {
     if (!value || (value->string_view() != "off" && value->string_view() != "warn")) {
       return emit_error.emit() << key << " must be warn or off";
-    }
-  } else if (key.starts_with("arithmetic_")) {
-    if (key != "arithmetic_semantics") {
-      return emit_error.emit() << "Unknown per-CU arithmetic key: " << key;
-    }
-    if (!value) {
-      return emit_error.emit() << "Missing value for arithmetic_semantics";
-    }
-    if (parse_arithmetic_config(value->string_view(), emit_error, key).failed()) {
-      return util::Result::failure();
     }
   }
   return util::Result::success();
@@ -1134,7 +1110,6 @@ amdgpu::L2Cache *find_cu_l2(const simdojo::Node *parent) {
 bool supports_override(const ComponentBuild &build, std::string_view type, std::string_view key) {
   if (type == "compute_unit") {
     return key == "memory_wait_diagnostics" || key == "xcnt_diagnostics" ||
-           key == "arithmetic_semantics" ||
            std::ranges::any_of(kNumericCuSettings, [key](const auto &s) { return s.key == key; });
   }
   return (type == "iod" && key == "num_hbm_stacks") ||
@@ -1151,8 +1126,8 @@ util::FailureOr<ComponentConfig> component_settings(ComponentBuild &build,
       if (!entry->key()) {
         continue;
       }
-      if (type == "compute_unit" &&
-          validate_cu_policy(entry->key()->string_view(), entry->value(), emit_error).failed()) {
+      if (validate_component_setting(type, entry->key()->string_view(), entry->value(), emit_error)
+              .failed()) {
         return util::Result::failure();
       }
       if (entry->value()) {
@@ -1481,7 +1456,7 @@ build_topology(const fb::TopologyDef *topology_def, simdojo::ExecMode mode,
       if (type.empty() || key.empty()) {
         return emit_error.emit() << "Component override requires a type and a key";
       }
-      if (type == "compute_unit" && validate_cu_policy(key, entry->value(), emit_error).failed()) {
+      if (validate_component_setting(type, key, entry->value(), emit_error).failed()) {
         return util::Result::failure();
       }
       build.overrides[type].settings[key] = entry->value()->str();
@@ -1813,13 +1788,9 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
               std::optional<std::shared_ptr<amdgpu::matrix_coexecution::ExecutionResources>>
                   async_resources_override = std::nullopt) {
   ComponentConfig cu_overrides;
-  if (const auto *policy = fb_config->arithmetic()) {
-    // Validate even when the topology contains no CUs, using this API's failure channel.
-    if (arithmetic_from_fb(policy, emit_error).failed()) {
-      return util::Result::failure();
-    }
-    cu_overrides["arithmetic_semantics"] =
-        policy->semantics() ? policy->semantics()->str() : "loose";
+  const auto arithmetic = arithmetic_from_fb(fb_config->arithmetic(), emit_error);
+  if (arithmetic.failed()) {
+    return util::Result::failure();
   }
   if (const auto *setting = fb_config->wait_checking()) {
     const auto mode = parse_wait_checking(setting->string_view());
@@ -1969,10 +1940,10 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     return device.present ? kmd::gb_addr_config_for_gfx_target_version(device.gfx_target_version)
                           : kmd::gb_addr_config_for_arch(arch);
   };
-  auto primary_build =
-      build_topology(topo_def, result.exec_mode, arch, result.target, result.async_resources,
-                     {result.host_cpu_flags, image_config_for_device(result.device)}, result.device,
-                     cu_overrides, build_mode, emit_error);
+  auto primary_build = build_topology(
+      topo_def, result.exec_mode, arch, result.target, result.async_resources,
+      {result.host_cpu_flags, image_config_for_device(result.device), arithmetic.value()},
+      result.device, cu_overrides, build_mode, emit_error);
   if (primary_build.failed()) {
     return util::Result::failure();
   }
@@ -2066,10 +2037,10 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       }
     }
     for (uint32_t i = 1; i < result.num_gpus; ++i) {
-      auto extra_build =
-          build_topology(topo_def, result.exec_mode, arch, result.target, result.async_resources,
-                         {result.host_cpu_flags, image_config_for_device(result.devices[i])},
-                         result.devices[i], cu_overrides, build_mode, emit_error);
+      auto extra_build = build_topology(
+          topo_def, result.exec_mode, arch, result.target, result.async_resources,
+          {result.host_cpu_flags, image_config_for_device(result.devices[i]), arithmetic.value()},
+          result.devices[i], cu_overrides, build_mode, emit_error);
       if (extra_build.failed()) {
         return util::Result::failure();
       }

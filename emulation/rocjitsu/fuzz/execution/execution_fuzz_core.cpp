@@ -186,7 +186,7 @@ std::string fuzz_config(FuzzTarget target, std::string_view wait_mode,
                         ArithmeticSemantics semantics) {
   const TargetInfo &info = target_info(target);
   std::string json =
-      R"({"config_version":1,"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
+      R"({"config_version":2,"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
   json += config::arch_to_string(info.arch);
   json += R"(","target":")";
   json += info.name;

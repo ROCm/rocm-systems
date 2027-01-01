@@ -170,7 +170,7 @@ util::Result configure(const TopologyContext &context, simdojo::ExecMode,
 
 std::string config_for(const std::string &type, const std::string &key = "max_wave_slots",
                        uint32_t slots = 4) {
-  return R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna3"},"topology":{"root":{
+  return R"({"config_version":2,"num_threads":1,"vm":{"arch":"cdna3"},"topology":{"root":{
     "type":"soc","children":[{"name":"vram","type":"gpu_memory"},
     {"name":"xcd","type":"xcd","children":[{"name":"cp","type":"command_processor"},
     {"name":"l2","type":"l2_cache"},
@@ -269,7 +269,7 @@ TEST(TopologyProvider, ExploreDifferentResourceLimitsWithoutRebuilding) {
 }
 
 std::string flat_topology(bool with_client, bool with_l2) {
-  const std::string prefix = R"({"config_version":1,"num_threads":1,"vm":{"arch":"cdna3"},
+  const std::string prefix = R"({"config_version":2,"num_threads":1,"vm":{"arch":"cdna3"},
     "topology":{"root":{"type":"soc","children":[{"name":"vram","type":"gpu_memory"},
     {"name":"xcd","type":"xcd","children":[{"name":"cp","type":"command_processor"},)";
   return prefix + (with_client ? R"({"name":"client","type":"cache_client"},)" : "") +
@@ -320,7 +320,7 @@ TEST(TopologyProvider, CheckpointRejectsOnlyTopologiesThatSelectedTheProvider) {
 
 TEST(TopologyProvider, OneClockEdgeLaunchesIssuesAndRetiresAnAqlWave) {
   constexpr auto json =
-      R"({"config_version":1,"exec_mode":"clocked","num_threads":1,"vm":{"arch":"cdna3"},
+      R"({"config_version":2,"exec_mode":"clocked","num_threads":1,"vm":{"arch":"cdna3"},
     "topology":{"root":{"type":"soc","children":[{"name":"vram","type":"gpu_memory"},
     {"name":"xcd","type":"xcd","children":[{"name":"cp","type":"command_processor"},
     {"name":"l2","type":"l2_cache"},{"name":"se","type":"shader_engine","children":[
