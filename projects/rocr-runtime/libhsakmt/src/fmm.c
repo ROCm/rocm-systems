@@ -43,6 +43,7 @@
 #include <numaif.h>
 #include "rbtree.h"
 #include <amdgpu.h>
+#include <amdgpu_drm.h>
 #include "xf86drm.h"
 
 #include <sys/ioctl.h>
@@ -135,6 +136,7 @@ struct vm_object {
 	int mmap_fd;
 	off_t mmap_offset;
 #endif
+	uint64_t *bo_offsets;
 	uint32_t handle_num; /* number of handles */
 	uint64_t handles[]; /* kfd handles array */
 };
@@ -232,6 +234,8 @@ typedef struct {
 	uint32_t drm_vm_timeline_syncobj;   /* per GPU global timeline syncobj */
 	uint64_t drm_vm_timeline_seqnum;    /* per GPU global sequence number */
 	bool stall_on_retry_fault;          /* node runs in recoverable-fault mode */
+	bool split_local_mem;               /* large allocations may use several BOs */
+	bool local_mem_secondary;           /* KFD has a secondary local memory pool */
 } gpu_mem_t;
 
 enum svm_aperture_type {
@@ -526,12 +530,21 @@ static vm_area_t *vm_create_and_init_area(void *start, void *end)
  */
 #define BIGGEST_SINGLE_BUF_SIZE ((1ULL << 39) - GPU_HUGE_PAGE_SIZE)
 
+/* BO size used to split local memory on APUs. When a block does not fit, smaller
+ * BOs down to the minimum fill what is left.
+ */
+#define LOCAL_MEM_BLOCK_SIZE (1ULL << 30)
+#define LOCAL_MEM_MIN_BLOCK_SIZE (32ULL << 20)
+
 static vm_object_t *vm_create_and_init_object(void *start, uint64_t size,
-					      uint64_t handle, HsaMemFlags mflags)
+					      uint64_t handle, uint32_t num_handles,
+					      HsaMemFlags mflags)
 {
 	vm_object_t *object;
 	uint64_t handle_array_size = (size + BIGGEST_SINGLE_BUF_SIZE - 1) /
 				     BIGGEST_SINGLE_BUF_SIZE;
+
+	handle_array_size = MAX(handle_array_size, (uint64_t)num_handles);
 
 	object = (vm_object_t *) malloc(sizeof(vm_object_t) +
 		 handle_array_size * sizeof(uint64_t));
@@ -543,6 +556,7 @@ static vm_object_t *vm_create_and_init_object(void *start, uint64_t size,
 		object->size = size;
 		object->handles[0] = handle;
 		object->handle_num = 1;
+		object->bo_offsets = NULL;
 		object->registered_device_id_array_size = 0;
 		object->mapped_device_id_array_size = 0;
 		object->registered_device_id_array = NULL;
@@ -611,6 +625,7 @@ static void vm_remove_object(manageable_aperture_t *app, vm_object_t *object)
 		free(object->registered_node_id_array);
 	if (object->mapped_node_id_array)
 		free(object->mapped_node_id_array);
+	free(object->bo_offsets);
 
 	hsakmt_rbtree_delete(&app->tree, &object->node);
 	if (object->userptr) {
@@ -1175,7 +1190,7 @@ static vm_object_t *aperture_allocate_object(manageable_aperture_t *app,
 	/* Allocate new object */
 	new_object = vm_create_and_init_object(new_address,
 					       MemorySizeInBytes,
-					       handle, mflags);
+					       handle, 1, mflags);
 	if (!new_object)
 		return NULL;
 
@@ -2660,6 +2675,363 @@ static void *fmm_allocate_va(HsaKFDContext *ctx, uint32_t gpu_id, void *address,
 	return mem;
 }
 
+/* KFD places each BO in one pool, so on APUs with a VRAM carve-out and GTT a
+ * buffer larger than either pool needs several BOs. Server APUs (gfx 9.4 and
+ * 12.5) use system memory as local memory and have no such limit.
+ */
+static bool fmm_can_split_local_mem(const HsaNodeProperties *props)
+{
+	uint32_t major = props->EngineId.ui32.Major;
+	uint32_t minor = props->EngineId.ui32.Minor;
+
+	if (hsakmt_use_model || hsakmt_zfb_support || !props->Integrated || props->NumCPUCores)
+		return false;
+
+	return !((major == 9 && minor >= 4) || (major == 12 && minor == 5));
+}
+
+static int fmm_get_available_memory(HsaKFDContext *ctx, uint32_t gpu_id, uint32_t flags,
+				    uint64_t *available)
+{
+	struct kfd_ioctl_get_available_memory_args args = {0};
+
+	args.gpu_id = gpu_id;
+	args.flags = flags;
+	if (hsakmt_ioctl(ctx->fd, AMDKFD_IOC_AVAILABLE_MEMORY, &args))
+		return -1;
+
+	*available = args.available;
+	return 0;
+}
+
+/* Older KFD ignores the flags of the available memory query, so check the
+ * version before asking for the secondary pool.
+ */
+static bool fmm_has_secondary_local_mem(HsaKFDContext *ctx, const HsaNodeProperties *props)
+{
+	uint64_t available;
+
+	if (!hsakmt_apu_secondary_local_mem || !fmm_can_split_local_mem(props) ||
+	    hsakmt_kfd_version_info.KernelInterfaceMajorVersion != 1 ||
+	    hsakmt_kfd_version_info.KernelInterfaceMinorVersion < 26)
+		return false;
+
+	return !fmm_get_available_memory(ctx, props->KFDGpuID,
+					 KFD_IOC_AVAILABLE_MEMORY_LOCAL_SECONDARY, &available);
+}
+
+static int fmm_query_drm_memory_info(int drm_fd, struct drm_amdgpu_memory_info *info)
+{
+	struct drm_amdgpu_info request = {0};
+
+	memset(info, 0, sizeof(*info));
+	request.return_pointer = (uintptr_t)info;
+	request.return_size = sizeof(*info);
+	request.query = AMDGPU_INFO_MEMORY;
+
+	return drmCommandWrite(drm_fd, DRM_AMDGPU_INFO, &request, sizeof(request));
+}
+
+/* Buffers up to this size may use a quarter of the reserves, so that small
+ * runtime allocations of loaded applications still succeed when another
+ * user has taken memory.
+ */
+#define LOCAL_MEM_SMALL_SIZE LOCAL_MEM_MIN_BLOCK_SIZE
+
+/* RAM that GTT can take without starving the rest of the system */
+static uint64_t fmm_get_spare_system_memory(bool small)
+{
+	unsigned long long total_kb = 0, available_kb = 0;
+	uint64_t total, available, reserve;
+	char line[128];
+	FILE *f = fopen("/proc/meminfo", "r");
+
+	if (!f)
+		return UINT64_MAX;
+	while ((!total_kb || !available_kb) && fgets(line, sizeof(line), f)) {
+		if (sscanf(line, "MemTotal: %llu kB", &total_kb) == 1)
+			continue;
+		sscanf(line, "MemAvailable: %llu kB", &available_kb);
+	}
+	fclose(f);
+	if (!total_kb || !available_kb)
+		return UINT64_MAX;
+
+	total = (uint64_t)total_kb << 10;
+	available = (uint64_t)available_kb << 10;
+	reserve = MAX((uint64_t)1 << 30, total / 32);
+	if (small)
+		reserve /= 4;
+
+	return available > reserve ? available - reserve : 0;
+}
+
+/* KFD checks each pool against its own allocations only. It does not count
+ * the desktop, the kernel or page tables, so it lets a process fill a pool
+ * completely. TTM then makes room by evicting other BOs: desktop buffers, or
+ * KFD BOs whose restore evicts others again. In GTT this can use up system
+ * memory. KFD also does not look at the RAM that applications use, which GTT
+ * is taken from. With a secondary pool, keep a reserve of each pool free, and
+ * GTT within the available RAM. Returns the memory of the pool above that.
+ */
+static uint64_t fmm_get_pool_spare(const gpu_mem_t *gpu_mem, bool secondary, bool small)
+{
+	struct drm_amdgpu_memory_info info;
+	struct drm_amdgpu_heap_info *heap;
+	bool gtt_primary;
+	uint64_t free, reserve;
+
+	if (!gpu_mem->local_mem_secondary ||
+	    fmm_query_drm_memory_info(gpu_mem->drm_render_fd, &info))
+		return UINT64_MAX;
+
+	/* KFD makes the larger of the carve-out and GTT the primary pool */
+	gtt_primary = info.vram.total_heap_size < info.gtt.total_heap_size;
+	heap = gtt_primary != secondary ? &info.gtt : &info.vram;
+	if (heap->heap_usage >= heap->usable_heap_size)
+		return 0;
+
+	free = heap->usable_heap_size - heap->heap_usage;
+	reserve = MAX((uint64_t)1 << 30, (uint64_t)heap->total_heap_size / 32);
+	if (small)
+		reserve /= 4;
+	free = free > reserve ? free - reserve : 0;
+	if (heap == &info.gtt)
+		free = MIN(free, fmm_get_spare_system_memory(small));
+
+	return small ? free : free & ~(LOCAL_MEM_MIN_BLOCK_SIZE - 1);
+}
+
+static uint64_t fmm_get_primary_spare(const gpu_mem_t *gpu_mem)
+{
+	return fmm_get_pool_spare(gpu_mem, false, false);
+}
+
+/* Free memory of the secondary pool above its reserve */
+static uint64_t fmm_get_secondary_available(HsaKFDContext *ctx, const gpu_mem_t *gpu_mem,
+					    bool small)
+{
+	uint64_t available;
+
+	if (!gpu_mem->local_mem_secondary ||
+	    fmm_get_available_memory(ctx, gpu_mem->gpu_id,
+				     KFD_IOC_AVAILABLE_MEMORY_LOCAL_SECONDARY, &available))
+		return 0;
+
+	return MIN(available, fmm_get_pool_spare(gpu_mem, true, small));
+}
+
+/* Free local memory as applications should see it. With a secondary pool,
+ * the pool reserves are left out, so callers that size their buffers by free
+ * memory do not fill a pool completely.
+ */
+uint64_t hsakmt_fmm_get_local_mem_available(HsaKFDContext *ctx, uint32_t gpu_id,
+					    uint64_t primary_available)
+{
+	int32_t gpu_mem_id = gpu_mem_find_by_gpu_id(ctx->fmm_context, gpu_id);
+	const gpu_mem_t *gpu_mem;
+
+	if (gpu_mem_id < 0)
+		return primary_available;
+
+	gpu_mem = &ctx->fmm_context->gpu_mem[gpu_mem_id];
+	if (!gpu_mem->local_mem_secondary)
+		return primary_available;
+
+	return MIN(primary_available, fmm_get_primary_spare(gpu_mem)) +
+	       fmm_get_secondary_available(ctx, gpu_mem, false);
+}
+
+struct local_mem_bo {
+	uint64_t handle;
+	uint64_t offset;
+	uint64_t size;
+	uint64_t mmap_offset;
+};
+
+static void fmm_free_local_mem_bos(HsaKFDContext *ctx, const struct local_mem_bo *bos,
+				   uint32_t num_bos)
+{
+	struct kfd_ioctl_free_memory_of_gpu_args args = {0};
+
+	while (num_bos--) {
+		args.handle = bos[num_bos].handle;
+		if (hsakmt_ioctl(ctx->fd, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &args))
+			pr_err("Failed to free GPU memory with handle: 0x%llx\n", args.handle);
+	}
+}
+
+/* Back [mem, mem + size) with several BOs. Fill the primary local memory
+ * pool, up to primary_left, then the secondary one if KFD has it, up to
+ * secondary_left. Returns the number of BOs, or 0 with everything freed if the
+ * range does not fit.
+ */
+static uint32_t fmm_allocate_local_mem_bos(HsaKFDContext *ctx, const gpu_mem_t *gpu_mem,
+					   void *mem, uint64_t size, uint32_t ioc_flags,
+					   uint64_t primary_left, uint64_t secondary_left,
+					   struct local_mem_bo **out_bos)
+{
+	struct kfd_ioctl_alloc_memory_of_gpu_args args = {0};
+	struct local_mem_bo *bos = NULL, *new_bos;
+	uint64_t block = LOCAL_MEM_BLOCK_SIZE, offset = 0, primary_size = 0;
+	uint32_t num_bos = 0, max_bos = 0;
+	bool secondary = false;
+
+	while (offset < size) {
+		if (num_bos == max_bos) {
+			max_bos += 128;
+			new_bos = realloc(bos, max_bos * sizeof(*bos));
+			if (!new_bos)
+				goto err;
+			bos = new_bos;
+		}
+
+		if (!secondary && primary_left < LOCAL_MEM_MIN_BLOCK_SIZE) {
+			if (!gpu_mem->local_mem_secondary || size - offset > secondary_left)
+				goto err;
+			secondary = true;
+			ioc_flags |= KFD_IOC_ALLOC_MEM_FLAGS_LOCAL_SECONDARY;
+			block = LOCAL_MEM_BLOCK_SIZE;
+		}
+
+		args.gpu_id = gpu_mem->gpu_id;
+		args.flags = ioc_flags | KFD_IOC_ALLOC_MEM_FLAGS_NO_SUBSTITUTE;
+		args.va_addr = (uint64_t)mem + offset;
+		args.size = MIN(size - offset, block);
+		if (!secondary)
+			args.size = MIN(args.size, primary_left);
+		args.mmap_offset = 0;
+
+		if (!hsakmt_ioctl(ctx->fd, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &args)) {
+			bos[num_bos].handle = args.handle;
+			bos[num_bos].offset = offset;
+			bos[num_bos].size = args.size;
+			bos[num_bos].mmap_offset = args.mmap_offset;
+			num_bos++;
+			offset += args.size;
+			if (!secondary) {
+				primary_size = offset;
+				primary_left -= args.size;
+			}
+			continue;
+		}
+
+		if (args.size <= LOCAL_MEM_MIN_BLOCK_SIZE) {
+			if (secondary)
+				goto err;
+			primary_left = 0;
+			continue;
+		}
+
+		do
+			block >>= 1;
+		while (block >= args.size);
+	}
+
+	pr_debug("Split %lu MB into %u BOs, %lu MB in the primary pool, %lu MB in the secondary pool\n",
+		 size >> 20, num_bos, primary_size >> 20, (size - primary_size) >> 20);
+	*out_bos = bos;
+	return num_bos;
+
+err:
+	fmm_free_local_mem_bos(ctx, bos, num_bos);
+	free(bos);
+	return 0;
+}
+
+/* Allocate local memory that does not fit in one pool. The BOs are adjacent in
+ * the GPU and CPU address space, so the caller sees a single buffer.
+ */
+static void *fmm_allocate_device_split(HsaKFDContext *ctx, const gpu_mem_t *gpu_mem,
+				       void *address, uint64_t size,
+				       manageable_aperture_t *aperture, uint32_t ioc_flags,
+				       uint64_t alignment, HsaMemFlags mflags,
+				       vm_object_t **vm_obj)
+{
+	struct local_mem_bo *bos = NULL;
+	uint64_t *bo_offsets = NULL;
+	vm_object_t *obj = NULL;
+	uint64_t available, secondary_available = 0, primary_left;
+	uint32_t num_bos, i;
+	void *mem;
+
+	if (!gpu_mem->split_local_mem || !hsakmt_split_local_mem ||
+	    size <= LOCAL_MEM_BLOCK_SIZE || aperture != ctx->fmm_context->svm.dgpu_aperture ||
+	    mflags.ui32.Contiguous || mflags.ui32.AQLQueueMemory)
+		return NULL;
+
+	/* Don't take all free memory only to find out that it is not enough.
+	 * With a secondary pool, the primary pool reserve stays free.
+	 */
+	if (fmm_get_available_memory(ctx, gpu_mem->gpu_id, 0, &available))
+		return NULL;
+	primary_left = fmm_get_primary_spare(gpu_mem);
+	if (gpu_mem->local_mem_secondary) {
+		secondary_available = fmm_get_secondary_available(ctx, gpu_mem, false);
+		available = MIN(available, primary_left);
+	}
+	if (size > available + secondary_available)
+		return NULL;
+
+	pthread_mutex_lock(&aperture->fmm_mutex);
+	mem = aperture_reserve_area(ctx, aperture, address, size, alignment);
+	pthread_mutex_unlock(&aperture->fmm_mutex);
+	if (!mem)
+		return NULL;
+
+	num_bos = fmm_allocate_local_mem_bos(ctx, gpu_mem, mem, size, ioc_flags, primary_left,
+					     secondary_available, &bos);
+	if (!num_bos)
+		goto err_release_area;
+
+	bo_offsets = malloc(num_bos * sizeof(*bo_offsets));
+	if (!bo_offsets)
+		goto err_free_bos;
+
+	pthread_mutex_lock(&aperture->fmm_mutex);
+	obj = vm_create_and_init_object(mem, size, bos[0].handle, num_bos, mflags);
+	if (obj) {
+		for (i = 0; i < num_bos; i++) {
+			obj->handles[i] = bos[i].handle;
+			bo_offsets[i] = bos[i].offset;
+		}
+		obj->handle_num = num_bos;
+		obj->bo_offsets = bo_offsets;
+		hsakmt_rbtree_insert(&aperture->tree, &obj->node);
+	}
+	pthread_mutex_unlock(&aperture->fmm_mutex);
+	if (!obj)
+		goto err_free_bos;
+
+	for (i = 0; i < num_bos; i++) {
+		if (fmm_map_to_cpu(VOID_PTR_ADD(mem, bos[i].offset), bos[i].size,
+				   mflags.ui32.HostAccess, gpu_mem->drm_render_fd,
+				   bos[i].mmap_offset) == MAP_FAILED) {
+			__fmm_release(ctx, obj, aperture);
+			free(bos);
+			return NULL;
+		}
+	}
+#ifdef SANITIZER_AMDGPU
+	obj->mmap_flags = mflags.ui32.HostAccess ? PROT_READ | PROT_WRITE : PROT_NONE;
+	obj->mmap_fd = gpu_mem->drm_render_fd;
+	obj->mmap_offset = bos[0].mmap_offset;
+#endif
+	free(bos);
+	*vm_obj = obj;
+	return mem;
+
+err_free_bos:
+	fmm_free_local_mem_bos(ctx, bos, num_bos);
+	free(bo_offsets);
+	free(bos);
+err_release_area:
+	pthread_mutex_lock(&aperture->fmm_mutex);
+	aperture_release_area(aperture, mem, size);
+	pthread_mutex_unlock(&aperture->fmm_mutex);
+	return NULL;
+}
+
 /* use udmabuf driver to allocate buf */
 static void* udmabuf_allocation(HsaKFDContext *ctx,
                                uint32_t gpu_id, uint32_t node_id, uint64_t size,
@@ -2854,12 +3226,40 @@ void *hsakmt_fmm_allocate_device(HsaKFDContext *ctx,
 	 * fall back to use device driver to allocate memory
 	 */
 	if (!mem) {
-		mem = __fmm_allocate_device(ctx,
-					   gpu_id, address, size, aperture, &mmap_offset,
-					   ioc_flags, alignment, &vm_obj);
+		const gpu_mem_t *gpu_mem = &fmm_ctx->gpu_mem[gpu_mem_id];
+		bool split_first = hsakmt_split_local_mem == 2 && !mflags.ui32.NoAddress;
+		bool secondary = gpu_mem->local_mem_secondary && !mflags.ui32.Contiguous;
+		bool small = size <= LOCAL_MEM_SMALL_SIZE;
+		bool over_reserve = secondary && size > fmm_get_pool_spare(gpu_mem, false, small);
+		bool split = false;
+
+		if (split_first) {
+			mem = fmm_allocate_device_split(ctx, gpu_mem, address, size, aperture,
+							ioc_flags, alignment, mflags, &vm_obj);
+			split = mem != NULL;
+		}
+
+		if (!mem && !over_reserve)
+			mem = __fmm_allocate_device(ctx,
+						   gpu_id, address, size, aperture, &mmap_offset,
+						   ioc_flags, alignment, &vm_obj);
+
+		/* Large buffers fill the primary pool first, in the split below */
+		if (!mem && secondary && (size <= LOCAL_MEM_BLOCK_SIZE || mflags.ui32.NoAddress) &&
+		    size <= fmm_get_secondary_available(ctx, gpu_mem, small))
+			mem = __fmm_allocate_device(ctx,
+						   gpu_id, address, size, aperture, &mmap_offset,
+						   ioc_flags | KFD_IOC_ALLOC_MEM_FLAGS_LOCAL_SECONDARY,
+						   alignment, &vm_obj);
+
+		if (!mem && !split_first && !mflags.ui32.NoAddress) {
+			mem = fmm_allocate_device_split(ctx, gpu_mem, address, size, aperture,
+							ioc_flags, alignment, mflags, &vm_obj);
+			split = mem != NULL;
+		}
 
 		/* if alloc vram-only not mmap to cpu vm since no va */
-		if (mem && !mflags.ui32.NoAddress) {
+		if (mem && !split && !mflags.ui32.NoAddress) {
 			void *ret = fmm_map_to_cpu(mem, MemorySizeInBytes,
 					   mflags.ui32.HostAccess,
 					   fmm_ctx->gpu_mem[gpu_mem_id].drm_render_fd,
@@ -4122,6 +4522,9 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 			gpu_mem[gpu_mem_count].node_id = i;
 			gpu_mem[gpu_mem_count].stall_on_retry_fault =
 				props.Capability2.ui32.StallOnRetryFault;
+			gpu_mem[gpu_mem_count].split_local_mem = fmm_can_split_local_mem(&props);
+			gpu_mem[gpu_mem_count].local_mem_secondary =
+				fmm_has_secondary_local_mem(ctx, &props);
 			ctx->hsakmt_is_svm_api_supported &= props.Capability.ui32.SVMAPISupported;
 
 			gpu_mem[gpu_mem_count].scratch_physical.align = PAGE_SIZE;
@@ -4695,6 +5098,8 @@ static HSAKMT_STATUS _fmm_map_to_gpu(HsaKFDContext *ctx,
 
 err_map_failed:
 	while (ret && i--) {
+		/* KFD skips the first n_success devices */
+		args.n_success = 0;
 		args.handle = object->handles[i];
 		hsakmt_ioctl(ctx->fd, AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU, &args);
 	}
@@ -4711,7 +5116,7 @@ static HSAKMT_STATUS _fmm_map_to_gpu_scratch(HsaKFDContext *ctx,
 {
 	int32_t gpu_mem_id;
 	HSAKMT_STATUS ret = HSAKMT_STATUS_SUCCESS;
-	bool is_debugger = 0;
+	bool is_debugger = 0, secondary;
 	uint32_t flags;
 	void *mmap_ret = NULL;
 	uint64_t mmap_offset = 0;
@@ -4735,10 +5140,21 @@ static HSAKMT_STATUS _fmm_map_to_gpu_scratch(HsaKFDContext *ctx,
 	flags = is_debugger ? KFD_IOC_ALLOC_MEM_FLAGS_GTT :
 			      KFD_IOC_ALLOC_MEM_FLAGS_VRAM;
 	flags |= KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+	/* Scratch goes to a pool with room above its reserve. It may still use a
+	 * reserve, because without scratch the queue fails.
+	 */
+	secondary = !is_debugger && fmm_ctx->gpu_mem[gpu_mem_id].local_mem_secondary;
+	if (secondary && size > fmm_get_primary_spare(&fmm_ctx->gpu_mem[gpu_mem_id]) &&
+	    size <= fmm_get_pool_spare(&fmm_ctx->gpu_mem[gpu_mem_id], true, false))
+		flags |= KFD_IOC_ALLOC_MEM_FLAGS_LOCAL_SECONDARY;
 	/* allocate object within the scratch backing aperture */
 	obj = fmm_allocate_memory_object(ctx,
 					 gpu_id, address, size,
 					 aperture, &mmap_offset, flags);
+	if (!obj && secondary)
+		obj = fmm_allocate_memory_object(ctx, gpu_id, address, size, aperture,
+						 &mmap_offset,
+						 flags ^ KFD_IOC_ALLOC_MEM_FLAGS_LOCAL_SECONDARY);
 	if (!obj)
 		return HSAKMT_STATUS_INVALID_HANDLE;
 	/* Create a CPU mapping for the debugger */
@@ -5078,6 +5494,29 @@ int hsakmt_fmm_unmap_from_gpu(HsaKFDContext *ctx, void *address)
 	return ret;
 }
 
+/* Find the one BO that backs [offset, offset + size) of an object. Returns false
+ * if the range is spread over several BOs of split local memory.
+ */
+static bool vm_object_find_bo(const vm_object_t *object, uint64_t offset, uint64_t size,
+			      uint64_t *handle, uint64_t *bo_offset)
+{
+	uint64_t end = object->size;
+	uint32_t i;
+
+	if (!object->bo_offsets) {
+		*handle = object->handles[0];
+		*bo_offset = offset;
+		return true;
+	}
+
+	for (i = object->handle_num - 1; object->bo_offsets[i] > offset; i--)
+		end = object->bo_offsets[i];
+
+	*handle = object->handles[i];
+	*bo_offset = offset - object->bo_offsets[i];
+	return size <= end - offset;
+}
+
 /*
  * Get memory @handle [OUT] for a given @address [IN]
  *  @size_offset [IN/OUT] If specified, then address can in fact be a range.
@@ -5137,7 +5576,8 @@ bool hsakmt_fmm_get_handle(HsaKFDContext *ctx,
 			 * of the address from base */
 			HSAuint64 offset = VOID_PTRS_SUB(address, object->start);
 
-			if (offset + *size_offset > object->size)
+			if (offset + *size_offset > object->size ||
+			    !vm_object_find_bo(object, offset, *size_offset, handle, &offset))
 				found = false;
 			else
 				*size_offset = offset;
@@ -5435,7 +5875,8 @@ HSAKMT_STATUS hsakmt_fmm_export_dma_buf_fd(HsaKFDContext *ctx,
 	manageable_aperture_t *aperture;
 	HsaApertureInfo ApeInfo;
 	vm_object_t *obj;
-	HSAuint64 offset;
+	uint64_t handle, offset;
+	bool single_bo = true;
 	int r;
 	struct hsa_kfd_fmm_context *fmm_ctx = ctx->fmm_context;
 
@@ -5448,7 +5889,9 @@ HSAKMT_STATUS hsakmt_fmm_export_dma_buf_fd(HsaKFDContext *ctx,
 	if (obj) {
 		offset = VOID_PTRS_SUB(MemoryAddress, obj->start);
 		if (offset + MemorySizeInBytes <= obj->size) {
-			exportArgs.handle = obj->handles[0];
+			single_bo = vm_object_find_bo(obj, offset, MemorySizeInBytes,
+						      &handle, &offset);
+			exportArgs.handle = handle;
 			exportArgs.flags = O_CLOEXEC;
 			exportArgs.dmabuf_fd = 0;
 		} else {
@@ -5458,6 +5901,10 @@ HSAKMT_STATUS hsakmt_fmm_export_dma_buf_fd(HsaKFDContext *ctx,
 	pthread_mutex_unlock(&aperture->fmm_mutex);
 	if (!obj)
 		return HSAKMT_STATUS_INVALID_PARAMETER;
+	if (!single_bo) {
+		pr_err("Cannot export %p: it is split into several BOs\n", MemoryAddress);
+		return HSAKMT_STATUS_NOT_SUPPORTED;
+	}
 
 	r = hsakmt_ioctl(ctx->fd, AMDKFD_IOC_EXPORT_DMABUF, (void *)&exportArgs);
 	if (r)
@@ -5496,6 +5943,10 @@ HSAKMT_STATUS hsakmt_fmm_share_memory(HsaKFDContext *ctx,
 	pthread_mutex_unlock(&aperture->fmm_mutex);
 	if (!obj)
 		return HSAKMT_STATUS_INVALID_PARAMETER;
+	if (obj->bo_offsets) {
+		pr_err("Cannot share %p: it is split into several BOs\n", MemoryAddress);
+		return HSAKMT_STATUS_NOT_SUPPORTED;
+	}
 
 	r = hsakmt_validate_nodeid(ctx, obj->node_id, &gpu_id);
 	if (r != HSAKMT_STATUS_SUCCESS)
