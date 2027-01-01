@@ -221,7 +221,7 @@ The supported options are:
 
 - __`-z`, `--lazy`__
 
-  Delay inspecting the content of all loaded code obects until after an
+  Delay inspecting the content of all loaded code objects until after an
   exception is reported. Note that the application must not free the code
   objects' memory while they are loaded on the device.
 
@@ -249,9 +249,9 @@ The supported options are:
 - __`-l <log-level>`, `--log-level=<log-level>`__
 
   Changes the ROCdebug-agent and ROCdbgapi log level. The log level can be
-  `none`, `info`, `warning`, or `error`.
+  `none`, `error`, `warning`, `info`, or `verbose`.
 
-  The default log level is `none`.
+  The default log level is `warning`.
 
 - __`-h`, `--help`__
 
