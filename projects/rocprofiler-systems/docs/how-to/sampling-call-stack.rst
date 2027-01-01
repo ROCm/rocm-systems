@@ -66,6 +66,34 @@ is not necessary. This is for a number of reasons:
     performing a binary rewrite of the executable and then using the instrumented executable
     in lieu of the original executable. ``rocprof-sys-sample`` is therefore much easier to use with MPI.
 
+.. _rocprof-sys_callstack_samplers:
+
+Which sampler is used
+========================================
+
+With ``ROCPROFSYS_USE_SAMPLING=ON``, the default sampler is used. It samples the CPU
+time of each thread, so a thread that sleeps or waits gets no samples. It takes at
+most ``ROCPROFSYS_SAMPLING_FREQ`` samples per second of each thread. It writes the
+``sampling_cpu_clock`` profile, and its tracks are named ``Thread <system id>``.
+``ROCPROFSYS_SAMPLING_DELAY`` is real time from the start of the run.
+
+The legacy sampler is used if ``ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER=ON``, or if
+the setting is not set and the run asks for one of these:
+
+* ``ROCPROFSYS_SAMPLING_REALTIME=ON`` (``--sample-realtime``)
+* ``ROCPROFSYS_SAMPLING_OVERFLOW=ON`` (``--sample-overflow``)
+* ``ROCPROFSYS_SAMPLING_CPUTIME_DELAY`` above 0 (the delay of ``--sample-cputime``)
+* ``ROCPROFSYS_SAMPLING_CPUTIME_TIDS`` (the thread IDs of ``--sample-cputime``)
+* Thread metrics: ``ROCPROFSYS_ENABLE_CATEGORIES`` names ``process_sampling`` and one
+  of ``thread_cpu_time``, ``thread_peak_memory``, ``thread_context_switch`` or
+  ``thread_page_fault``, and ``ROCPROFSYS_USE_ROCPD=ON``
+
+If ``ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER=OFF`` is set in the environment or in a
+configuration file, such a run stops with an error. Note that a file generated with
+``rocprof-sys-avail -G <file> --advanced`` contains this setting.
+
+With the legacy sampler, ``ROCPROFSYS_SAMPLING_DELAY`` is CPU time of each thread.
+
 The rocprof-sys-sample executable
 ========================================
 

@@ -1,0 +1,31 @@
+{
+    "required_tables": [
+        {
+            "name": "rocpd_region",
+            "required_columns": [
+                "id",
+                "guid",
+                "tid",
+                "start",
+                "end",
+                "event_id"
+            ],
+            "validation_queries": [
+                {
+                    "comparison": "greater_than_or_equal",
+                    "description": "Both application threads have timer_sampling regions",
+                    "error_message": "timer_sampling regions of fewer than 2 threads",
+                    "expected_result": 2,
+                    "query": "SELECT COUNT(DISTINCT R.tid) FROM rocpd_region R INNER JOIN rocpd_event E ON E.id = R.event_id AND E.guid = R.guid INNER JOIN rocpd_string S ON S.id = E.category_id AND S.guid = E.guid WHERE S.string = 'timer_sampling'"
+                },
+                {
+                    "comparison": "equals",
+                    "description": "Every timer_sampling region belongs to a known thread",
+                    "error_message": "timer_sampling regions of a thread that rocpd_info_thread does not list",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) FROM rocpd_region R INNER JOIN rocpd_event E ON E.id = R.event_id AND E.guid = R.guid INNER JOIN rocpd_string S ON S.id = E.category_id AND S.guid = E.guid LEFT JOIN rocpd_info_thread T ON T.id = R.tid AND T.guid = R.guid WHERE S.string = 'timer_sampling' AND T.id IS NULL"
+                }
+            ]
+        }
+    ]
+}

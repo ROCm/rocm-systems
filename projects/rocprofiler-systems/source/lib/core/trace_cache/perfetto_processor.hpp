@@ -8,10 +8,12 @@
 #include "core/collection/counter_schema.hpp"
 #include "core/perfetto/emitter.hpp"
 #include "core/perfetto/fwd.hpp"
+#include "core/trace_cache/callstack_decoder.hpp"
 #include "core/trace_cache/counter_records.hpp"
 #include "core/trace_cache/counter_schema_table.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
+#include "core/trace_cache/sample_type.hpp"
 #include <cstdint>
 
 #include "core/perfetto/category_registry.hpp"
@@ -20,7 +22,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace rocprofsys
 {
@@ -29,12 +33,19 @@ namespace trace_cache
 class perfetto_processor_t : public sample_processor_interface
 {
 public:
+    /**
+     * @param metadata                         Registry the cached samples refer to.
+     * @param agent_mngr                       Agents the cached samples refer to.
+     * @param pid                              The process whose cache file this reads.
+     * @param callstack_skipped_module_prefixes Passed to the call-stack decoder.
+     */
     perfetto_processor_t(const std::shared_ptr<metadata_registry>& metadata,
-                         const std::shared_ptr<agent_manager>& agent_mngr, pid_t pid);
+                         const std::shared_ptr<agent_manager>& agent_mngr, pid_t pid,
+                         std::vector<std::string> callstack_skipped_module_prefixes);
 
     void prepare_for_processing() override;
-    // Cached-mode drain runs at cache_manager scope (engine.stop());
-    // per-pid finalize has nothing to do.
+    // Cached-mode drain runs at cache_manager scope (engine.stop()); per-pid
+    // finalize only reports the call-stack data losses.
     void finalize_processing() override {}
 
     void handle(const kernel_dispatch_sample& sample) override;
@@ -48,6 +59,7 @@ public:
     void handle(const kfd_sample& sample) override;
     void handle(const parsed_counter_sample& sample) override;
     void handle(const gap_marker& gap) override;
+    void handle(const callstack_chunk& sample) override;
 
 private:
     using counter_emitter_t = void (*)(const ::perfetto::CounterTrack&, std::uint64_t,
@@ -99,6 +111,7 @@ private:
     std::unordered_map<std::uint32_t, std::uint32_t> m_kfd_node_to_gpu_index_cache;
     std::map<std::uint32_t, std::uint64_t>           m_unified_memory_fault_counts;
     counter_schema_table<counter_slot>               m_counters;
+    callstack_decoder                                m_callstack_decoder;
 };
 }  // namespace trace_cache
 }  // namespace rocprofsys

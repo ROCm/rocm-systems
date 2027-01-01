@@ -130,6 +130,21 @@ target_include_directories(
     PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
 )
 
+add_library(sampling-cpu-clock-report-tests OBJECT test_sampling_cpu_clock_report.cpp)
+
+target_link_libraries(
+    sampling-cpu-clock-report-tests
+    PRIVATE
+        rocprofiler-systems-googletest-library
+        rocprofiler-systems-core-library
+        rocprofiler-systems-json
+)
+
+target_include_directories(
+    sampling-cpu-clock-report-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
+)
+
 add_library(perf-tests OBJECT test_perf.cpp)
 
 target_link_libraries(

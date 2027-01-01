@@ -31,6 +31,7 @@ enum class type_identifier_t : std::uint32_t
     kfd_sample              = 0x000B,
     counter_sample          = 0x000E,
     gap_marker              = 0x000F,
+    callstack_chunk         = 0x0010,
     fragmented_space        = 0xFFFF
 };
 
@@ -455,6 +456,27 @@ struct kfd_sample
         archive(thread_id, name, start_timestamp, end_timestamp, args_str, category,
                 track_name, event_metadata, device_id, device_type, pmc_info_name, value,
                 system_tid);
+    }
+};
+
+/// One chunk of the call-stack sampler's encoded stream, stored unchanged. A process's
+/// chunks decode only in store order from the first one: the stream is stateful.
+struct callstack_chunk
+{
+    static constexpr type_identifier_t type_identifier =
+        type_identifier_t::callstack_chunk;
+
+    callstack_chunk() = default;
+    explicit callstack_chunk(std::vector<std::uint8_t> bytes_in)
+    : bytes(std::move(bytes_in))
+    {}
+
+    std::vector<std::uint8_t> bytes;
+
+    template <typename Archive>
+    void serialize(Archive& archive)
+    {
+        archive(bytes);
     }
 };
 

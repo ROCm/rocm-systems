@@ -133,7 +133,9 @@ add_core_arguments(parser_t& _parser, parser_data& _data)
     %{INDENT}%2. Delay (in seconds of CPU-clock time). I.e., how long each thread should wait before taking first sample.
     %{INDENT}%3+ Thread IDs to target for sampling, starting at 0 (the main thread).
     %{INDENT}%   May be specified as index or range, e.g., '0 2-4' will be interpreted as:
-    %{INDENT}%      sample the main thread (0), do not sample the first child thread but sample the 2nd, 3rd, and 4th child threads)";
+    %{INDENT}%      sample the main thread (0), do not sample the first child thread but sample the 2nd, 3rd, and 4th child threads
+    %{INDENT}%   Only the legacy call-stack sampler has this delay and selects threads, so a delay above 0 and thread IDs
+    %{INDENT}%   select it. For a delay with the default sampler, use --sampling-wait.)";
 
     const auto* _realtime_desc =
         R"(Sample based on a real-clock timer. Accepts zero or more arguments:
@@ -145,7 +147,8 @@ add_core_arguments(parser_t& _parser, parser_data& _data)
     %{INDENT}%      sample the main thread (0), do not sample the first child thread but sample the 2nd, 3rd, and 4th child threads
     %{INDENT}%   When sampling with a real-clock timer, please note that enabling this will cause threads which are typically "idle"
     %{INDENT}%   to consume more resources since, while idle, the real-clock time increases (and therefore triggers taking samples)
-    %{INDENT}%   whereas the CPU-clock time does not.)";
+    %{INDENT}%   whereas the CPU-clock time does not.
+    %{INDENT}%   Only the legacy call-stack sampler samples real time, so this option selects it.)";
 
     const auto* _overflow_desc =
         R"(Sample based on an overflow event. Accepts zero or more arguments:
@@ -154,7 +157,8 @@ add_core_arguments(parser_t& _parser, parser_data& _data)
     %{INDENT}%2. Overflow value. E.g., if metric == PERF_COUNT_HW_INSTRUCTIONS, then 10000000 == sample every 10,000,000 instructions.
     %{INDENT}%3+ Thread IDs to target for sampling, starting at 0 (the main thread).
     %{INDENT}%   May be specified as index or range, e.g., '0 2-4' will be interpreted as:
-    %{INDENT}%      sample the main thread (0), do not sample the first child thread but sample the 2nd, 3rd, and 4th child threads)";
+    %{INDENT}%      sample the main thread (0), do not sample the first child thread but sample the 2nd, 3rd, and 4th child threads
+    %{INDENT}%   Only the legacy call-stack sampler samples overflows, so this option selects it.)";
 
     const auto* _hsa_interrupt_desc =
         R"(Set the value of the HSA_ENABLE_INTERRUPT environment variable.
@@ -999,7 +1003,8 @@ add_core_arguments(parser_t& _parser, parser_data& _data)
                 "(in seconds). This delay time is based on the clock of the sampler, "
                 "i.e., a "
                 "delay of 1 second for CPU-clock sampler may not equal 1 second of "
-                "realtime")
+                "realtime. With the default call-stack sampler it is real time from the "
+                "start of the run, with the legacy one CPU time of each thread")
             .count(1)
             .dtype("seconds")
             .action([&](parser_t& p) {

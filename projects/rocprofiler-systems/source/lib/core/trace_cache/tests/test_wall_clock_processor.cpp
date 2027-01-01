@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "core/trace_cache/call_tree_output.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "core/trace_cache/wall_clock_processor.hpp"
@@ -22,8 +23,8 @@
 using rocprofsys::trace_cache::kernel_dispatch_sample;
 using rocprofsys::trace_cache::metadata_registry;
 using rocprofsys::trace_cache::region_sample;
+using rocprofsys::trace_cache::report_options;
 using rocprofsys::trace_cache::scratch_memory_sample;
-using rocprofsys::trace_cache::wall_clock_options;
 using rocprofsys::trace_cache::wall_clock_processor_t;
 
 namespace
@@ -52,7 +53,7 @@ make_kernel_dispatch(std::uint64_t kernel_id)
 [[nodiscard]] wall_clock_processor_t
 make_processor(
     std::shared_ptr<metadata_registry> metadata = std::make_shared<metadata_registry>(),
-    wall_clock_options                 options  = {})
+    report_options                     options  = {})
 {
     return wall_clock_processor_t{ std::move(metadata), nullptr, k_pid,
                                    std::move(options) };
@@ -90,7 +91,7 @@ protected:
 
     void TearDown() override { std::filesystem::remove_all(m_directory); }
 
-    [[nodiscard]] wall_clock_options options() const
+    [[nodiscard]] report_options options() const
     {
         return { .text_path = (m_directory / "wall_clock.txt").string(),
                  .json_path = (m_directory / "wall_clock.json").string() };

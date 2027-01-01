@@ -62,6 +62,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -158,7 +159,7 @@ struct config_value_validation
 // ROCPROFSYS_TRACE_DURATION=abc -> 0.0. If timemory callbacks become
 // unconditional and available before constructor parsing, the explicit env and
 // config-file validation paths can be removed.
-const auto k_strict_config_value_validations = std::array<config_value_validation, 8>{ {
+const auto k_strict_config_value_validations = std::array<config_value_validation, 9>{ {
     { .name        = env_vars::MODE,
       .rule        = config_value_rule::choice,
       .expectation = "one of the registered choices" },
@@ -188,6 +189,11 @@ const auto k_strict_config_value_validations = std::array<config_value_validatio
     { .name        = env_vars::TRACE_PERIOD_CLOCK_ID,
       .rule        = config_value_rule::choice,
       .expectation = "one of the registered choices" },
+    { .name = env_vars::USE_LEGACY_CALLSTACK_SAMPLER,
+      .rule = config_value_rule::boolean,
+      .expectation =
+          "a boolean value (0, non-zero integer, true, false, on, off, yes, no, "
+          "y, n, t, f)" },
 } };
 
 [[nodiscard]] bool
@@ -653,6 +659,74 @@ configure_rocm_tracing_settings(const std::shared_ptr<settings>& _config)
 
     register_rocm_group_by_queue_setting(_config, rocm_domain_choices);
 }
+
+// Selects the legacy call-stack sampler if a setting asks for what only it can do. Writes
+// the choice into ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER, so that the rest of the code
+// only reads that setting. Runs after the modes have changed the settings that it reads.
+// Part of configure_settings(), so it must not call the getters that use get_config():
+// they would enter configure_settings() again.
+void
+enable_legacy_sampler_if_needed(const std::shared_ptr<settings>& all_settings)
+{
+    if(!get_setting_value<bool>(env_vars::USE_SAMPLING).value_or(false) ||
+       get_setting_value<bool>(env_vars::USE_LEGACY_CALLSTACK_SAMPLER).value_or(false))
+    {
+        return;
+    }
+
+    auto legacy_only_settings = std::vector<std::string_view>{};
+    if(get_setting_value<bool>(env_vars::SAMPLING_REALTIME).value_or(false))
+    {
+        legacy_only_settings.emplace_back(env_vars::SAMPLING_REALTIME);
+    }
+    if(get_setting_value<bool>(env_vars::SAMPLING_OVERFLOW).value_or(false))
+    {
+        legacy_only_settings.emplace_back(env_vars::SAMPLING_OVERFLOW);
+    }
+    // A value up to 0 means ROCPROFSYS_SAMPLING_DELAY, which both samplers have
+    if(get_setting_value<double>(env_vars::SAMPLING_CPUTIME_DELAY).value_or(0.0) > 0.0)
+    {
+        legacy_only_settings.emplace_back(env_vars::SAMPLING_CPUTIME_DELAY);
+    }
+    if(!get_setting_value<std::string>(env_vars::SAMPLING_CPUTIME_TIDS)
+            .value_or("")
+            .empty())
+    {
+        legacy_only_settings.emplace_back(env_vars::SAMPLING_CPUTIME_TIDS);
+    }
+    // Only the legacy sampler collects thread metrics, and it writes them only to rocpd.
+    // If the user explicitly listed these metrics in ENABLE_CATEGORIES, use the legacy
+    // sampler. That they are enabled by default does not count: the legacy sampler would
+    // then run almost always.
+    if(get_setting_value<bool>(env_vars::USE_ROCPD).value_or(false) &&
+       categories_enable_thread_metrics(delimit<std::set<std::string>>(
+           get_setting_value<std::string>(env_vars::ENABLE_CATEGORIES).value_or(""),
+           " ,;:\n\t")))
+    {
+        legacy_only_settings.emplace_back(env_vars::ENABLE_CATEGORIES);
+    }
+    if(legacy_only_settings.empty())
+    {
+        return;
+    }
+
+    auto const legacy_only_settings_str =
+        fmt::format("{}", fmt::join(legacy_only_settings, ", "));
+    // ON returned above, so a value set by the user is OFF
+    auto const legacy_sampler_setting =
+        all_settings->find(std::string{ env_vars::USE_LEGACY_CALLSTACK_SAMPLER });
+    if(legacy_sampler_setting->second->get_updated())
+    {
+        throw std::runtime_error(fmt::format(
+            "{0} needs the legacy call-stack sampler, but {1}=OFF is set in the "
+            "environment or in the configuration file. Set it to ON or delete it, or "
+            "remove {0}",
+            legacy_only_settings_str, env_vars::USE_LEGACY_CALLSTACK_SAMPLER));
+    }
+
+    LOG_DEBUG("The legacy call-stack sampler is used for: {}", legacy_only_settings_str);
+    set_setting_value(std::string{ env_vars::USE_LEGACY_CALLSTACK_SAMPLER }, true);
+}
 }  // namespace
 
 void
@@ -849,6 +923,16 @@ configure_settings(bool _init)
                               "Enable statistical sampling of call-stack", false,
                               "backend", "sampling");
 
+    ROCPROFSYS_CONFIG_SETTING(
+        bool, env_vars::USE_LEGACY_CALLSTACK_SAMPLER,
+        "Use the legacy call-stack sampler when ROCPROFSYS_USE_SAMPLING is enabled. "
+        "The default sampler samples CPU time only: a thread that sleeps or waits gets "
+        "no samples. If this setting is not set, the legacy sampler is also selected "
+        "by ROCPROFSYS_SAMPLING_REALTIME, ROCPROFSYS_SAMPLING_OVERFLOW, "
+        "ROCPROFSYS_SAMPLING_CPUTIME_DELAY, ROCPROFSYS_SAMPLING_CPUTIME_TIDS and by "
+        "thread metric categories in ROCPROFSYS_ENABLE_CATEGORIES",
+        false, "sampling", "advanced");
+
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::USE_THREAD_SAMPLING,
                               "[DEPRECATED] Renamed to ROCPROFSYS_USE_PROCESS_SAMPLING",
                               true, "backend", "sampling", "process_sampling",
@@ -982,14 +1066,19 @@ configure_settings(bool _init)
     ROCPROFSYS_CONFIG_SETTING(
         double, env_vars::SAMPLING_DELAY,
         "Time (in seconds) to wait before the first sampling signal is delivered, "
-        "increasing this value can fix deadlocks during init",
+        "increasing this value can fix deadlocks during init. With the default "
+        "call-stack sampler it is real time from the start of the run, with the "
+        "legacy one CPU time of each thread",
         0.5, "sampling", "process_sampling");
 
-    ROCPROFSYS_CONFIG_SETTING(double, env_vars::SAMPLING_CPUTIME_DELAY,
-                              "Time (in seconds) to wait before the first CPU-time "
-                              "sampling signal is delivered. "
-                              "Defaults to ROCPROFSYS_SAMPLING_DELAY when <= 0.0",
-                              -1.0, "sampling", "advanced");
+    ROCPROFSYS_CONFIG_SETTING(
+        double, env_vars::SAMPLING_CPUTIME_DELAY,
+        "Time (in seconds) to wait before the first CPU-time "
+        "sampling signal is delivered. "
+        "Defaults to ROCPROFSYS_SAMPLING_DELAY when <= 0.0. It is CPU time of each "
+        "thread. Only the legacy call-stack sampler has this delay, so a value above 0 "
+        "selects it",
+        -1.0, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
         double, env_vars::SAMPLING_REALTIME_DELAY,
@@ -1077,7 +1166,8 @@ configure_settings(bool _init)
         std::string, env_vars::SAMPLING_CPUTIME_TIDS,
         "Same as ROCPROFSYS_SAMPLING_TIDS but applies specifically to samplers whose "
         "timers are based on the CPU-time. This is useful when you want to restrict "
-        "samples to particular threads.",
+        "samples to particular threads. Only the legacy call-stack sampler selects "
+        "threads, so this selects it.",
         std::string{}, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
@@ -1162,17 +1252,20 @@ configure_settings(bool _init)
         "thread started by the application.",
         8, "sampling", "debugging", "advanced");
 
-    ROCPROFSYS_CONFIG_SETTING(bool, env_vars::SAMPLING_OVERFLOW,
-                              "Enable sampling via an overflow of a HW counter. This "
-                              "requires Linux perf (/proc/sys/kernel/perf_event_paranoid "
-                              "created by OS) with a value of 2 or less in that file",
-                              false, "sampling", "advanced");
+    ROCPROFSYS_CONFIG_SETTING(
+        bool, env_vars::SAMPLING_OVERFLOW,
+        "Enable sampling via an overflow of a HW counter. This "
+        "requires Linux perf (/proc/sys/kernel/perf_event_paranoid "
+        "created by OS) with a value of 2 or less in that file. Only the legacy "
+        "call-stack sampler samples overflows, so this selects it",
+        false, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
         bool, env_vars::SAMPLING_REALTIME,
         "Enable sampling frequency via a wall-clock timer. This may result in "
         "typically "
-        "idle child threads consuming an unnecessary large amount of CPU time.",
+        "idle child threads consuming an unnecessary large amount of CPU time. Only "
+        "the legacy call-stack sampler samples real time, so this selects it.",
         false, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::SAMPLING_CPUTIME,
@@ -1761,6 +1854,7 @@ configure_settings(bool _init)
     configure_mode_settings(_config);
     configure_signal_handler(_config);
     configure_disabled_settings(_config);
+    enable_legacy_sampler_if_needed(_config);
 
     LOG_DEBUG("Configuration complete");
 
@@ -2036,7 +2130,7 @@ get_sampling_signals(std::int64_t)
         _v.emplace(get_sampling_cputime_signal());
         _v.emplace(get_sampling_realtime_signal());
     }
-    else
+    else if(!get_use_callstack_sampling())
     {
         if(get_use_sampling() && !get_use_sampling_cputime() &&
            !get_use_sampling_realtime() && !get_use_sampling_overflow())
@@ -2657,6 +2751,34 @@ get_use_sampling()
     static bool _v = false;
     return _v;
 #endif
+}
+
+bool
+get_use_legacy_callstack_sampling()
+{
+    return get_use_sampling() &&
+           get_setting_value<bool>(env_vars::USE_LEGACY_CALLSTACK_SAMPLER)
+               .value_or(false);
+}
+
+bool
+get_use_callstack_sampling()
+{
+    return get_use_sampling() &&
+           !get_setting_value<bool>(env_vars::USE_LEGACY_CALLSTACK_SAMPLER)
+                .value_or(false);
+}
+
+bool
+categories_enable_thread_metrics(const std::set<std::string>& categories)
+{
+    constexpr auto k_thread_metric_categories =
+        std::to_array<std::string_view>({ "thread_cpu_time", "thread_peak_memory",
+                                          "thread_context_switch", "thread_page_fault" });
+    return categories.contains("process_sampling") &&
+           std::ranges::any_of(k_thread_metric_categories, [&](std::string_view name) {
+               return categories.contains(std::string{ name });
+           });
 }
 
 bool&

@@ -211,4 +211,5 @@ To turn call-stack sampling on during a profile run, pass ``--sample``
    rocsys --cpu=50 -- ./my_app
 
 That keeps the run-tool collection and adds sampling. It does not switch to
-``rocprof-sys-sample``. See :doc:`sampling-call-stack`.
+``rocprof-sys-sample``. ``--sample realtime`` uses the legacy call-stack sampler. See
+:doc:`sampling-call-stack`.

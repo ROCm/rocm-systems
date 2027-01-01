@@ -14,6 +14,7 @@
 
 #include <fstream>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -214,6 +215,17 @@ get_use_hipfile() ROCPROFSYS_HOT;
 
 bool&
 get_use_sampling() ROCPROFSYS_HOT;
+
+[[nodiscard]] bool
+get_use_legacy_callstack_sampling();
+
+[[nodiscard]] bool
+get_use_callstack_sampling();
+
+/// Whether @p categories contain process_sampling and at least one of the thread metrics
+/// (CPU time, peak memory, context switches or page faults).
+[[nodiscard]] bool
+categories_enable_thread_metrics(const std::set<std::string>& categories);
 
 bool&
 get_use_process_sampling() ROCPROFSYS_HOT;

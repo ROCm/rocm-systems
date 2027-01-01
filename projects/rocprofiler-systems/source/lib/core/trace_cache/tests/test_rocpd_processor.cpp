@@ -17,6 +17,7 @@
 
 #include "fake_profiler_hub_writer.hpp"
 #include "rocpd_processor_harness.hpp"
+#include "stream_writer.hpp"
 
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/callback_tracing.h>
@@ -344,7 +345,8 @@ class rocpd_processor_test_interface : public ::testing::Test
 protected:
     // Seeds the process, then lets the test add metadata, then registers everything.
     void prepare(const std::vector<agent>&                      agents,
-                 const std::function<void(metadata_registry&)>& metadata_setup = {})
+                 const std::function<void(metadata_registry&)>& metadata_setup = {},
+                 std::vector<std::string> callstack_skipped_module_prefixes    = {})
     {
         auto metadata = std::make_shared<metadata_registry>();
         rocpd_processor_harness::seed_process(*metadata);
@@ -352,7 +354,17 @@ protected:
         {
             metadata_setup(*metadata);
         }
-        m_harness.prepare(std::move(metadata), agents, k_db_path);
+        m_harness.prepare(std::move(metadata), agents, k_db_path,
+                          std::move(callstack_skipped_module_prefixes));
+    }
+
+    /// Gives the processor what @p stream holds since the last call.
+    void process(rocprofsys::trace_cache::testing::stream_writer& stream) const
+    {
+        for(const auto& chunk : stream.take_chunks())
+        {
+            processor().handle(chunk);
+        }
     }
 
     [[nodiscard]] const fake_writer&         writer() const { return m_harness.writer(); }
@@ -383,7 +395,7 @@ TEST_F(rocpd_processor_test_interface, constructor_rejects_null_writer)
                      std::make_shared<rocprofsys::agent_manager>(),
                      rocprofsys::trace_cache::rocpd_output{
                          .path = k_db_path, .pid = static_cast<pid_t>(k_pid) },
-                     std::unique_ptr<fake_writer>{} }),
+                     std::unique_ptr<fake_writer>{}, std::vector<std::string>{} }),
                  std::invalid_argument);
 }
 
@@ -901,6 +913,156 @@ TEST_F(rocpd_processor_test_interface, mixed_event_types_in_one_run)
     EXPECT_EQ(writer().memory_copies().size(), 1U);
     EXPECT_EQ(writer().memory_allocs().size(), 1U);
     EXPECT_EQ(writer().flush_count(), 1U);
+}
+
+// ---- call-stack sampler ---------------------------------------------------------
+
+constexpr std::uint64_t k_sampled_address  = 0x1234'abcd;
+constexpr std::uint32_t k_unknown_thread   = 999;
+constexpr std::uint64_t k_sample_period_ns = 1000;
+
+constexpr std::uint64_t
+sample_time(std::uint64_t number)
+{
+    return number * k_sample_period_ns;
+}
+
+/// Thread and time of each region.
+std::vector<std::array<std::uint64_t, 3>>
+region_times(const fake_writer& writer)
+{
+    std::vector<std::array<std::uint64_t, 3>> times;
+    times.reserve(writer.regions().size());
+    for(const auto& region : writer.regions())
+    {
+        times.push_back(
+            { region.thread_id, region.start_timestamp, region.end_timestamp });
+    }
+    return times;
+}
+
+/// What every region of a sample at k_sampled_address on the known thread holds.
+void
+expect_sampled_region(const region_record& region)
+{
+    EXPECT_EQ(region.name, "0x1234abcd");
+    EXPECT_EQ(region.category, "timer_sampling");
+    EXPECT_EQ(region.track_name, "Thread 300");
+    EXPECT_EQ(nlohmann::json::parse(region.event_extdata).at("pc"), "1234ABCD");
+}
+
+TEST_F(rocpd_processor_test_interface,
+       sampled_thread_gets_its_track_once_and_every_region)
+{
+    prepare({});
+    rocprofsys::trace_cache::testing::stream_writer stream;
+
+    stream.snapshot(k_thread_id, sample_time(1), k_sampled_address);
+    process(stream);
+    EXPECT_EQ(writer().track_registrations("Thread 300"), 1U);
+
+    stream.snapshot(k_thread_id, sample_time(2), k_sampled_address);
+    stream.snapshot(k_thread_id, sample_time(3), k_sampled_address);
+    process(stream);
+    stream.snapshot(k_thread_id, sample_time(4), k_sampled_address);
+    process(stream);
+
+    EXPECT_EQ(writer().track_registrations("Thread 300"), 1U);
+    EXPECT_THAT(region_times(writer()),
+                ElementsAre(std::array{ k_thread_id, sample_time(0), sample_time(1) },
+                            std::array{ k_thread_id, sample_time(1), sample_time(2) },
+                            std::array{ k_thread_id, sample_time(2), sample_time(3) },
+                            std::array{ k_thread_id, sample_time(3), sample_time(4) }));
+    for(const auto& region : writer().regions())
+    {
+        expect_sampled_region(region);
+    }
+}
+
+TEST_F(rocpd_processor_test_interface, each_sampled_thread_gets_its_own_track)
+{
+    constexpr std::uint64_t k_second_thread = k_thread_id + 1;
+    prepare({}, [](metadata_registry& metadata) {
+        rocprofsys::trace_cache::info::thread thread{};
+        thread.parent_process_id = static_cast<std::int32_t>(k_ppid);
+        thread.process_id        = static_cast<std::int32_t>(k_pid);
+        thread.thread_id         = k_second_thread;
+        metadata.ensure_thread(thread.thread_id, [&] { return thread; });
+    });
+    rocprofsys::trace_cache::testing::stream_writer stream;
+
+    for(const std::uint64_t number : { 1, 2, 3 })
+    {
+        stream.snapshot(k_thread_id, sample_time(number), k_sampled_address);
+        stream.snapshot(k_second_thread, sample_time(number), k_sampled_address);
+    }
+    process(stream);
+
+    EXPECT_EQ(writer().track_registrations("Thread 300"), 1U);
+    EXPECT_EQ(writer().track_registrations("Thread 301"), 1U);
+    EXPECT_THAT(
+        region_times(writer()),
+        ElementsAre(std::array{ k_thread_id, sample_time(0), sample_time(1) },
+                    std::array{ k_second_thread, sample_time(0), sample_time(1) },
+                    std::array{ k_thread_id, sample_time(1), sample_time(2) },
+                    std::array{ k_second_thread, sample_time(1), sample_time(2) },
+                    std::array{ k_thread_id, sample_time(2), sample_time(3) },
+                    std::array{ k_second_thread, sample_time(2), sample_time(3) }));
+}
+
+TEST_F(rocpd_processor_test_interface, region_after_a_wait_covers_only_the_cpu_time)
+{
+    // Shorter than a tick of any kernel (at least 1 ms): it shows too.
+    constexpr std::uint64_t k_wait = 500'000;
+    prepare({});
+    rocprofsys::trace_cache::testing::stream_writer stream;
+
+    stream.snapshot(k_thread_id, sample_time(1), k_sampled_address, k_sample_period_ns);
+    stream.snapshot(k_thread_id, sample_time(2), k_sampled_address, k_sample_period_ns);
+    stream.snapshot(k_thread_id, sample_time(3) + k_wait, k_sampled_address,
+                    k_sample_period_ns);
+    process(stream);
+
+    EXPECT_THAT(region_times(writer()),
+                ElementsAre(std::array{ k_thread_id, sample_time(0), sample_time(1) },
+                            std::array{ k_thread_id, sample_time(1), sample_time(2) },
+                            std::array{ k_thread_id, sample_time(2) + k_wait,
+                                        sample_time(3) + k_wait }));
+}
+
+TEST_F(rocpd_processor_test_interface, frames_of_a_skipped_module_give_no_region)
+{
+    constexpr std::uint64_t k_module_base = 0x7f00'0040'0000;
+    constexpr std::uint64_t k_module_size = 0x1000;
+    constexpr std::uint64_t k_inside      = k_module_base + 0x100;
+    prepare({}, {}, { "libskipped" });
+    rocprofsys::trace_cache::testing::stream_writer stream;
+    stream.modules({ .timestamp_ns = 1,
+                     .modules      = { { .base_va     = k_module_base,
+                                         .size        = k_module_size,
+                                         .file_offset = 0,
+                                         .path        = "/no/such/libskipped.so" } } });
+
+    stream.snapshot(k_thread_id, sample_time(1), k_inside);
+    stream.snapshot(k_thread_id, sample_time(2), k_inside);
+    stream.snapshot(k_thread_id, sample_time(3), k_sampled_address);
+    process(stream);
+
+    EXPECT_THAT(region_times(writer()),
+                ElementsAre(std::array{ k_thread_id, sample_time(2), sample_time(3) }));
+}
+
+TEST_F(rocpd_processor_test_interface, slice_of_a_thread_missing_from_the_metadata_throws)
+{
+    prepare({});
+    rocprofsys::trace_cache::testing::stream_writer stream;
+
+    // The first sample of the thread already gives a slice.
+    stream.snapshot(k_unknown_thread, sample_time(1), k_sampled_address);
+    stream.snapshot(k_unknown_thread, sample_time(2), k_sampled_address);
+
+    EXPECT_THROW(process(stream), std::logic_error);
+    EXPECT_EQ(writer().track_registrations("Thread 999"), 0U);
 }
 
 TEST_F(rocpd_processor_test_interface, finalize_flushes_writer_once)

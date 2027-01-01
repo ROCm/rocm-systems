@@ -53,4 +53,21 @@ now() noexcept
 {
     return detail::read(CLOCK_THREAD_CPUTIME_ID);
 }
+
+/// The CPU-time clockid of the thread @p tid of this process.
+[[nodiscard]] constexpr clockid_t
+clockid_from_tid(pid_t tid) noexcept
+{
+    // CPUCLOCK_PERTHREAD_MASK | CPUCLOCK_SCHED of the kernel.
+    constexpr clockid_t k_cpu_time_of_a_thread = 6;
+    return (~tid << 3) | k_cpu_time_of_a_thread;
+}
+
+/// CPU time used so far by the thread @p tid of this process; zero if that thread has
+/// ended.
+[[nodiscard]] inline std::chrono::nanoseconds
+now_of_thread(pid_t tid) noexcept
+{
+    return detail::read(clockid_from_tid(tid));
+}
 }  // namespace rocprofsys::inline common::clocks::thread_cpu

@@ -11,6 +11,7 @@
 #include "library/process_sampler.hpp"
 #include "library/runtime.hpp"
 #include "library/sampling.hpp"
+#include "services/callstack/lifecycle.hpp"
 
 #include <timemory/backends/process.hpp>
 #include <timemory/backends/threading.hpp>
@@ -69,7 +70,7 @@ prefork_setup()
                 "may result is segmentation fault");
     // TIMEMORY_CONDITIONAL_DEMANGLED_BACKTRACE(get_debug_env(), 16);
 
-    if(config::get_use_sampling())
+    if(config::get_use_legacy_callstack_sampling())
     {
         sampling::block_samples();
     }
@@ -96,7 +97,7 @@ postfork_parent()
 
     rocprofsys::categories::enable_categories(config::get_enabled_categories());
 
-    if(config::get_use_sampling())
+    if(config::get_use_legacy_callstack_sampling())
     {
         sampling::unblock_samples();
     }
@@ -130,6 +131,7 @@ postfork_child()
     logger_t::reset_after_fork();
     services::threads::get_thread_registry().reset_after_fork(
         backends::posix::backend::current_tid());
+    services::callstack::postfork_child();
 
     if(!is_child_process())
     {

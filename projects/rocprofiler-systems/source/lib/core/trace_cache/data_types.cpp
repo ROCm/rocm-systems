@@ -78,7 +78,11 @@ enabled_formats_t::enabled_formats_t()
            { .kind             = format_kind::wall_clock,
              .process_parallel = true,
              .enabled          = get_use_timemory(),
-             .name             = "wall_clock" } }
+             .name             = "wall_clock" },
+           { .kind             = format_kind::sampling_cpu_clock,
+             .process_parallel = true,
+             .enabled          = get_use_timemory() && get_use_callstack_sampling(),
+             .name             = "sampling_cpu_clock" } }
 {}
 
 enabled_formats_t::enabled_formats_t(std::vector<format_t> _formats) noexcept
@@ -158,6 +162,12 @@ bool
 enabled_formats_t::is_wall_clock_enabled() const
 {
     return is_enabled(formats, format_kind::wall_clock);
+}
+
+bool
+enabled_formats_t::is_sampling_cpu_clock_enabled() const
+{
+    return is_enabled(formats, format_kind::sampling_cpu_clock);
 }
 
 std::string

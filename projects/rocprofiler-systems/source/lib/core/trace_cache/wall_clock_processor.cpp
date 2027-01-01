@@ -2,13 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "core/trace_cache/wall_clock_processor.hpp"
-#include "common/env_vars.hpp"
-#include "common/path.hpp"
 #include "core/agent_manager.hpp"
-#include "core/config.hpp"
 #include "core/demangler.hpp"
-#include "core/output/output_summary.hpp"
-#include "core/trace_cache/data_types.hpp"
+#include "core/trace_cache/call_tree_output.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "core/wall_clock_report.hpp"
@@ -18,8 +14,6 @@
 #include <fmt/format.h>
 
 #include <cstdint>
-#include <fstream>
-#include <iostream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -59,101 +53,11 @@ is_application_worker_thread(const thread_info& info)
            info.index_data->sequent_value != k_main_thread_index &&
            info.get_stop() > info.get_start();
 }
-
-void
-write_file(const std::string& filepath, std::string_view content, pid_t pid)
-{
-    std::ofstream file;
-    if(!path::create_parent_dirs_and_open_ofstream(file, filepath))
-    {
-        LOG_ERROR("Failed to open wall_clock output: {}", filepath);
-        return;
-    }
-    file << content;
-    file.close();
-    if(file.fail())
-    {
-        LOG_ERROR("Failed to write wall_clock output: {}", filepath);
-        return;
-    }
-    output::registry::instance().register_file(filepath, pid);
-    LOG_INFO("wall_clock output written to: {}", filepath);
-}
-
-[[nodiscard]] wall_clock_settings
-make_wall_clock_settings()
-{
-    constexpr wall_clock_settings k_defaults{};
-    auto const                    units =
-        config::get_setting_value<std::string>(env_vars::TIMING_UNITS).value_or("");
-    auto const unit = find_wall_clock_unit(units);
-    if(!unit.has_value())
-    {
-        LOG_WARNING("Unknown {} '{}'; the wall_clock report uses {}",
-                    env_vars::TIMING_UNITS, units, k_defaults.unit.name);
-    }
-    // A negative precision is timemory's "use the default" value
-    auto const precision =
-        config::get_setting_value<std::int16_t>(env_vars::TIMING_PRECISION)
-            .value_or(k_defaults.precision);
-    return wall_clock_settings{
-        .flat = config::get_setting_value<bool>(env_vars::FLAT_PROFILE)
-                    .value_or(k_defaults.flat),
-        .timeline = config::get_setting_value<bool>(env_vars::TIMELINE_PROFILE)
-                        .value_or(k_defaults.timeline),
-        .collapse_threads = config::get_setting_value<bool>(env_vars::COLLAPSE_THREADS)
-                                .value_or(k_defaults.collapse_threads),
-        .max_depth = config::get_setting_value<std::uint16_t>(env_vars::MAX_DEPTH)
-                         .value_or(k_defaults.max_depth),
-        .max_width = config::get_setting_value<std::int32_t>(env_vars::MAX_WIDTH)
-                         .value_or(k_defaults.max_width),
-        .unit      = unit.value_or(k_defaults.unit),
-        .precision = precision >= 0 ? precision : k_defaults.precision,
-        .rank      = config::get_mpi_rank_from_env().value_or(k_defaults.rank),
-        .mpi_size  = config::get_mpi_world_size_from_env().value_or(k_defaults.mpi_size),
-    };
-}
 }  // namespace
-
-wall_clock_options
-make_wall_clock_options(const data::processor_config_t& process)
-{
-    auto const settings     = make_wall_clock_settings();
-    auto const is_displayed = settings.max_depth > 0;
-    auto const should_write_files =
-        is_displayed &&
-        config::get_setting_value<bool>(env_vars::FILE_OUTPUT).value_or(true);
-    auto const is_root_process = process._pid == process._ppid;
-    auto const suffix          = is_root_process ? config::get_output_process_suffix()
-                                                 : std::to_string(process._pid);
-    // Without the suffix (ROCPROFSYS_USE_PID=OFF) child processes would share one file
-    auto const basename       = is_root_process || settings::use_output_suffix()
-                                    ? std::string{ "wall_clock" }
-                                    : fmt::format("wall_clock-{}", process._pid);
-    auto const output_path_if = [&](bool enabled, std::string_view extension) {
-        return enabled ? std::optional{ get_output_absolute_path(basename, extension,
-                                                                 suffix, "") }
-                       : std::nullopt;
-    };
-    return wall_clock_options{
-        .settings  = settings,
-        .text_path = output_path_if(
-            should_write_files &&
-                config::get_setting_value<bool>(env_vars::TEXT_OUTPUT).value_or(true),
-            "txt"),
-        .json_path = output_path_if(
-            should_write_files &&
-                config::get_setting_value<bool>(env_vars::JSON_OUTPUT).value_or(true),
-            "json"),
-        .should_print_to_stdout =
-            is_displayed &&
-            config::get_setting_value<bool>(env_vars::COUT_OUTPUT).value_or(false),
-    };
-}
 
 wall_clock_processor_t::wall_clock_processor_t(
     std::shared_ptr<metadata_registry> metadata, std::shared_ptr<agent_manager> agents,
-    pid_t pid, wall_clock_options options)
+    pid_t pid, report_options options)
 : m_metadata{ std::move(metadata) }
 , m_pid{ pid }
 , m_agents{ std::move(agents) }
@@ -259,22 +163,7 @@ wall_clock_processor_t::finalize_processing()
         return;
     }
 
-    if(m_options.should_print_to_stdout || m_options.text_path)
-    {
-        auto const table = m_report.text();
-        if(m_options.should_print_to_stdout)
-        {
-            std::cout << table;
-        }
-        if(m_options.text_path)
-        {
-            write_file(*m_options.text_path, table, m_pid);
-        }
-    }
-    if(m_options.json_path)
-    {
-        write_file(*m_options.json_path, m_report.json(), m_pid);
-    }
+    write_report(m_report, m_options, "wall_clock", m_pid);
 }
 
 }  // namespace rocprofsys::trace_cache

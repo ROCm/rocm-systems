@@ -213,6 +213,11 @@ COMMON_BASE_DEFAULT_VARS = {
     "ROCPROFSYS_CONFIG_FILE": "",
 }
 
+# The presets use the legacy call-stack sampler, which the tests' expectations fit.
+LEGACY_SAMPLER_VARS = {
+    "ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER": "ON",
+}
+
 # OpenMP thread-pinning shared by presets that exercise OpenMP workloads.
 OMP_DEFAULT_VARS = {
     "OMP_PROC_BIND": "spread",
@@ -225,6 +230,7 @@ def base_environment() -> dict[str, str]:
     """Framework default environment for instrumented test execution."""
     return {
         **COMMON_BASE_DEFAULT_VARS,
+        **LEGACY_SAMPLER_VARS,
         **OMP_DEFAULT_VARS,
         "ROCPROFSYS_DEFAULT_MIN_INSTRUCTIONS": "64",
         "ROCPROFSYS_TRACE": "ON",
@@ -244,6 +250,7 @@ def base_binary_environment() -> dict[str, str]:
     """Framework default environment for rocprof-sys binary test execution."""
     return {
         **COMMON_BASE_DEFAULT_VARS,
+        **LEGACY_SAMPLER_VARS,
         "ROCPROFSYS_TRACE": "ON",
         "ROCPROFSYS_PROFILE": "ON",
         "ROCPROFSYS_USE_SAMPLING": "ON",
@@ -272,6 +279,7 @@ def base_python_environment(
 
     return {
         **COMMON_BASE_DEFAULT_VARS,
+        **LEGACY_SAMPLER_VARS,
         **OMP_DEFAULT_VARS,
         "ROCPROFSYS_TRACE": "ON",
         "ROCPROFSYS_PROFILE": "ON",

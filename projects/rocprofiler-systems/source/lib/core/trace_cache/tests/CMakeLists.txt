@@ -8,6 +8,7 @@ set(trace_cache_tests_sources
     test_buffer_storage.cpp
     test_cache_integration.cpp
     test_cacheable.cpp
+    test_callstack_decoder.cpp
     test_collection_sink.cpp
     test_counter_records.cpp
     test_counter_schema_table.cpp
@@ -22,6 +23,8 @@ set(trace_cache_tests_sources
     test_rocpd_counter_sample.cpp
     test_rocpd_processor.cpp
     test_sample_type.cpp
+    test_sampling_cpu_clock_processor.cpp
+    test_slice_start.cpp
     test_storage_parser.cpp
     test_type_registry.cpp
     test_unified_memory_processor.cpp
@@ -45,6 +48,7 @@ target_link_libraries(
     PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems-core-library
+        rocprofiler-systems::rocprofiler-systems-callstack-service
         rocprofiler-systems-profiler-hub
         rocprofiler-systems-logger
         rocprofiler-systems-headers

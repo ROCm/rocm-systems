@@ -48,11 +48,13 @@
 #include "core/trace_cache/cache_manager.hpp"
 #include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
+#include "core/trace_cache/sample_type.hpp"
 #include "core/utility.hpp"
 #include "library/causal/components/causal_gotcha.hpp"
 #include "library/causal/data.hpp"
 #include "library/causal/experiment.hpp"
 #include "library/causal/sampling.hpp"
+#include "library/components/category_region.hpp"
 #include "library/components/exit_gotcha.hpp"
 #include "library/components/fork_gotcha.hpp"
 #include "library/components/mpi_gotcha.hpp"
@@ -73,6 +75,7 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/callstack/lifecycle.hpp"
 #include "services/papi_counter/papi_service.hpp"
 #include "services/papi_counter/probe_interface.hpp"
 #include "services/threads/thread_registry.hpp"
@@ -101,8 +104,10 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <functional>
 #include <iostream>
@@ -110,6 +115,7 @@
 #include <mutex>
 #include <optional>
 #include <pthread.h>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -157,6 +163,30 @@ countable_cpu_hw_events(const services::papi_counter::probe_interface& probe,
         }
     }
     return countable;
+}
+
+// What a user can expect from the legacy sampler but does not get from the new call-stack
+// sampler.
+void
+log_callstack_sampler_limits()
+{
+    // Thread metrics are enabled by default, but this sampler does not collect them.
+    // Tell the user how to get them.
+    if(get_use_rocpd() &&
+       categories_enable_thread_metrics(config::get_enabled_categories()))
+    {
+        LOG_INFO("Thread metrics (CPU time, peak memory, context switches, page faults) "
+                 "are not collected. To collect them, set {}=ON",
+                 env_vars::USE_LEGACY_CALLSTACK_SAMPLER);
+    }
+    if(!config::get_setting_value<std::string>(std::string{ env_vars::SAMPLING_TIDS })
+            .value_or("")
+            .empty())
+    {
+        LOG_WARNING("{} has no effect: all threads are sampled. To select threads, use "
+                    "{}",
+                    env_vars::SAMPLING_TIDS, env_vars::SAMPLING_CPUTIME_TIDS);
+    }
 }
 
 // Creates the CPU HW counter service when the user listed PAPI events, subscribes it to
@@ -871,7 +901,7 @@ rocprofsys_init_tooling_hidden(void)
             push_enable_sampling_on_child_threads(get_use_causal());
             sampling::unblock_signals();
         }
-        else if(get_use_sampling())
+        else if(get_use_legacy_callstack_sampling())
         {
             {
                 ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
@@ -888,6 +918,30 @@ rocprofsys_init_tooling_hidden(void)
             trace_cache::get_buffer_storage().start(getpid());
         }
 
+        auto const use_callstack_sampling = get_use_callstack_sampling();
+        // After storage starts (the call-stack sampler stores its stream there) and
+        // before the sampling window registers, so that the window's initial pause
+        // reaches it.
+        if(use_callstack_sampling)
+        {
+            ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
+            log_callstack_sampler_limits();
+            auto const store_chunk = [](std::span<const std::byte> chunk) {
+                auto bytes = std::vector<std::uint8_t>(chunk.size());
+                std::memcpy(bytes.data(), chunk.data(), chunk.size());
+                trace_cache::get_buffer_storage().store(
+                    trace_cache::callstack_chunk{ std::move(bytes) });
+            };
+            // Nothing else registers some of the sampled threads (e.g. the main thread
+            // with a trace delay), and rocpd throws on a slice of an unknown thread.
+            auto const register_thread = [](services::threads::pid_type tid) {
+                utility::thread_metadata_source{}.register_thread(
+                    static_cast<std::uint64_t>(tid));
+            };
+            services::callstack::setup(config::get_sampling_cputime_freq(), store_chunk,
+                                       register_thread);
+        }
+
         rocprofiler_sdk::set_session(get_control_session());
 
         {
@@ -897,7 +951,7 @@ rocprofsys_init_tooling_hidden(void)
             // clang-format off
             auto subscribers = std::to_array<control::subscriber>({
                 { .on_pause = &rocprofiler_sdk::pause, .on_resume = &rocprofiler_sdk::resume, .name = "rocm", .scopes = { control::scope::global } },
-                { .on_pause = &sampling::pause, .on_resume = &sampling::resume, .name = "sampling",
+                { .on_pause = use_callstack_sampling ? &services::callstack::pause : &sampling::pause, .on_resume = use_callstack_sampling ? &services::callstack::resume : &sampling::resume, .name = "sampling",
                   .scopes = { control::scope::global, control::scope::sampling } },
                 { .on_pause = &component::pause_mpip, .on_resume = &component::resume_mpip, .name = "mpi", .scopes = { control::scope::global } },
                 { .on_pause = &ucx_t::pause, .on_resume = &ucx_t::resume, .name = "ucx", .scopes = { control::scope::global } },
@@ -960,11 +1014,18 @@ rocprofsys_init_tooling_hidden(void)
                 }
             }
 
-            if(const auto samp_dur = config::get_sampling_duration(); samp_dur > 0.0)
+            // The legacy sampler delays each thread's timers itself; the new call-stack
+            // sampler starts paused for the delay through this window.
+            const auto samp_delay =
+                use_callstack_sampling ? config::get_sampling_delay() : 0.0;
+            const auto samp_dur = config::get_sampling_duration();
+            if(samp_delay > 0.0 || samp_dur > 0.0)
             {
                 g_sampling_dur_window = make_time_window(
                     get_control_session(), g_sampling_dur_window_clock,
-                    { .duration = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    { .delay = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::duration<double>{ samp_delay }),
+                      .duration = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::duration<double>{ samp_dur }) },
                     control::scope::sampling);
             }
@@ -1029,7 +1090,7 @@ rocprofsys_init_tooling_hidden(void)
         component::vaapi_gotcha::start();
     }
 
-    if(get_use_sampling())
+    if(get_use_legacy_callstack_sampling())
     {
         sampling::block_signals();
     }
@@ -1225,6 +1286,13 @@ finalize_session(rocprofiler_sdk::client_registration registration)
     {
         state::process::set(state::process::Finalized);
 
+        // Join the call-stack sampler's worker and flush its last chunk before the cache
+        // shuts down.
+        if(get_use_callstack_sampling())
+        {
+            services::callstack::stop();
+        }
+
         // Flush buffered traces in case of child process
 
         LOG_DEBUG("Shutting down control session...");
@@ -1245,6 +1313,13 @@ finalize_session(rocprofiler_sdk::client_registration registration)
     }
 
     LOG_INFO("Finalizing rocprof-sys...");
+
+    // Before the windows go: a window that ends removes its pause, and that resumes the
+    // sampler.
+    if(get_use_callstack_sampling())
+    {
+        services::callstack::stop();
+    }
 
     stop_time_windows();
 
@@ -1441,7 +1516,7 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         causal::sampling::shutdown();
     }
 
-    if(get_use_sampling())
+    if(get_use_legacy_callstack_sampling())
     {
         LOG_DEBUG("Shutting down sampling...");
         sampling::shutdown();
@@ -1489,10 +1564,15 @@ finalize_session(rocprofiler_sdk::client_registration registration)
     }
 
     // ensure that all the MT instances are flushed
-    if(get_use_sampling())
+    if(get_use_legacy_callstack_sampling())
     {
         LOG_DEBUG("Post-processing the sampling backtraces...");
         sampling::post_process();
+    }
+
+    if(get_use_callstack_sampling())
+    {
+        services::callstack::post_process();
     }
 
     if(get_use_process_sampling())

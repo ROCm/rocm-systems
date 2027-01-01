@@ -9,11 +9,14 @@
 #include "core/perfetto/engine.hpp"
 #include "core/state.hpp"
 #include "core/trace_cache/cacheable.hpp"
+#include "core/trace_cache/call_tree_output.hpp"
+#include "core/trace_cache/callstack_decoder.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/perfetto_processor.hpp"
 #include "core/trace_cache/profiler_hub_policy.hpp"
 #include "core/trace_cache/rocpd_processor.hpp"
 #include "core/trace_cache/sample_processor.hpp"
+#include "core/trace_cache/sampling_cpu_clock_processor.hpp"
 #include "core/trace_cache/storage_parser_alias.hpp"
 #include "core/trace_cache/unified_memory_processor.hpp"
 #include "core/trace_cache/wall_clock_processor.hpp"
@@ -114,6 +117,8 @@ configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinat
                      bool _cached_perfetto_active)
 {
     data::processor_storage_t storage;
+    auto const                callstack_skipped_module_prefixes =
+        get_callstack_skipped_module_prefixes();
     if(_formats.is_rocpd_enabled())
     {
         auto db_output_path = generate_rocpd_output_path(_config->_pid);
@@ -122,13 +127,14 @@ configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinat
             std::make_shared<rocpd_processor_t<profiler_hub_policy>>(
                 _config->_metadata_registry, _config->_agent_manager,
                 rocpd_output{ .path = std::move(db_output_path), .pid = _config->_pid },
-                std::move(writer));
+                std::move(writer), callstack_skipped_module_prefixes);
         _coordinator->add_handler(storage.rocpd_processor);
     }
     if(_formats.is_perfetto_enabled() && _cached_perfetto_active)
     {
         storage.perfetto_processor = std::make_shared<perfetto_processor_t>(
-            _config->_metadata_registry, _config->_agent_manager, _config->_pid);
+            _config->_metadata_registry, _config->_agent_manager, _config->_pid,
+            callstack_skipped_module_prefixes);
         _coordinator->add_handler(storage.perfetto_processor);
     }
 
@@ -142,12 +148,22 @@ configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinat
 
     if(_formats.is_wall_clock_enabled())
     {
-        auto const options = make_wall_clock_options(*_config);
+        auto const options = make_report_options(*_config, "wall_clock");
         if(options.has_output())
         {
             _coordinator->add_handler(std::make_shared<wall_clock_processor_t>(
                 _config->_metadata_registry, _config->_agent_manager, _config->_pid,
                 options));
+        }
+    }
+
+    if(_formats.is_sampling_cpu_clock_enabled())
+    {
+        auto const options = make_report_options(*_config, "sampling_cpu_clock");
+        if(options.has_output())
+        {
+            _coordinator->add_handler(std::make_shared<sampling_cpu_clock_processor_t>(
+                _config->_pid, options, callstack_skipped_module_prefixes));
         }
     }
 
