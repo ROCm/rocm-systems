@@ -288,9 +288,13 @@ public:
   ///             @p dmabuf_fd field is read for @p DMABUF_FD and whose
   ///             @p fabric_handle field is read for @p FABRIC_HANDLE
   /// @param[in] mem address of existing buffer, used to bypass import
+  /// @param[out] dmabuf_info optional; when non-null and @p type is @p FABRIC_HANDLE,
+  ///             populated with the placement of the underlying allocation if the driver
+  ///             can query it (left zeroed with size == 0 otherwise)
   virtual hsa_status_t ImportMemoryHandle(const core::Agent& agent, DriverMemoryHandle* handle,
                                           ShareType type, void* import_handle,
-                                          void* mem = nullptr) = 0;
+                                          void* mem = nullptr,
+                                          DmaBufInfo* dmabuf_info = nullptr) = 0;
 
   /// @brief Queries the placement of an allocation from its dmabuf fd alone.
   ///

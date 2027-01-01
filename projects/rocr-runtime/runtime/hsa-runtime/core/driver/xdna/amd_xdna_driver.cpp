@@ -2042,9 +2042,11 @@ hsa_status_t XdnaDriver::ExportMemoryHandle(const core::Agent& agent,
 
 hsa_status_t XdnaDriver::ImportMemoryHandle(const core::Agent& agent,
                                             core::DriverMemoryHandle* handle, core::ShareType type,
-                                            void* import_handle, void* mem) {
+                                            void* import_handle, void* mem,
+                                            core::DmaBufInfo* dmabuf_info) {
   (void)agent;
   (void)mem;
+  (void)dmabuf_info;
   if (handle == nullptr || import_handle == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   switch (type) {
