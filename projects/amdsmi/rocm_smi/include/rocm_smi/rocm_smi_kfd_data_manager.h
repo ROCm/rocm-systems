@@ -3,17 +3,20 @@
 
 /*
  * =============================================================================
- * KFD Data Manager - Isolated Process Architecture for KFD IOCTL Operations
+ * KFD Data Manager - In-Process and Isolated-Child KFD IOCTL Operations
  * =============================================================================
  *
  * PURPOSE:
  * --------
- * The AMD KFD driver creates persistent process entries at
- * /sys/class/kfd/kfd/proc/<pid> when opening /dev/kfd. These persist until
- * process termination, blocking driver reloads and partition changes.
+ * Opening /dev/kfd makes the caller a KFD process until it exits. While one
+ * exists the driver refuses driver reloads and partition changes, and when one
+ * exits it preempts compute queues on every GPU.
  *
- * KFD operations run in short-lived child processes that exit immediately,
- * ensuring prompt cleanup.
+ * By default the query runs in the calling process: polling never disturbs GPU
+ * work, but the caller blocks reloads and partition changes until it exits.
+ * With AMDSMI_KFD_USE_ORIG_VRAM=0 it runs in a short-lived child instead, so
+ * the caller stays out of KFD, at the cost of preempting GPU work on every
+ * child exit. The caching and timing below apply to that mode.
  *
  * CACHING:
  * --------
@@ -31,7 +34,8 @@
  *
  * CONFIGURATION (environment variables):
  * --------------------------------------
- *   AMDSMI_KFD_USE_ORIG_VRAM:          1=use original ioctl (default: 0)
+ *   AMDSMI_KFD_USE_ORIG_VRAM:          0=isolated child, otherwise in-process ioctl (default: 1)
+ *   The settings below take effect only with AMDSMI_KFD_USE_ORIG_VRAM=0:
  *   AMDSMI_KFD_DISABLE_INOTIFY_POLLING: 1=use stat polling (default: 1)
  *   AMDSMI_KFD_INOTIFY_POLL_MS:        poll timeout in ms (default: 2)
  *   AMDSMI_KFD_CLEANUP_POLL_US:        stat poll interval in us (default: 250)
@@ -52,9 +56,9 @@ namespace amd::smi::kfd {
 
 /// Configuration for KFD Data Manager timing and behavior
 struct KFDManagerConfig {
-  /// Use legacy direct ioctl instead of spawning a child (default: false)
-  /// Set AMDSMI_KFD_USE_ORIG_VRAM=1 to enable
-  bool use_original_vram_fcn = false;
+  /// Query in the calling process instead of spawning a child (default: true)
+  /// Set AMDSMI_KFD_USE_ORIG_VRAM=0 to use the isolated child
+  bool use_original_vram_fcn = true;
 
   /// Use stat-based polling instead of inotify (default: true, faster)
   /// Set AMDSMI_KFD_DISABLE_INOTIFY_POLLING=0 to re-enable
