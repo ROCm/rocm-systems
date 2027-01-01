@@ -27,6 +27,8 @@ per all-gather, CTA ``b``, on chunk ``b`` of each sub-slot:
 
 Each put of a step has a thread of its own. An SDMA put with a signal returns
 only once its copy is done, so one thread would send them one after another.
+Each wait of a step has its own thread too: a wait takes time even when its
+signal is already there, and one thread would add those times up.
 
 A rank sends ``H - 1`` chunks across hosts and ``(L - 1) * H`` inside its
 host, ``nranks - 1`` chunks' worth in all, like a direct all-gather (07),
@@ -42,6 +44,9 @@ only adds a wait. ``--steps 1`` then puts each chunk straight to every other
 rank and waits once. It is the same kernel with all ranks as one host over
 the world communicator, so there is no rail and nothing to forward. The
 default (``auto``) does that up to ``ONE_STEP_RANKS`` ranks over SDMA.
+
+The clock starts after one untimed all-gather in the same kernel: ranks start
+their kernels at different times, and the first one waits for the last rank.
 
 Checks, per size: every sub-slot against the sender's pattern, and every
 signal counter of each device communicator against what the host expects.
@@ -84,7 +89,7 @@ from gin_harness import (BACKENDS, COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, NET_BYTES
 MIB = 1 << 20
 SDMA = nccl.NcclGinType(BACKENDS["sdma"])
 CROSS = {"proxy": nccl.NcclGinType(BACKENDS["proxy"]), "sdma": SDMA}
-# Threads per CTA, a put each; a step with more puts than threads goes round again.
+# Threads per CTA, a put or a wait each; a step with more of them than threads goes round again.
 PUT_THREADS = 32
 # From this many hosts, each CTA takes at least 1 MiB of a contribution over 1 MiB.
 MANY_HOSTS = 4
@@ -115,7 +120,8 @@ def steps_for(steps, nranks, cross):
 @flyc.kernel
 def k_two_level_allgather(p_lo: fx.Int32, p_hi: fx.Int32, chunk_lo: fx.Int32,
                           chunk_hi: fx.Int32, nblocks: fx.Int32, iters: fx.Int32):
-    """``iters`` all-gathers; CTA b moves chunk b of every contribution."""
+    """One untimed all-gather, then ``iters`` timed ones; CTA b moves chunk b of every
+    contribution."""
     b, _, _ = fx.block_idx
     tx, _, _ = fx.thread_idx
     bi, t = fx.Int32(b), fx.Int32(tx)
@@ -139,8 +145,10 @@ def k_two_level_allgather(p_lo: fx.Int32, p_hi: fx.Int32, chunk_lo: fx.Int32,
     chunk = fx.Uint64(ops.recombine(chunk_lo, chunk_hi))
     size = chunk * _u64(nblocks)
     mine = size * _u64(h * nl + l) + chunk * _u64(bi)
-    t0 = _clock()
-    for i in fx.range(iters):
+    for i in fx.range(iters + 1):
+        if t == 0:
+            if i == 1:
+                _store_lsa_time(times, fx.Int32(MAX_BLOCKS) + bi, _clock())
         for k in fx.range(t, nh - 1 + nl - 1, PUT_THREADS):
             if k < nh - 1:
                 _put(rnet, rail, (h + 1 + k) % nh, rwin, mine, mine, chunk, bi * nh + h, coop)
@@ -148,9 +156,8 @@ def k_two_level_allgather(p_lo: fx.Int32, p_hi: fx.Int32, chunk_lo: fx.Int32,
                 j = k - (nh - 1)
                 _put(hnet, host, (l + 1 + j) % nl, hwin, mine, mine, chunk, bi * nl + l, coop)
         fx.gpu.barrier()
-        if t == 0:
-            for k in fx.range(fx.Int32(1), nh):
-                _wait(rnet, coop, bi * nh + (h + nh - k) % nh, rbase + _u64(i) + 1)
+        for k in fx.range(t + 1, nh, PUT_THREADS):
+            _wait(rnet, coop, bi * nh + (h + nh - k) % nh, rbase + _u64(i) + 1)
         fx.gpu.barrier()
         for k in fx.range(t, (nh - 1) * (nl - 1), PUT_THREADS):
             src = (h + nh - 1 - k // (nl - 1)) % nh
@@ -158,13 +165,11 @@ def k_two_level_allgather(p_lo: fx.Int32, p_hi: fx.Int32, chunk_lo: fx.Int32,
             _put(hnet, host, (l + 1 + k % (nl - 1)) % nl, hwin, theirs, theirs, chunk,
                  bi * nl + l, coop)
         fx.gpu.barrier()
-        if t == 0:
-            for k in fx.range(fx.Int32(1), nl):
-                _wait(hnet, coop, bi * nl + (l + nl - k) % nl, hbase + _u64(nh) * (_u64(i) + 1))
+        for k in fx.range(t + 1, nl, PUT_THREADS):
+            _wait(hnet, coop, bi * nl + (l + nl - k) % nl, hbase + _u64(nh) * (_u64(i) + 1))
         fx.gpu.barrier()
     if t == 0:
         _store_lsa_time(times, bi, _clock())
-        _store_lsa_time(times, fx.Int32(MAX_BLOCKS) + bi, t0)
         ops.gin_flush(rnet, coop, fx.Int32(MO_ACQUIRE))
         ops.gin_flush(hnet, coop, fx.Int32(MO_ACQUIRE))
 
@@ -297,9 +302,11 @@ def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_bloc
         g.launch(size // blocks, blocks, iters)
         torch.cuda.synchronize()
         for b in range(blocks):
-            rounds[b] += iters
+            rounds[b] += iters + 1   # with the untimed one
         t = g.times.tolist()
-        return (max(t[:blocks]) - min(t[MAX_BLOCKS:MAX_BLOCKS + blocks])) & ((1 << 64) - 1)
+        # From the last CTA's end of the untimed all-gather to the last CTA's end of them all. CTAs
+        # do not wait for each other, so the first CTA's would count part of the untimed one.
+        return (max(t[:blocks]) - max(t[MAX_BLOCKS:MAX_BLOCKS + blocks])) & ((1 << 64) - 1)
 
     for size in sizes:
         blocks = ctas_for(size, hosts, max_blocks)
