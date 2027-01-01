@@ -318,7 +318,6 @@ def test_pc_sampling_host_trap(
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
-        "--experimental",
         "--pc-sampling",
         "--pc-sampling-method",
         "host_trap",
@@ -356,7 +355,6 @@ def test_pc_sampling_stochastic(
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
-        "--experimental",
         "--pc-sampling",
         "--pc-sampling-method",
         "stochastic",
@@ -407,7 +405,6 @@ def test_multiprocess_pc_sampling_distinct_code_objects(
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
-        "--experimental",
         "--pc-sampling",
         "--pc-sampling-method",
         sampling_method,
@@ -513,7 +510,6 @@ def test_multi_rank_pc_sampling_only(
     workload_dir = common.get_output_dir()
 
     options = [
-        "--experimental",
         "--pc-sampling",
         "--pc-sampling-method",
         "host_trap",
@@ -554,7 +550,6 @@ def test_multi_rank_warning_pc_sampling_with_counters(
     workload_dir = common.get_output_dir()
 
     options = [
-        "--experimental",
         "--pc-sampling",
         "--block",
         "2",
@@ -599,7 +594,6 @@ def test_pc_sampling_profile_then_analyze(
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
-        "--experimental",
         "--pc-sampling",
         "--pc-sampling-method",
         "host_trap",
@@ -688,7 +682,6 @@ def test_pc_sampling_with_sol_block(
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
-        "--experimental",
         "--pc-sampling",
         "--block",
         "2",

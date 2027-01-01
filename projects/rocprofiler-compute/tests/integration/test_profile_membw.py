@@ -46,7 +46,7 @@ def test_membw_profile_and_analyze(
     binary_handler_profile_rocprof_compute(
         config,
         workload_dir,
-        options=["-b", "3", "30", "--experimental", "--membw-analysis"],
+        options=["-b", "3", "30", "--membw-analysis"],
         roof=False,
     )
 

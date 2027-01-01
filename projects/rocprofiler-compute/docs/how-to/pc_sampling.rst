@@ -8,11 +8,10 @@ Using PC sampling in ROCm Compute Profiler
 
 .. warning::
 
-   PC sampling is an experimental feature. Enable it in ``profile``
-   mode by passing ``--experimental --pc-sampling``. The ``analyze``
-   command detects PC sampling automatically from the profiling
-   configuration and needs no extra pc-sampling flag. Behavior and
-   command-line surface may change in future releases.
+   PC sampling is a tech preview feature. Enable it in ``profile``
+   mode with ``--pc-sampling``. The ``analyze`` command detects PC
+   sampling from the profiling configuration and needs no extra flag.
+   Options and arguments can change without a deprecation cycle.
 
 Program Counter (PC) sampling service for GPU profiling is a profiling technique that periodically samples the program counter during the GPU kernel execution to understand code execution patterns and hotspots.
 
@@ -48,7 +47,7 @@ Analyze shows the PC sampling table after the other blocks, under the
 
 .. code-block:: shell
 
-   $ rocprof-compute profile -n pc_test --experimental --pc-sampling --pc-sampling-method stochastic -VVV -- target_app
+   $ rocprof-compute profile -n pc_test --pc-sampling --pc-sampling-method stochastic -VVV -- target_app
 
 Profile multi-process workloads
 -------------------------------

@@ -123,8 +123,8 @@ class RocProfCompute_Base:
         """Perform sanitization of inputs"""
         args = self.get_args()
 
-        # The -b arguments that select only block 30, which requires its
-        # experimental flags
+        # The -b arguments that select only block 30, which requires
+        # --membw-analysis
         block_30_args = [
             block_input
             for block_input in args.filter_blocks or []
@@ -132,14 +132,10 @@ class RocProfCompute_Base:
             == {MEMBW_ANALYSIS_PANEL_ID}
         ]
         for block_input in block_30_args:
-            if not getattr(args, "membw_analysis", False) or not getattr(
-                args, "experimental", False
-            ):
+            if not getattr(args, "membw_analysis", False):
                 console_error(
-                    "Block 30 (Memory Bandwidth Analysis) is an experimental "
-                    "feature.\n"
-                    f'To use "-b {block_input}", you must also specify: '
-                    "--experimental --membw-analysis"
+                    f'To use "-b {block_input}", you must also specify '
+                    "--membw-analysis"
                 )
 
         pc_sampling = getattr(args, "pc_sampling", False)

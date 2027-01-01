@@ -9,9 +9,9 @@ PC sampling answers a question counters cannot: which instruction inside the
 kernel is hot, and what the wavefront was waiting on. Use it after counters
 have already identified the kernel worth this level of detail.
 
-PC sampling is experimental. Every command below needs `--experimental`, and
-option names can change between releases, so run
-`rocprof-compute profile --experimental --help` before choosing flags.
+PC sampling is a tech preview feature. Options and arguments can change
+without a deprecation cycle. On ROCm 10.3 and earlier, also pass
+`--experimental`.
 
 ## Before you start
 
@@ -102,7 +102,6 @@ re-profiling.
 
 ```bash
 rocprof-compute profile \
-    --experimental \
     --pc-sampling \
     --pc-sampling-method stochastic \
     --name <workload_name> \
