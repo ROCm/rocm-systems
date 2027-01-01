@@ -21,6 +21,15 @@ class TestList(TestCliBase):
         self.RunCmds(cmds)
         return
 
+    def test_csv_gpu_identity(self):
+        json_entries, csv_rows = self.assert_json_csv_consistent(
+            "amd-smi list --gpu all", stable_columns={"gpu_bdf": ("bdf",), "gpu_uuid": ("uuid",)}
+        )
+        self.assert_gpu_ids([entry["gpu"] for entry in json_entries], "list JSON")
+        self.assert_gpu_ids([row["gpu"] for row in csv_rows], "list CSV")
+        self.assertEqual(len(json_entries), len(self.list_data))
+        self.assertEqual(len(csv_rows), len(self.list_data))
+
     def _list_json(self, selection):
         cmd = f"amd-smi list {selection} --json"
         rc, data, std_err = self.util.RunCmdSync(cmd)
