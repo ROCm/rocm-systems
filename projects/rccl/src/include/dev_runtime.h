@@ -67,6 +67,7 @@ struct ncclDevrNonSymExchangeEntry {
   uint64_t pidHash;
   size_t userOffset; // userPtr - allocBase
   size_t userSize;
+  uint64_t userAddr; // userPtr in the owner's address space; only a same-process peer can use it
 };
 #endif
 

@@ -199,8 +199,8 @@ protected:
     lsaRankList_.assign(std::begin(kLsaWorld), std::end(kLsaWorld));
     devr->lsaTeamRankList = lsaRankList_.data();
 
-    // Distinct hashes per rank, so no peer looks like it shares our process --
-    // windowRegisterNonSym leaves same-process peers unmapped.
+    // Distinct hashes per rank, so every peer goes through the IPC open hook
+    // below rather than the same-process path.
     peerInfo_.assign(kNRanks, ncclPeerInfo{});
     for (int r = 0; r < kNRanks; r++) {
       peerInfo_[r].hostHash = 100 + r;
@@ -1228,7 +1228,7 @@ TEST_F(RmaCeNonPersistTest, NonPersist_FailsMidRound_ReturnsQueuedTasksToThePool
   // and the one that fails.
   dataPeerPtrs_[LsaOf(2)] = nullptr;
 
-  EXPECT_EQ(ncclRmaCePutLaunchUut(comm_.get(), plan_.get(), nullptr), ncclInternalError);
+  EXPECT_EQ(ncclRmaCePutLaunchUut(comm_.get(), plan_.get(), nullptr), ncclInvalidUsage);
 
   // All four come back, not just the two the unit had already finished with.
   // The pool starts empty, so the free list is exactly what was returned; the
@@ -1672,7 +1672,7 @@ TEST_F(RmaCeWaitLaunchTest, WaitLaunch_PersistentAckResolutionFails_LeavesWaitsO
   // for that peer the lookup fails, after the wait pair is already submitted.
   SignalWin()->ipcPeerPtrs[LsaOf(1)] = nullptr;
 
-  EXPECT_EQ(ncclRmaCeWaitLaunchUut(comm_.get(), plan_.get(), nullptr), ncclInternalError);
+  EXPECT_EQ(ncclRmaCeWaitLaunchUut(comm_.get(), plan_.get(), nullptr), ncclInvalidUsage);
 
   // The wait-reset pair was already submitted when the failure surfaced.
   ASSERT_EQ(log_.size(), 1u);
