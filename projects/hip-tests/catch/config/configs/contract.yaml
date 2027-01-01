@@ -1944,6 +1944,18 @@ contract:
   Contract_JitLink_HipLinkAddFile_InvalidInputType_IsRejected:
     <<: *level_0
     tags: [jit_link, P0]
+  Contract_RtcCompile_HiprtcCompileProgram_InvalidTarget_IsRejected:
+    <<: *level_0
+    tags: [rtc_compile, P0]
+  Contract_RtcCompile_HiprtcCompileProgram_UnknownOption_IsRejected:
+    <<: *level_0
+    tags: [rtc_compile, P0]
+  Contract_RtcCompile_HiprtcCompileProgram_PragmaMessageError_Succeeds:
+    <<: *level_0
+    tags: [rtc_compile, P0]
+  Contract_RtcCompile_HiprtcCompileProgram_StringLiteralError_Succeeds:
+    <<: *level_0
+    tags: [rtc_compile, P0]
   Contract_Library_HipLibraryLoadData_FromRtc_Succeeds:
     <<: *level_0
     tags: [library, P0]
