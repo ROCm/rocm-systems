@@ -441,7 +441,22 @@ namespace hip {
     }
 
     static void Destroy(hip::Stream* stream, bool forceDestroy = false);
+    /// Unregisters the stream from the device stream set, which invalidates
+    /// its handle (hip::isValid and null-stream synchronization stop seeing
+    /// it), but does not release the creation reference. Memory-pool and
+    /// capture-tracking cleanup is done by the caller (hipStreamDestroy). The
+    /// caller keeps ownership and must still release the stream once it is
+    /// safe to do so.
+    static void Unregister(hip::Stream* stream);
     virtual bool terminate();
+
+    /// Defers destruction until the stream's queued work has finished, so that
+    /// hipStreamDestroy can return immediately (matching CUDA, which releases
+    /// the stream once its work completes). The stream is unregistered and its
+    /// handle invalidated synchronously; its creation reference is then handed
+    /// to a pending-destroy reaper. The stream object itself is only released
+    /// once the queued work has drained (see Device::DrainDeferredStreamDestroys).
+    void DestroyDeferred();
 
     // --- Stream capture ---
 
@@ -701,6 +716,23 @@ namespace hip {
     hipError_t GetAndClearBlockingStreamsAsyncError();
     /// Returns true if any stream on this device is in capture mode
     bool StreamCaptureBlocking();
+
+    // --- Deferred stream destruction (reaper) ---
+
+    /// Hands a stream whose queued work is still running over to this device's
+    /// pending-destroy reaper. The stream is already unregistered; the reaper
+    /// takes over its creation reference and releases it once the work has
+    /// drained. The stream stays on the device's active-queue list until then,
+    /// so device-wide synchronization still waits for its queued work.
+    void EnqueueDeferredStreamDestroy(Stream* stream);
+    /// Releases every stream parked on this device's pending-destroy reaper
+    /// whose queued work has completed (or failed). Streams still running are
+    /// kept for a later drain. Never waits on the GPU.
+    void DrainDeferredStreamDestroys();
+    /// Releases every stream parked on this device's pending-destroy reaper,
+    /// waiting for each one's queued work to finish. Used when the device or
+    /// the runtime is being torn down, so no stream can outlive its owner.
+    void DrainAllDeferredStreamDestroys();
     /// Enqueue a barrier on blocking_stream that waits for all active blocking streams
     /// (or just the null stream) of this device. This doesn't stall the current thread.
     /// blocking_stream can be on the same or a different device.
@@ -803,6 +835,10 @@ namespace hip {
     /// Drain inline once the queue reaches this many entries, bounding memory if an app
     /// destroys many IPC events without an intervening device sync.
     static constexpr size_t kDeferredIpcDrainThreshold = 256;
+
+    // ----- Deferred stream destruction -----
+    std::mutex deferredStreamDestroyLock_;              //!< Guards deferredStreamDestroys_
+    std::vector<Stream*> deferredStreamDestroys_;       //!< Unregistered streams awaiting reaping
   };
 
   /// Per-thread state aggregator for HIP runtime (one instance per thread via thread_local).
