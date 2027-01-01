@@ -241,7 +241,7 @@ ncclResult_t ncclShadowPoolFree(struct ncclShadowPool* pool, void* devObj, hipSt
 }
 
 static ncclResult_t DefaultShadowPoolToHost(struct ncclShadowPool*, void* devObj, void** outHostObj) {
-  if (ShadowPoolLive().count(devObj) == 0) return ncclInvalidArgument;  // freed or never ours
+  if (ShadowPoolLive().count(devObj) == 0) return ncclInternalError;  // freed or never ours, as in allocator.cc
   if (outHostObj) *outHostObj = devObj;  // same buffer, see above
   return ncclSuccess;
 }

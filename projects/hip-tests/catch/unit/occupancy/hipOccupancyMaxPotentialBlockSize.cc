@@ -10,6 +10,8 @@ Unit_hipOccupancyMaxPotentialBlockSize_Positive_RangeValidation - Test correct e
 hipOccupancyMaxPotentialBlockSize for diffrent parameter values
 Unit_hipOccupancyMaxPotentialBlockSize_Positive_TemplateInvocation - Test correct execution of
 hipOccupancyMaxPotentialBlockSize template for diffrent parameter values
+Unit_hipOccupancyMaxPotentialBlockSize_Positive_UnsignedBlockSizeLimit - Test correct execution of
+hipOccupancyMaxPotentialBlockSize template overload that takes a uint32_t blockSizeLimit
 Unit_hipOccupancyMaxPotentialBlockSize_Negative_Parameters - Test unsuccessful execution of
 hipOccupancyMaxPotentialBlockSize api when parameters are invalid
 */
@@ -82,4 +84,20 @@ HIP_TEST_CASE(Unit_hipOccupancyMaxPotentialBlockSize_Positive_TemplateInvocation
         },
         devProp.maxThreadsPerBlock);
   }
+}
+
+HIP_TEST_CASE(Unit_hipOccupancyMaxPotentialBlockSize_Positive_UnsignedBlockSizeLimit) {
+  hipDeviceProp_t devProp;
+
+  HIP_CHECK(hipGetDeviceProperties(&devProp, 0));
+
+  const uint32_t blockSizeLimit =
+      GENERATE_COPY(0u, static_cast<uint32_t>(devProp.maxThreadsPerBlock));
+
+  MaxPotentialBlockSize(
+      [blockSizeLimit](int* gridSize, int* blockSize) {
+        return hipOccupancyMaxPotentialBlockSize(gridSize, blockSize, f1, size_t{0},
+                                                 blockSizeLimit);
+      },
+      devProp.maxThreadsPerBlock);
 }

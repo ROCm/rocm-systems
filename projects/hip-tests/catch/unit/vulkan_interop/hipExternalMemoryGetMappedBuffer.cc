@@ -178,7 +178,10 @@ HIP_TEST_CASE(Unit_hipExternalMemoryGetMappedBuffer_Vulkan_Capture) {
                                                    hip_ext_memory, &external_mem_buffer_desc),
                                                    memcpy_err);
   END_CAPTURE_SYNC(memcpy_err);
-  REQUIRE(nullptr != hip_dev_ptr);
+  // Only check the mapping when the captured call was expected to succeed.
+  if (memcpy_err == hipSuccess) {
+    REQUIRE(nullptr != hip_dev_ptr);
+  }
 }
 
 HIP_TEST_CASE(Unit_hipExternalMemoryGetMappedBuffer_Vulkan_Positive_Read_Write_Device_Memory) {

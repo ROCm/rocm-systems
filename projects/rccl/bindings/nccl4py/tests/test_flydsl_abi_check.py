@@ -153,7 +153,7 @@ def test_check_abi_mismatch_still_raises(monkeypatch):
 def test_resolve_checks_abi_before_slimming(monkeypatch, tmp_path):
     # resolve() is the binding's entry point and the only place it checks the cov.
     slimmed = []
-    monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
+    monkeypatch.setattr(B, "find_bitcode", lambda chip=None: tmp_path / "librccl_device.bc")
     monkeypatch.setattr(B, "_disassemble", lambda bc: _COV600_IR)
     monkeypatch.setattr(
         B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")
@@ -232,7 +232,7 @@ def test_target_mismatch_raises(monkeypatch):
     monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
     monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError,
-                       match=r"built for gfx950.*compiles\s+for gfx942(.|\n)*BITCODE_LIB_ARCH=gfx942") as e:
+                       match=r"built for gfx950.*compiles\s+for gfx942(.|\n)*BITCODE_LIB_ARCHS?=gfx942") as e:
         B.check_target("x.bc", "gfx942")
     # The target came from chip=, not from FlyDSL, so there is no detection to override.
     assert "FLYDSL_GPU_ARCH" not in str(e.value)
@@ -254,7 +254,7 @@ def test_mismatch_with_flydsl_names_both_fixes(monkeypatch):
     monkeypatch.setattr(B, "flydsl_target_chip", lambda: "gfx1250")
     with pytest.raises(B.RcclBitcodeError, match="target mismatch") as e:
         B.check_target("x.bc")
-    assert "-DBITCODE_LIB_ARCH=gfx1250 " in str(e.value)
+    assert "-DBITCODE_LIB_ARCHS=gfx1250)" in str(e.value)
     assert "FLYDSL_GPU_ARCH=gfx1250-strict" in str(e.value)
 
 
@@ -298,7 +298,7 @@ def test_resolve_checks_the_target_before_slimming(monkeypatch, tmp_path):
     # A gfx950 bitcode on a gfx942 node: the cov matches, the chip does not.
     slimmed, disassembled = [], []
     ir = {"cpu": "gfx950"}
-    monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
+    monkeypatch.setattr(B, "find_bitcode", lambda chip=None: tmp_path / "librccl_device.bc")
     monkeypatch.setattr(B, "_disassemble", lambda bc: disassembled.append(bc) or _ir(ir["cpu"]))
     monkeypatch.setattr(
         B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")
@@ -332,7 +332,7 @@ def test_resolve_refuses_a_flydsl_without_a_chip(monkeypatch, tmp_path):
     # check_abi passed, so FlyDSL is there and its target was read; a missing
     # chip is a layout change, and the target check must not silently pass.
     slimmed = []
-    monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
+    monkeypatch.setattr(B, "find_bitcode", lambda chip=None: tmp_path / "librccl_device.bc")
     monkeypatch.setattr(B, "_disassemble", lambda bc: _ir("gfx950"))
     monkeypatch.setattr(
         B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")

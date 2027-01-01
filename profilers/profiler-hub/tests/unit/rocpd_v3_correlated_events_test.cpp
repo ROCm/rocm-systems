@@ -97,8 +97,7 @@ class rocpd_v3_correlated_events_test : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_path =
-            std::filesystem::temp_directory_path() / "rocpd_v3_correlated_events_test.db";
+        m_path = test::temp_trace_path("rocpd_v3_correlated_events_test");
         std::filesystem::remove(m_path);
         write_trace();
         m_reader =

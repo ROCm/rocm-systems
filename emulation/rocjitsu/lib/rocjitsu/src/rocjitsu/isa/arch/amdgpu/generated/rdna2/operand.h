@@ -32,7 +32,7 @@ public:
   std::optional<RegisterRef> to_register_ref() const override;
   std::optional<RegClass> to_special_reg_class() const override;
   /// @brief Return the immutable full-simulator operand table.
-  static const void *full_execution_backend();
+  static constexpr const void *full_execution_backend() { return &full_backend_; }
   /// @brief Validate that every full-simulator operand callback is present.
   static bool full_execution_backend_complete();
   bool execution_backend_available() const override;
@@ -96,6 +96,7 @@ private:
     void (Operand::*notify_vgpr_write64_mut)(amdgpu::Wavefront &, uint64_t,
                                              uint8_t) const = nullptr;
   };
+  static const ExecutionBackend full_backend_;
   const ExecutionBackend *execution_backend_ = nullptr;
   bool supports_bulk_access_exec() const;
   void read_lane_chunk_exec(const amdgpu::Wavefront &, uint32_t, uint32_t, uint32_t *) const;

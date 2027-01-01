@@ -48,7 +48,7 @@ class rocpd_v3_table_events_test : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_path = std::filesystem::temp_directory_path() / "rocpd_v3_table_events_test.db";
+        m_path = test::temp_trace_path("rocpd_v3_table_events_test");
         std::filesystem::remove(m_path);
         write_trace();
         attach_counter_to_kernel();
@@ -243,8 +243,8 @@ protected:
 
     void attach_counter_to_kernel() const
     {
-        const std::string uuid{ test::trace_uuid };
-        sqlite3*          db = nullptr;
+        const std::string uuid = test::read_trace_table_uuid(m_path.string());
+        sqlite3*          db   = nullptr;
         ASSERT_EQ(sqlite3_open(m_path.string().c_str(), &db), SQLITE_OK);
         try
         {
@@ -263,8 +263,8 @@ protected:
 
     void add_hip_event() const
     {
-        const std::string uuid{ test::trace_uuid };
-        sqlite3*          db = nullptr;
+        const std::string uuid = test::read_trace_table_uuid(m_path.string());
+        sqlite3*          db   = nullptr;
         ASSERT_EQ(sqlite3_open(m_path.string().c_str(), &db), SQLITE_OK);
         try
         {

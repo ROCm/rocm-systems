@@ -509,36 +509,6 @@ class SystemCapabilities:
         return self.perf_event_paranoid <= 2 or self.cap_perfmon or self.cap_sys_admin
 
     @persistent_cached_property
-    def papi_availability(self) -> bool:
-        """Check if PAPI is built into rocprofiler-systems.
-
-        Returns True only if both papi_array and papi_vector components are available.
-        """
-        try:
-            result = subprocess.run(
-                [str(self.rocprofsys_avail), "--components"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            if result.returncode != 0:
-                return False
-            output = result.stdout
-            papi_array_available = False
-            papi_vector_available = False
-
-            for line in output.splitlines():
-                if "papi_array" in line and "true" in line.lower():
-                    papi_array_available = True
-                if "papi_vector" in line and "true" in line.lower():
-                    papi_vector_available = True
-
-            return papi_array_available and papi_vector_available
-        except (subprocess.SubprocessError, OSError, subprocess.TimeoutExpired):
-            return False
-
-    @persistent_cached_property
     def max_threads(self) -> int:
         """Compile-time limit on the total number of threads profiled per process.
 

@@ -349,6 +349,29 @@ struct MfmaBroadcast {
   bool gfx950_f32 = false;
 };
 
+/// Ternary handlers that read ordinary inputs only on active destination lanes.
+/// Under DPP, staged handlers also filter Y/Z by the wave's VGPR write mask.
+/// Native handlers use the DPP destination mask alone for Y/Z.
+enum class MaskedTernary : uint8_t { None, WrittenLanes, DppDestinations };
+
+/// Matrix reads can depend on modifiers and the live wave state. A tied accumulator
+/// can extend beyond the listed destination tuple.
+enum class MatrixInputs : uint8_t { Ordinary, WiderTied, Rejected, FullWave32 };
+
+/// gfx1250 scaled WMMA reads scales from one half of each wave32 VGPR.
+/// The 32-row form uses both halves of the A scale.
+struct WmmaScaleSelection {
+  bool upper_a;
+  bool upper_b;
+  bool wide;
+
+  constexpr uint32_t a_lanes() const { return wide ? UINT32_MAX : half(upper_a); }
+  constexpr uint32_t b_lanes() const { return half(upper_b); }
+
+private:
+  static constexpr uint32_t half(bool upper) { return upper ? 0xffff0000u : 0xffffu; }
+};
+
 /// @brief Decoded register-access modifiers.
 /// @details This view contains no wave state or values.
 struct RegisterModifiers {
@@ -359,7 +382,8 @@ struct RegisterModifiers {
   uint8_t memory_result_last_bytes = 0xf; // Last data word, excluding optional image status.
   /// A nonzero count bounds the payload masks. An appended status word owns all four bytes.
   uint8_t memory_result_payload_words = 0;
-  std::optional<CvtScaleSelection> cvt_scale; // Widening conversion scale in SRC1.
+  std::optional<CvtScaleSelection> cvt_scale;   // Widening conversion scale in SRC1.
+  std::optional<WmmaScaleSelection> wmma_scale; // Packed scale sources in SRC3 and SRC4.
   void set_packed_image_result(unsigned components) {
     if (components & 1u) {
       memory_result_last_bytes = 0x3;
@@ -370,6 +394,7 @@ struct RegisterModifiers {
   bool exec_all_if_nonzero = false;
   bool exec_whole_quads = false;
   MfmaBroadcast mfma;
+  MatrixInputs matrix_inputs = MatrixInputs::Ordinary;
 
   /// VADDR operand enabling coordinate tracking.
   const Operand *image_address = nullptr;
@@ -446,6 +471,7 @@ struct RegisterModifiers {
   uint8_t encoded_buffer_format = 0;   // Explicit FORMAT on typed buffer instructions.
   bool buffer_tfe = false;             // VBUFFER reserves an additional status VGPR.
   bool constant_float_compare = false; // Only reads inputs when checking for FP exceptions.
+  MaskedTernary masked_ternary = MaskedTernary::None;
 };
 
 /// @brief VOP1/VOP2 src0 encoding values that indicate DPP or SDWA modifiers.

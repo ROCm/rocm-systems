@@ -236,6 +236,8 @@ std::string_view error_code_name(FaultMutationErrorCode code) {
   switch (code) {
   case FaultMutationErrorCode::None:
     return "None";
+  case FaultMutationErrorCode::NothingToRewrite:
+    return "NothingToRewrite";
   case FaultMutationErrorCode::BadIdentity:
     return "BadIdentity";
   case FaultMutationErrorCode::UnsupportedTarget:

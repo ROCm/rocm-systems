@@ -900,6 +900,45 @@ memory:
   Unit_hipMemcpy3DBatchAsync_PartiallyRegisteredHostSource_IsRejected:
     <<: *level_default
     tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_PointerToPointer_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_HostAndDevice_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_PointerToArray_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer, image]
+  Unit_hipMemcpy3DWithAttributesAsync_SrcAccessOrders_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_Negative_Parameters:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_Large_DeviceToDevice:
+    <<: *level_2
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_NearCapacity_DeviceToDevice:
+    <<: *level_stress
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_Directions_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_SrcAccessOrders_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_Stream_OrdersCopyBetweenPriorAndLaterWork:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_Negative_Parameters:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_Large_DeviceToDevice:
+    <<: *level_2
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_NearCapacity_DeviceToDevice:
+    <<: *level_stress
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_D2D_Functional: *level_default
   Unit_hipMemcpyBatchAsync_AdjacentEntries:
     <<: *level_default
@@ -1971,6 +2010,39 @@ memory:
   Unit_hipMemcpy_LargeDeviceToDevice:
     <<: *level_default
     tags: [transfer, P1]
+  Unit_hipMemcpyLarge_DeviceToDevice:
+    <<: *level_2
+    tags: [transfer]
+  Unit_hipMemcpyLarge_HostToDevice:
+    <<: *level_2
+    tags: [transfer]
+  Unit_hipMemcpyLarge_DeviceToHost:
+    <<: *level_2
+    tags: [transfer]
+  Unit_hipMemcpyPeerLarge_DeviceToDevice:
+    <<: *level_2
+    tags: [multigpu, transfer]
+  Unit_hipMemcpyLarge_NearCapacity_DeviceToDevice:
+    <<: *level_stress
+    tags: [transfer]
+  Unit_hipMemcpyPeerLarge_NearCapacity:
+    <<: *level_stress
+    tags: [multigpu, transfer]
+  Unit_hipMemcpy2DLarge_AllDirections:
+    <<: *level_2
+    tags: [transfer]
+  Unit_hipMemcpy3DLarge_AllDirections:
+    <<: *level_2
+    tags: [transfer]
+  Unit_hipMemcpy2DLarge_NearCapacity_DeviceToDevice:
+    <<: *level_stress
+    tags: [transfer]
+  Unit_hipMemcpyToSymbolLarge_AllSources:
+    <<: *level_2
+    tags: [transfer]
+  Unit_hipMemcpyFromSymbolLarge_AllDestinations:
+    <<: *level_2
+    tags: [transfer]
   Unit_hipMemcpy_H2H_H2D_D2H_H2PinMem:
     <<: *level_default
     tags: [P1]
@@ -2839,6 +2911,9 @@ memory:
   Unit_hipMallocAsync_InteriorPointer_Memcpy2DAsync:
     <<: *level_2
     tags: [alloc, transfer, P1]
+  Unit_hipMallocAsync_NullStream_WhileOtherStreamCaptures_NoSegfault:
+    <<: *level_default
+    tags: [alloc, P1]
   Unit_hipStreamAttachMemAsync_Positive_Basic:
     <<: *level_default
     tags: [query, P1, managed_memory]

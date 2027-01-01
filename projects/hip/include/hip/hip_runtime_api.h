@@ -2137,12 +2137,33 @@ typedef struct hipMemcpyNodeParams {
   hipMemcpy3DParms copyParams;  ///< Params set for the memory copy.
 } hipMemcpyNodeParams;
 
+/** 
+ * Child graph node ownership
+ */
+typedef enum hipGraphChildGraphNodeOwnership {
+  hipGraphChildGraphOwnershipClone = 0,     ///< Default. The child graph is cloned into
+                                            ///< the node.
+  hipGraphChildGraphOwnershipMove = 1,      ///< The child graph is moved into the parent.
+                                            ///< The handle is owned by the parent and is
+                                            ///< destroyed with it. A moved graph cannot be
+                                            ///< independently instantiated or destroyed,
+                                            ///< added to a second parent, or passed to
+                                            ///< hipGraphExecUpdate. A graph that an active
+                                            ///< stream capture records into cannot be moved,
+                                            ///< and a moved graph cannot be passed to
+                                            ///< hipStreamBeginCaptureToGraph.
+  hipGraphChildGraphOwnershipInvalid = -1   ///< Returned by hipGraphNodeGetParams so the
+                                            ///< node's graph can't be reused by accident;
+                                            ///< not accepted on creation.
+} hipGraphChildGraphNodeOwnership;
 /**
  * Child graph node params
  */
 typedef struct hipChildGraphNodeParams {
   hipGraph_t graph;  ///< Either the child graph to clone into the node, or
                      ///< a handle to the graph possesed by the node used during query
+  hipGraphChildGraphNodeOwnership ownership;  ///< Clone (default) or move the child graph
+                                              ///< into the parent.
 } hipChildGraphNodeParams;
 
 /**
@@ -3047,9 +3068,10 @@ hipError_t hipIpcOpenMemHandle(void** devPtr, hipIpcMemHandle_t handle, unsigned
  * Any resources used to enable peer access will be freed if this is the
  * last mapping using them.
  *
- * @param devPtr - Device pointer returned by hipIpcOpenMemHandle
+ * @param devPtr - Device pointer returned by hipIpcOpenMemHandle. Must be the exact pointer
+ *                 returned; any other pointer results in #hipErrorInvalidValue.
  *
- * @returns #hipSuccess, #hipErrorMapFailed, #hipErrorInvalidHandle
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorMapFailed, #hipErrorInvalidHandle
  *
  * @note This IPC memory related feature API on Windows may behave differently from Linux.
  *
@@ -4276,7 +4298,13 @@ hipError_t hipDestroyExternalSemaphore(hipExternalSemaphore_t extSem);
  *  @param[out] extMem_out  Returned handle to an external memory object
  *  @param[in]  memHandleDesc Memory import handle descriptor
  *
- *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
+ *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue,
+ *  #hipErrorStreamCaptureUnsupported
+ *
+ *  @note This call takes no stream and is not recorded into a graph, so it is
+ *  not permitted during a stream capture begun with #hipStreamCaptureModeGlobal
+ *  or #hipStreamCaptureModeThreadLocal; it returns
+ *  #hipErrorStreamCaptureUnsupported and invalidates the capture.
  *
  */
 hipError_t hipImportExternalMemory(hipExternalMemory_t* extMem_out,
@@ -4288,7 +4316,13 @@ hipError_t hipImportExternalMemory(hipExternalMemory_t* extMem_out,
  *  @param[in]  extMem  Handle to external memory object
  *  @param[in]  bufferDesc  Buffer descriptor
  *
- *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
+ *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue,
+ *  #hipErrorStreamCaptureUnsupported
+ *
+ *  @note This call takes no stream and is not recorded into a graph, so it is
+ *  not permitted during a stream capture begun with #hipStreamCaptureModeGlobal
+ *  or #hipStreamCaptureModeThreadLocal; it returns
+ *  #hipErrorStreamCaptureUnsupported and invalidates the capture.
  *
  */
 hipError_t hipExternalMemoryGetMappedBuffer(void** devPtr, hipExternalMemory_t extMem,
@@ -4298,7 +4332,13 @@ hipError_t hipExternalMemoryGetMappedBuffer(void** devPtr, hipExternalMemory_t e
  *
  *  @param[in] extMem  External memory object to be destroyed
  *
- *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
+ *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue,
+ *  #hipErrorStreamCaptureUnsupported
+ *
+ *  @note This call takes no stream and is not recorded into a graph, so it is
+ *  not permitted during a stream capture begun with #hipStreamCaptureModeGlobal
+ *  or #hipStreamCaptureModeThreadLocal; it returns
+ *  #hipErrorStreamCaptureUnsupported and invalidates the capture.
  *
  */
 hipError_t hipDestroyExternalMemory(hipExternalMemory_t extMem);
@@ -7786,7 +7826,7 @@ hipError_t hipFuncGetAttribute(int* value, hipFunction_attribute attrib, hipFunc
  * @param [out] functionPtr  Device entry function
  * @param [in]  symbolPtr  Pointer to device entry function to search for
  *
- * @returns #hipSuccess, #hipErrorInvalidDeviceFunction
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDeviceFunction
  *
  */
 hipError_t hipGetFuncBySymbol(hipFunction_t* functionPtr, const void* symbolPtr);
@@ -8140,7 +8180,7 @@ hipError_t hipMemGetHandleForAddressRange(void* handle, hipDeviceptr_t dptr, siz
  * Please note, HIP does not support kernel launch with total work items defined in dimension with
  * size gridDim x blockDim >= 2^32.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorUnknown
  */
 // TODO - Match CUoccupancyB2DSize
 hipError_t hipModuleOccupancyMaxPotentialBlockSize(int* gridSize, int* blockSize, hipFunction_t f,
@@ -8158,7 +8198,7 @@ hipError_t hipModuleOccupancyMaxPotentialBlockSize(int* gridSize, int* blockSize
  * Please note, HIP does not support kernel launch with total work items defined in dimension with
  * size gridDim x blockDim >= 2^32.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorUnknown
  */
 // TODO - Match CUoccupancyB2DSize
 hipError_t hipModuleOccupancyMaxPotentialBlockSizeWithFlags(int* gridSize, int* blockSize,
@@ -8172,7 +8212,7 @@ hipError_t hipModuleOccupancyMaxPotentialBlockSizeWithFlags(int* gridSize, int* 
  * @param [in]  f                Kernel function (hipFunction) for which occupancy is calculated
  * @param [in]  blockSize        Block size the kernel is intended to be launched with
  * @param [in]  dynSharedMemPerBlk Dynamic shared memory usage (in bytes) intended for each block
- * @returns  #hipSuccess, #hipErrorInvalidValue
+ * @returns  #hipSuccess, #hipErrorInvalidValue, #hipErrorUnknown
  */
 hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, hipFunction_t f,
                                                               int blockSize,
@@ -8185,7 +8225,7 @@ hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, hi
  * @param [in]  blockSize        Block size the kernel is intended to be launched with
  * @param [in]  dynSharedMemPerBlk Dynamic shared memory usage (in bytes) intended for each block
  * @param [in]  flags            Extra flags for occupancy calculation (only default supported)
- * @returns  #hipSuccess, #hipErrorInvalidValue
+ * @returns  #hipSuccess, #hipErrorInvalidValue, #hipErrorUnknown
  */
 hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
     int* numBlocks, hipFunction_t f, int blockSize, size_t dynSharedMemPerBlk, unsigned int flags);
@@ -8196,7 +8236,7 @@ hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
  * @param [in]  f                Kernel function for which occupancy is calculated
  * @param [in]  blockSize        Block size the kernel is intended to be launched with
  * @param [in]  dynSharedMemPerBlk Dynamic shared memory usage (in bytes) intended for each block
- * @returns  #hipSuccess, #hipErrorInvalidDeviceFunction, #hipErrorInvalidValue
+ * @returns  #hipSuccess, #hipErrorInvalidDeviceFunction, #hipErrorInvalidValue, #hipErrorUnknown
  */
 hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const void* f,
                                                         int blockSize, size_t dynSharedMemPerBlk);
@@ -8208,7 +8248,7 @@ hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const vo
  * @param [in]  blockSize        Block size the kernel is intended to be launched with
  * @param [in]  dynSharedMemPerBlk Dynamic shared memory usage (in bytes) intended for each block
  * @param [in]  flags            Extra flags for occupancy calculation (currently ignored)
- * @returns  #hipSuccess, #hipErrorInvalidDeviceFunction, #hipErrorInvalidValue
+ * @returns  #hipSuccess, #hipErrorInvalidDeviceFunction, #hipErrorInvalidValue, #hipErrorUnknown
  */
 hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
     int* numBlocks, const void* f, int blockSize, size_t dynSharedMemPerBlk,
@@ -8225,7 +8265,7 @@ hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
  * Please note, HIP does not support kernel launch with total work items defined in dimension with
  * size gridDim x blockDim >= 2^32.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidDeviceFunction, #hipErrorInvalidValue, #hipErrorUnknown
  */
 hipError_t hipOccupancyMaxPotentialBlockSize(int* gridSize, int* blockSize, const void* f,
                                              size_t dynSharedMemPerBlk, int blockSizeLimit);
@@ -8254,7 +8294,7 @@ hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynamicSmemSize, con
  * @param [in]  config      pointer to the kernel launch configuration structure
  *
  * @returns #hipSuccess, #hipErrorInvalidDeviceFunction, hipErrorInvalidClusterSize,
- *          #hipErrorInvalidValue
+ *          #hipErrorInvalidValue, #hipErrorUnknown
  */
 hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
                                          const hipLaunchConfig_t* config);
@@ -9656,6 +9696,11 @@ hipError_t hipGraphUpload(hipGraphExec_t graphExec, hipStream_t stream);
  * @param [in] numDependencies - Number of dependencies.
  * @param [in] nodeParams - Pointer to the node parameters.
  * @returns #hipSuccess, #hipErrorInvalidValue.
+ *
+ * @note @p nodeParams must be zero-initialized by the caller. Fields that are left
+ * uninitialized are still read, so stale stack contents can select unintended behavior
+ * or be rejected with #hipErrorInvalidValue. In particular #hipChildGraphNodeParams::ownership
+ * must be zeroed to get the default #hipGraphChildGraphOwnershipClone.
  *
  */
 hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
@@ -11101,7 +11146,7 @@ hipError_t hipMemcpyFromSymbolAsync(void* dst, const T& symbol, size_t sizeBytes
  * @param [in] blockSize - The block size as kernel launched.
  * @param [in] dynSharedMemPerBlk - Dynamic shared memory in bytes per block.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidDeviceFunction, #hipErrorInvalidValue, #hipErrorUnknown
  *
  */
 template <class T>
@@ -11120,7 +11165,7 @@ inline hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, T
  * @param [in] dynSharedMemPerBlk - Dynamic shared memory in bytes per block.
  * @param [in] flags - Flag to handle the behavior for the occupancy calculator.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidDeviceFunction, #hipErrorInvalidValue, #hipErrorUnknown
  *
  */
 template <class T> inline hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
@@ -11277,7 +11322,8 @@ static hipError_t __host__ inline hipOccupancyMaxPotentialBlockSizeVariableSMem(
  * (i.e. the maximum number of active warps on the current device with the smallest number
  * of blocks for a particular function).
  *
- * @return #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
+ * @return #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction,
+ * #hipErrorInvalidValue, #hipErrorUnknown
  *
  * @see hipOccupancyMaxPotentialBlockSize
  */
@@ -11285,8 +11331,10 @@ template <typename F> inline hipError_t hipOccupancyMaxPotentialBlockSize(int* g
                                                                           int* blockSize, F kernel,
                                                                           size_t dynSharedMemPerBlk,
                                                                           uint32_t blockSizeLimit) {
-  return hipOccupancyMaxPotentialBlockSize(gridSize, blockSize, (hipFunction_t)kernel,
-                                           dynSharedMemPerBlk, blockSizeLimit);
+  // Both casts are needed to select the C API; otherwise this template calls itself.
+  return hipOccupancyMaxPotentialBlockSize(gridSize, blockSize,
+                                           reinterpret_cast<const void*>(kernel),
+                                           dynSharedMemPerBlk, static_cast<int>(blockSizeLimit));
 }
 
 /**

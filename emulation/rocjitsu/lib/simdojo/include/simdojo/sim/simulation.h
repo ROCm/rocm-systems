@@ -80,6 +80,9 @@ private:
   /// are unused.
   std::atomic<bool> idle_wakeup_{false};
 
+  /// @brief A sender published a message since this partition began its last drain.
+  std::atomic<bool> incoming_pending_{false};
+
   /// @brief Drain all incoming queues into the local event queue.
   void drain_incoming();
 };

@@ -71,7 +71,9 @@ set(TEST_SRC
     hipMemsetD8Async.cc
     hipMemcpy2DArrayToArray.cc
     hipMemcpy3DBatchAsync.cc
+    hipMemcpy3DWithAttributesAsync.cc
     hipMemcpyBatchAsync.cc
+    hipMemcpyWithAttributesAsync.cc
     hipMemcpyBatchAsync_p2p.cc
     hipMemDiscardBatchAsync.cc
     hipMemsetD2D8.cc
@@ -176,6 +178,7 @@ set(TEST_SRC
     hipMemcpyDtoD.cc
     hipMemcpyDtoDAsync.cc
     hipMemcpyLargeD2D.cc
+    hipMemcpyLarge.cc
     hipHostMalloc.cc
     hipMemcpy_EdgeCases.cc
     hipMemcpy_derivatives.cc
@@ -226,6 +229,8 @@ if(HIP_PLATFORM MATCHES "amd")
       ${TEST_SRC}
       # Test below currently doesn't work on NVIDIA, will update based on ticket response
       hipDrvMemcpy2DUnaligned.cc
+      # Uses hipDrvMemcpy2DUnaligned
+      hipMemcpy2DLarge.cc
       hipArrayGetPlane.cc
       # Below 3 tests should be compiled for NVIDIA as well after EXSWHTEC-349 is addressed
       hipArrayGetInfo.cc
@@ -328,7 +333,14 @@ hip_add_exe_to_target(NAME SVMAtomicTest
   TEST_SRC ${TEST_SRC}
   TEST_TARGET_NAME build_tests COMMON_SHARED_SRC ${COMMON_SHARED_SRC})
 
+# The 1.5 GiB __device__ symbol is allocated on the device when its code object loads, so these
+# tests have their own executable rather than adding that to every test in MemoryTest1 or 2.
+hip_add_exe_to_target(NAME MemorySymbolLargeTest
+  TEST_SRC hipMemcpySymbolLarge.cc
+  TEST_TARGET_NAME build_tests COMMON_SHARED_SRC ${COMMON_SHARED_SRC})
+
 target_link_libraries(SVMAtomicTest hip::host hip::device)
+target_link_libraries(MemorySymbolLargeTest hip::host hip::device)
 target_link_libraries(MemoryTest1 hip::host hip::device)
 target_link_libraries(MemoryTest2 hip::host hip::device)
 if(HIP_PLATFORM MATCHES "nvidia")

@@ -426,4 +426,33 @@ static bool assemblyFile_Verification(std::string assemfilename, std::string ins
   }
   return result;
 }
+
+/*
+An unsafe FP atomic add on fine-grained (hipHostMallocCoherent) memory is undefined behaviour.
+amd_hip_unsafe_atomics.h declares these intrinsics no_fine_grained_memory and states that passing
+a fine-grained allocation "will result in undefined behavior and is not supported", so the add may
+or may not be applied and no device is required to pick either outcome. Deliberately do not key
+the expectation off gcnArchName: an observed result on one ASIC is not a contract, and a compiler
+could flip it without any device changing.
+
+So accept either outcome on every device, and fail on any third value. Report the no-op case,
+which is the one worth noticing; stay quiet when the add was applied so this does not add noise
+to every run. Defined-behaviour coverage for these intrinsics comes from the coarse-grained
+(hipHostMallocNonCoherent) tests, which assert strictly.
+*/
+template <typename TestType>
+inline void CheckFineGrainUnsafeAtomicAdd(TestType value, TestType returned, int initial,
+                                          int increment, const std::string& gfxName) {
+  const bool applied = (value == static_cast<TestType>(initial + increment)) &&
+                       (returned == static_cast<TestType>(initial));
+  const bool noOp = (value == static_cast<TestType>(initial)) && (returned == 0);
+
+  if (noOp) {
+    WARN("unsafeAtomicAdd on fine-grained memory was not applied (undefined behaviour) on "
+         << gfxName << " -- value=" << value << " returned=" << returned);
+  }
+  INFO("fine-grained unsafe atomic add on " << gfxName << ": value=" << value
+                                            << " returned=" << returned);
+  REQUIRE((applied || noOp));
+}
 }  // namespace HipTest

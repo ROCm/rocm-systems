@@ -182,21 +182,23 @@ Every lookup checks the complete freshly fetched word window and VMID. A decode
 can outlive the issuing CU and its decoder. It holds no wave or CU references
 between issues. Ordinary memory instructions return to the lending cache only
 after synchronous writeback and wait-counter release. Retry and deferred
-completion retain exclusive ownership in the pipeline. Tensor DMA continuations
-and debugger execution bypass reuse.
+completion retain exclusive ownership in the pipeline. A completed tensor
+transfer can return its decode and storage for reuse. An outstanding tensor
+request keeps both until it finishes. Debugger execution bypasses reuse.
 
-Each CU keeps one slot for retired scalar memory state and one for retired
-vector memory state. Synchronous memory instructions can reuse these slots
-across different decodes. Retirement hides the state from observers, releases
-the VM snapshot and image-sampling state, and clears the transfer and request
-buffers. The next instruction takes exclusive ownership and resets all semantic
-fields to their constructor defaults before publishing new state.
+Each CU keeps separate slots for retired scalar, vector and tensor memory
+state. Synchronous memory instructions can reuse these slots across different
+decodes. Retirement hides the state from observers, releases the VM snapshot
+and image-sampling state, and clears the transfer and request buffers. Each
+new tensor issue reads its descriptor again. Resizing the cleared payload
+zero-fills the masked bytes before the transfer publishes its tile to LDS.
 
-Each buffer can retain up to 4 KiB of capacity. The two scalar buffers and six
-vector buffers in these slots can therefore retain up to 32 KiB per CU in
-total. This excludes fixed state, decoded instructions and in-flight requests.
-Larger transfers still execute normally and release oversized buffers at
-retirement.
+Each scalar and vector buffer can retain up to 4 KiB of capacity. The two
+scalar buffers and six vector buffers can therefore retain up to 32 KiB per
+CU. The tensor slot can retain another 4 KiB of element records and 64 KiB
+of payload. The combined limit is 100 KiB per CU, excluding fixed state,
+decoded instructions and in-flight requests. Larger transfers still execute
+normally and release oversized buffers at retirement.
 
 ### SDMA queue execution
 
@@ -501,20 +503,26 @@ A producer writes an AQL packet into the ring and rings the doorbell; the poll
 thread notices the change and fires the doorbell event. For each workgroup in
 this XCD's share -- the whole grid unless the queue fans out, in which case the
 owner hands each peer its shard through `accept_fanout_shard()` and every CP
-walks only its own -- the CP calls `dispatch_wf()` on the next CU in round-robin
-order. `dispatch_wf()`
-self-schedules the CU's tick via `schedule_work()`; there is no separate
-`activate()` call.
+walks only its own -- the CP selects a placement and calls `dispatch_wf()`
+for each wave. In WGP mode it rotates across shader engines and eligible
+CU pairs. Each pair alternates its preferred CU. All waves of a workgroup
+still run on one CU, which owns the barriers and completion for that group.
 
-Each CU runs its dispatched wavefronts independently. With serial CU dispatch,
-the CU is self-driving: `dispatch_wf()` calls `schedule_work()`, which schedules
-a tick event (only when the CU has runnable wavefronts) that calls
-`execute_quantum()`. With pooled functional dispatch, the CP owns the
-continuation event, gathers its runnable CUs, and submits one `run_quantum()`
-task per CU to the SoC's shared host pool. Pool workers mutate only their
-assigned CU state; the CP waits for the batch and then performs queue
-advancement, completion publication, cache maintenance, and cross-CU effects on
-its engine thread.
+A self-driven CU uses `schedule_work()` to schedule `execute_quantum()` when
+it has runnable waves. With batched functional dispatch, the CP owns the
+continuation event and runs one `run_quantum()` per CU due at that tick.
+After the batch, the CP handles queue advancement, completion publication,
+cache maintenance and cross-CU effects on its engine thread.
+
+On WGP-capable targets, functional dispatch uses batches even with a single
+CPU thread. That thread runs the CUs in sequence. With more threads the
+SoC's shared pool runs the same batch in parallel. Each worker mutates
+only the state of its assigned CU. Competing CU- and WGP-mode queues
+see the same free pairs when the CP refills them. The CP limits each CU
+to `kFunctionalQuantum` steps per batch even if its configured quantum
+is larger or unbounded. This lets other CUs run and the CP publish
+completion signals while a kernel is polling. Even a lone CU must yield
+so the CP releases the lock that protects queue registration and teardown.
 
 The pool is host acceleration machinery, not part of the modeled GPU topology.
 Its thread budget includes the calling CP thread plus retained workers, and
@@ -531,7 +539,15 @@ can therefore drive concurrent submissions from separate XCD partitions. With
 E engine threads and dispatch width D, at most E + D - 1 CU threads can execute
 at once, subject to available work. Each CP keeps its own scratch storage alive
 and applies stateful completion actions only after its submission joins.
-Different SoCs own independent pools.
+Different SoCs own independent pools. The pool assigns preferred workers
+using the distinct caller partitions on its own SoC. An active worker can
+suspend a synchronous quantum to start the last unclaimed CU. The pool
+uses the same partition count to skip handoffs when it expects a backlog.
+A worker outside the preferred group can still claim work.
+
+For an idle grid split across partitions, the owner can defer placement
+to the next epoch at the same tick so peers can start alongside it.
+Duplicate doorbells respect the deferral while the grid remains eligible.
 
 A functional quantum is a number of CU `step()` iterations rather than a count
 of individual instructions. Each step visits the runnable wavefronts resident
@@ -544,6 +560,11 @@ leaping a full quantum, while `max(1, ...)` keeps the event strictly in the
 future. The quantum allows CU events to interleave, guaranteeing forward
 progress for inter-CU synchronization patterns such as spin-locks or semaphore
 acquire/release on global memory.
+
+In the built-in synchronous CU, a worker can advance up to 16 steps under
+one wave-state lock. A pending notification, a yield or debugger activity
+ends the batch. Workgroup completions and execution failures are delivered
+after the lock is released.
 
 A wavefront that reaches `s_endpgm` halts: it frees its SGPR/VGPR
 resources immediately and notifies the CP of workgroup completion (there
@@ -573,12 +594,12 @@ producer writes an AQL packet into the ring, then rings the doorbell
               fetch_from_queue() reads the packet and builds a DispatchEntry
                 (a fanned-out packet also hands each peer XCD its shard here)
               then, for each workgroup of this XCD's share:
-                cu = next CU (round-robin)
+                cu = select an eligible CU for this dispatch mode
                 cu->dispatch_wf(wg_id, pc, sgprs, vgprs)
                   └── find idle slot, allocate SGPR/VGPR blocks
                       initialize wavefront state (pc, wg_id)
-                      serial: schedule_work() -> CU tick event
-                      pooled: CP continuation -> shared SoC pool -> CU quantum
+                      self-driven: schedule_work() -> CU tick event
+                      batched: CP continuation -> CU quantum on caller or pool
 ```
 
 The in-flight record the CP builds from that packet is a `DispatchEntry`, which
