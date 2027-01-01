@@ -358,8 +358,10 @@ amdsmi_status_t AMDSmiSystem::init(uint64_t flags) {
     // A failed init is never shut down, so release what the steps before the failure built. A
     // retry then starts from nothing.
     cleanup();
+    return amd_smi_status;
   }
-  return amd_smi_status;
+  issue_session_handles();
+  return AMDSMI_STATUS_SUCCESS;
 }
 
 #ifdef ENABLE_ESMI_LIB
@@ -795,6 +797,8 @@ amdsmi_status_t AMDSmiSystem::cleanup() {
   amdsmi_status_t status = AMDSMI_STATUS_SUCCESS;
 #ifdef ENABLE_ESMI_LIB
   if (init_flag_ & AMDSMI_INIT_AMD_CPUS) {
+    for (auto* processor : processors_) release_handle(processor);
+    for (auto* socket : sockets_) release_handle(socket);
     for (uint32_t i = 0; i < sockets_.size(); i++) {
       delete sockets_[i];
     }
@@ -805,9 +809,11 @@ amdsmi_status_t AMDSmiSystem::cleanup() {
 #endif
   if (init_flag_ & AMDSMI_INIT_AMD_GPUS) {
     // we do not need to delete the processors, deleting sockets takes care of this
+    for (auto* processor : processors_) release_handle(processor);
     if (!processors_.empty()) {
       processors_.clear();
     }
+    for (auto* socket : sockets_) release_handle(socket);
     for (uint32_t i = 0; i < sockets_.size(); i++) {
       delete sockets_[i];
     }
@@ -837,7 +843,9 @@ amdsmi_status_t AMDSmiSystem::cleanup() {
     amd::smi::nic::log::set_sink(nullptr);
     // The sockets own the devices. The GPU and CPU branches above already emptied sockets_, so
     // this frees them only for a NIC-only init; either way the set's pointers are now dangling.
+    for (auto* processor : ainic_processors_) release_handle(processor);
     ainic_processors_.clear();
+    for (auto* socket : sockets_) release_handle(socket);
     for (uint32_t i = 0; i < sockets_.size(); i++) {
       delete sockets_[i];
     }
@@ -851,13 +859,12 @@ amdsmi_status_t AMDSmiSystem::handle_to_socket(amdsmi_socket_handle socket_handl
   if (socket_handle == nullptr || socket == nullptr) {
     return AMDSMI_STATUS_INVAL;
   }
-  *socket = static_cast<AMDSmiSocket*>(socket_handle);
-
-  // double check handlers is here
-  if (std::find(sockets_.begin(), sockets_.end(), *socket) != sockets_.end()) {
-    return AMDSMI_STATUS_SUCCESS;
+  auto it = socket_by_handle_.find(reinterpret_cast<uintptr_t>(socket_handle));
+  if (it == socket_by_handle_.end()) {
+    return AMDSMI_STATUS_INVAL;
   }
-  return AMDSMI_STATUS_INVAL;
+  *socket = it->second;
+  return AMDSMI_STATUS_SUCCESS;
 }
 
 amdsmi_status_t AMDSmiSystem::handle_to_processor(amdsmi_processor_handle processor_handle,
@@ -865,17 +872,54 @@ amdsmi_status_t AMDSmiSystem::handle_to_processor(amdsmi_processor_handle proces
   if (processor_handle == nullptr || processor == nullptr) {
     return AMDSMI_STATUS_INVAL;
   }
-  *processor = static_cast<AMDSmiProcessor*>(processor_handle);
+  auto it = processor_by_handle_.find(reinterpret_cast<uintptr_t>(processor_handle));
+  if (it == processor_by_handle_.end()) {
+    return AMDSMI_STATUS_NOT_FOUND;
+  }
+  *processor = it->second;
+  return AMDSMI_STATUS_SUCCESS;
+}
 
-  // double check handlers is here
-  if (std::find(processors_.begin(), processors_.end(), *processor) != processors_.end()) {
-    return AMDSMI_STATUS_SUCCESS;
+amdsmi_socket_handle AMDSmiSystem::socket_to_handle(const AMDSmiSocket* socket) const {
+  auto it = handle_by_object_.find(socket);
+  return it == handle_by_object_.end() ? nullptr
+                                       : reinterpret_cast<amdsmi_socket_handle>(it->second);
+}
+
+amdsmi_processor_handle AMDSmiSystem::processor_to_handle(const AMDSmiProcessor* processor) const {
+  auto it = handle_by_object_.find(processor);
+  return it == handle_by_object_.end() ? nullptr
+                                       : reinterpret_cast<amdsmi_processor_handle>(it->second);
+}
+
+uintptr_t AMDSmiSystem::issue_handle(const void* object) {
+  auto [it, inserted] = handle_by_object_.try_emplace(object, next_handle_);
+  if (inserted) {
+    ++next_handle_;
   }
-  if (std::find(ainic_processors_.begin(), ainic_processors_.end(), *processor) !=
-      ainic_processors_.end()) {
-    return AMDSMI_STATUS_SUCCESS;
+  return it->second;
+}
+
+void AMDSmiSystem::release_handle(const void* object) {
+  auto it = handle_by_object_.find(object);
+  if (it == handle_by_object_.end()) {
+    return;
   }
-  return AMDSMI_STATUS_NOT_FOUND;
+  socket_by_handle_.erase(it->second);
+  processor_by_handle_.erase(it->second);
+  handle_by_object_.erase(it);
+}
+
+void AMDSmiSystem::issue_session_handles() {
+  for (auto* socket : sockets_) {
+    socket_by_handle_[issue_handle(socket)] = socket;
+  }
+  for (auto* processor : processors_) {
+    processor_by_handle_[issue_handle(processor)] = processor;
+  }
+  for (auto* processor : ainic_processors_) {
+    processor_by_handle_[issue_handle(processor)] = processor;
+  }
 }
 
 // See amd_smi_system.h; only testing::ScopedProcessorRegistration may call
@@ -896,10 +940,12 @@ std::set<AMDSmiProcessor*>& AMDSmiSystem::set_for_type_for_testing(amdsmi_proces
 
 void AMDSmiSystem::register_processor_for_testing(AMDSmiProcessor* processor) {
   set_for_type_for_testing(processor->get_processor_type()).insert(processor);
+  processor_by_handle_[issue_handle(processor)] = processor;
 }
 
 void AMDSmiSystem::unregister_processor_for_testing(AMDSmiProcessor* processor) {
   set_for_type_for_testing(processor->get_processor_type()).erase(processor);
+  release_handle(processor);
 }
 
 amdsmi_status_t AMDSmiSystem::gpu_index_to_handle(uint32_t gpu_index,
@@ -913,7 +959,7 @@ amdsmi_status_t AMDSmiSystem::gpu_index_to_handle(uint32_t gpu_index,
     amd::smi::AMDSmiGPUDevice* gpu_device = static_cast<amd::smi::AMDSmiGPUDevice*>(cur_device);
     uint32_t cur_gpu_index = gpu_device->get_gpu_id();
     if (gpu_index == cur_gpu_index) {
-      *processor_handle = cur_device;
+      *processor_handle = processor_to_handle(cur_device);
       return AMDSMI_STATUS_SUCCESS;
     }
   }
