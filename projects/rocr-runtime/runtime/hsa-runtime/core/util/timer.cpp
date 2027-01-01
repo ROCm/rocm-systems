@@ -42,6 +42,9 @@
 
 #include "core/util/timer.h"
 
+#include <atomic>
+#include <mutex>
+
 namespace rocr {
 namespace timer {
 
@@ -50,62 +53,101 @@ accurate_clock::init::init() {
   accurate_clock::period_ns = 1e9 / double(freq);
 }
 
-// Calibrates the fast clock using the accurate clock.
-fast_clock::init::init() {
-  typedef accurate_clock clock;
-  clock::duration delay(std::chrono::milliseconds(1));
+namespace {
 
-  // calibrate clock
-  fast_clock::raw_rep min = 0;
-  clock::duration elapsed;
+// One reading of the fast clock, bracketed by two readings of the accurate
+// clock.
+struct ClockSample {
+  double seconds;           // accurate clock at the middle of the bracket
+  fast_clock::raw_rep raw;  // fast clock
+  double width;             // time between the two accurate readings, in seconds
+};
 
-  do {
-    elapsed = clock::duration::max();
-
-    for (int t = 0; t < 10; t++) {
-      fast_clock::raw_rep r1, r2;
-      clock::time_point t0, t1, t2, t3;
-
-      t0 = clock::now();
-      std::atomic_signal_fence(std::memory_order_acq_rel);
-      r1 = fast_clock::raw_now();
-      std::atomic_signal_fence(std::memory_order_acq_rel);
-      t1 = clock::now();
-      std::atomic_signal_fence(std::memory_order_acq_rel);
-
-      do {
-        t2 = clock::now();
-      } while (t2 - t1 < delay);
-
-      std::atomic_signal_fence(std::memory_order_acq_rel);
-      r2 = fast_clock::raw_now();
-      std::atomic_signal_fence(std::memory_order_acq_rel);
-      t3 = clock::now();
-
-      // If elapsed time is shorter than last recorded time and both the start
-      // and end times are confirmed correlated then record the clock readings.
-      // This protects against inaccuracy due to thread switching
-      if ((t3 - t1 < elapsed) && ((t1 - t0) * 10 < (t2 - t1)) &&
-          ((t3 - t2) * 10 < (t2 - t1))) {
-        elapsed = t3 - t1;
-        min = r2 - r1;
-      }
+// Takes a few bracketed readings and keeps the one with the narrowest bracket,
+// which is the one least disturbed by an interrupt or a thread switch.
+ClockSample TakeSample() {
+  const double accurate_period = 1.0 / double(os::AccurateClockFrequency());
+  ClockSample best = {0.0, 0, 1e30};
+  for (int i = 0; i < 5; i++) {
+    const uint64_t t0 = os::ReadAccurateClock();
+    std::atomic_signal_fence(std::memory_order_acq_rel);
+    const fast_clock::raw_rep r = fast_clock::raw_now();
+    std::atomic_signal_fence(std::memory_order_acq_rel);
+    const uint64_t t1 = os::ReadAccurateClock();
+    const double width = double(t1 - t0) * accurate_period;
+    if (width < best.width) {
+      best.seconds = (double(t0) + double(t1 - t0) * 0.5) * accurate_period;
+      best.raw = r;
+      best.width = width;
     }
-    delay += delay;
-  } while (min < 1000);
+  }
+  return best;
+}
 
-  fast_clock::freq = double(min) / duration_in_seconds(elapsed);
-  fast_clock::period_ps = 1e12 / fast_clock::freq;
-  // printf("Timer setup took %f ms\n", duration_in_seconds(elapsed)*1000.0f);
-  // printf("Fast clock frequency: %f MHz\n", double(fast_clock::freq)/1e6);
+std::mutex calibration_lock;
+
+// Shortest interval the fast clock is measured over.
+constexpr double kMinWindowSeconds = 1e-3;
+
+// A measurement is accepted when the brackets at its two ends are together no
+// wider than this fraction of the interval between them. Where the fast clock
+// was read inside each bracket is unknown, so this bounds the relative error
+// of the measured period.
+constexpr double kMaxRelativeError = 1e-3;
+
+// Fewest fast clock ticks an accepted interval may span.
+constexpr fast_clock::raw_rep kMinTicks = 1000;
+
+}  // namespace
+
+// Measures the fast clock's tick period against the accurate clock by spinning
+// for a short interval, and records it. Runs once, in the first thread that
+// needs the period; a thread that needs it meanwhile waits for the result.
+//
+// The whole measurement is made here, in one go. A measurement spread from an
+// earlier point (library load, say) to the first use would cost no spinning,
+// but that span can include a system suspend, during which the accurate clock
+// stops and the fast clock may not.
+double fast_clock::calibrate() {
+  std::lock_guard<std::mutex> guard(calibration_lock);
+  double period = period_ps.load(std::memory_order_relaxed);
+  if (period != 0.0) return period;
+
+  double window = kMinWindowSeconds;
+  for (;;) {
+    const ClockSample begin = TakeSample();
+    ClockSample end;
+    do {
+      end = TakeSample();
+    } while (end.seconds - begin.seconds < window);
+
+    const double elapsed = end.seconds - begin.seconds;
+    if ((end.raw > begin.raw) && (end.raw - begin.raw >= kMinTicks) &&
+        (begin.width + end.width <= elapsed * kMaxRelativeError)) {
+      period = 1e12 * elapsed / double(end.raw - begin.raw);
+      break;
+    }
+
+    // A reading was disturbed or the fast clock is too coarse for this
+    // interval: measure again over a longer one.
+    window += window;
+  }
+
+  period_ps.store(period, std::memory_order_relaxed);
+  return period;
 }
 
 double accurate_clock::period_ns;
 accurate_clock::raw_frequency accurate_clock::freq;
 accurate_clock::init accurate_clock::accurate_clock_init;
 
-double fast_clock::period_ps;
-fast_clock::raw_frequency fast_clock::freq;
-fast_clock::init fast_clock::fast_clock_init;
+#if defined(__x86_64__) || defined(_M_X64)
+// Zero until calibrate() has measured it.
+std::atomic<double> fast_clock::period_ps(0.0);
+#else
+// raw_now() counts nanoseconds here, so the period is known and nothing is
+// measured.
+std::atomic<double> fast_clock::period_ps(1000.0);
+#endif
 }   //  namespace timer
 }   //  namespace rocr
