@@ -13,6 +13,9 @@ Functional:
 2. Create graph, Add Graph nodes and clones the graph. Add Host node to the cloned graph, update
    hostNode params using hipGraphExecHostNodeSetParams API and validate the result
 
+3. Update the exec host node while an earlier launch of the same exec is still in flight, and
+   verify the in-flight launch keeps the function and userData it was submitted with.
+
 Negative:
 
 1) Pass hGraphExec as nullptr and verify api doesn't crash, returns error code.
@@ -26,6 +29,9 @@ Negative:
 
 #include <hip_test_checkers.hh>
 #include <hip_test_common.hh>
+#include <utils.hh>
+
+#include <atomic>
 
 #define SIZE 1024
 
@@ -255,4 +261,92 @@ HIP_TEST_CASE(Unit_hipGraphExecHostNodeSetParams_BasicFunc) {
   HIP_CHECK(hipGraphExecDestroy(graphExec));
   HIP_CHECK(hipGraphDestroy(graph));
   HIP_CHECK(hipStreamDestroy(streamForGraph));
+}
+
+namespace {
+std::atomic<int> g_inflight_calls{0};
+int g_inflight_data[2];  // value behind userData, per call
+int g_inflight_fn[2];    // which callback ran: 1 = first, 2 = second
+
+void InFlightRecord(void* userData, int which) {
+  const int i = g_inflight_calls.fetch_add(1);
+  if (i < 2) {
+    g_inflight_data[i] = *reinterpret_cast<int*>(userData);
+    g_inflight_fn[i] = which;
+  }
+}
+void InFlightCallbackFirst(void* userData) { InFlightRecord(userData, 1); }
+void InFlightCallbackSecond(void* userData) { InFlightRecord(userData, 2); }
+}  // namespace
+
+/*
+This test case verifies that updating the exec host node while an earlier launch is still in
+flight leaves that launch running the function and userData it was submitted with, and that
+only the next launch picks up the update. A kernel node gates the graph on a host flag, so
+the first launch is held with its host node pending without relying on timing.
+*/
+HIP_TEST_CASE(Unit_hipGraphExecHostNodeSetParams_InFlightLaunchKeepsItsParams) {
+  g_inflight_calls.store(0);
+  g_inflight_data[0] = g_inflight_data[1] = -1;
+  g_inflight_fn[0] = g_inflight_fn[1] = -1;
+
+  int* release = nullptr;
+  HIP_CHECK(hipHostMalloc(&release, sizeof(int)));
+  *release = 0;
+
+  hipStream_t stream = nullptr;
+  hipGraph_t graph = nullptr;
+  hipGraphExec_t exec = nullptr;
+  hipGraphNode_t gate_node = nullptr;
+  hipGraphNode_t host_node = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream));
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+
+  // Gate kernel: spins until the host releases it, with a watchdog so a test that throws
+  // before the release fails instead of hanging the GPU.
+  constexpr int kWatchdogSeconds = 10;
+  long long timeout_ticks = static_cast<long long>(kWatchdogSeconds) * 1000000 * SpinTicksPerUs();
+  void* gate_args[] = {&release, &timeout_ticks};
+  hipKernelNodeParams gate_params{};
+  gate_params.func = reinterpret_cast<void*>(WaitForHostReleaseWithTimeout);
+  gate_params.gridDim = dim3(1);
+  gate_params.blockDim = dim3(1);
+  gate_params.kernelParams = gate_args;
+  HIP_CHECK(hipGraphAddKernelNode(&gate_node, graph, nullptr, 0, &gate_params));
+
+  int first_value = 1;
+  int second_value = 2;
+  hipHostNodeParams host_params = {InFlightCallbackFirst, &first_value};
+  HIP_CHECK(hipGraphAddHostNode(&host_node, graph, &gate_node, 1, &host_params));
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+
+  // Launch 1 is submitted and then held at the gate, with its host node still pending.
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+
+  // Both halves change, so the update covers userData and fn.
+  hipHostNodeParams updated_params = {InFlightCallbackSecond, &second_value};
+  const hipError_t set_params = hipGraphExecHostNodeSetParams(exec, host_node, &updated_params);
+  const hipError_t query = hipStreamQuery(stream);
+
+  // Release before anything that can throw, or the cleanup below waits on the gate forever.
+  *release = 1;
+  HIP_CHECK(set_params);
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  const int calls = g_inflight_calls.load();
+  INFO("calls=" << calls << " data=[" << g_inflight_data[0] << ", " << g_inflight_data[1] << "]"
+                << " fn=[" << g_inflight_fn[0] << ", " << g_inflight_fn[1] << "]");
+  // Confirms launch 1 really was still in flight when the exec was updated.
+  REQUIRE(query == hipErrorNotReady);
+  REQUIRE(calls == 2);
+  REQUIRE(g_inflight_data[0] == first_value);   // launch 1 keeps the userData it was given
+  REQUIRE(g_inflight_fn[0] == 1);               // ...and the function it was given
+  REQUIRE(g_inflight_data[1] == second_value);  // launch 2 picks up the update
+  REQUIRE(g_inflight_fn[1] == 2);
+
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipHostFree(release));
 }
