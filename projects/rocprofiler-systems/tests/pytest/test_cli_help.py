@@ -296,7 +296,6 @@ HELP_CASES = [
             r"--sampling-allocator-size",
             r"--kokkosp-name-length-max",
             r"--kokkosp-prefix",
-            r"--ci",
         ],
         id="topic_debug",
     ),
