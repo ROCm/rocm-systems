@@ -25,6 +25,7 @@ set(AMD_TEST_SRC
     stdheaders.cc
     hiprtc_MathConstants_HeaderTst.cc
     hiprtc_VectorTypes_HeaderTst.cc
+    hiprtc_TdmDescriptor.cc
     hiprtc_MathFunctions_HeaderTst.cc
     hiprtc_fp16_HeaderTst.cc
     hiprtc_TextureTypes_HeaderTst.cc
