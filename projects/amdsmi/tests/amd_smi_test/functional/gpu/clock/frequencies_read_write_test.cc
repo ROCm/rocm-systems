@@ -54,13 +54,18 @@ void TestFrequenciesReadWrite::Close() {
 
 // Number of writable DPM labels. The deep-sleep pseudo-level ('S') is listed in
 // the table but has no settable numeric label, so it is excluded.
+// A two-level clock shows its current frequency as a middle row, the same shape
+// as level 1 of a real three-level clock, so that shape counts as two levels.
 static uint32_t settable_level_count(const amdsmi_frequencies_t& f) {
+  if (f.num_supported == 3 && f.current == 1) {
+    return 2;
+  }
   return (f.has_deep_sleep && f.num_supported > 0) ? f.num_supported - 1 : f.num_supported;
 }
 
 // The subset of a requested set-mask that can actually take effect: the bits
-// within the settable label range [0, settable_level_count). amd-smi (and the
-// driver) drop bits above that, so they never apply.
+// within the settable label range [0, settable_level_count). Bits above that
+// are dropped by amd-smi or refused by the driver, so they never apply.
 static uint64_t effective_level_mask(uint64_t requested_mask, const amdsmi_frequencies_t& f) {
   uint32_t settable = settable_level_count(f);
   uint64_t in_range = (settable >= 64) ? ~0ULL : ((1ULL << settable) - 1);
@@ -335,8 +340,11 @@ void TestFrequenciesReadWrite::Run(void) {
           std::cout << "Resetting mask to all frequencies." << std::endl;
         }
 
-        freq_bitmask = 0xFFFFFFFF;
-        set_api = set_api_str("0xFFFFFFFF");
+        // All ones would let the library name the top row of a two-level clock,
+        // so name the settable levels plus the last level bit, which the library
+        // has to drop.
+        freq_bitmask = effective_level_mask(~0ULL, f) | (1ULL << (AMDSMI_MAX_NUM_FREQUENCIES - 1));
+        set_api = set_api_str("0b" + to_bit_string(freq_bitmask));
         DISPLAY_AMDSMI_API(set_api, gpu_tag_str(true), VERB(STANDARD));
         ret = amdsmi_set_clk_freq(processor_handles_[dv_ind], amdsmi_clk, freq_bitmask);
         DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS,
