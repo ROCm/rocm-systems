@@ -68,7 +68,9 @@ __global__ void instrumented_kernel(HipTest::CuMaskDeviceView view) {
 
 // =================================================================================================
 HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_SingleBitExecution) {
-  HIP_SKIP_TEST("Disabled pending investigation of out-of-mask execution on gfx1250");
+  if (HT_LINUX) {
+    HIP_SKIP_TEST("Disabled pending investigation of out-of-mask execution on gfx1250");
+  }
   check_mask(range_mask(unit_count(1), 0, 1));
 }
 
@@ -86,11 +88,19 @@ HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_QuarterMaskExecution) {
 
 // =================================================================================================
 HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_SparseMaskExecution) {
-  HIP_SKIP_TEST("Disabled pending investigation of out-of-mask execution on gfx1250");
-  // Bits 31 and 32 straddle the boundary between adjacent HIP mask words.
-  auto mask = range_mask(unit_count(33), 0, 1);
-  HipTest::CuMask::set_bit(mask, 31);
-  HipTest::CuMask::set_bit(mask, 32);
+  if (HT_LINUX) {
+    HIP_SKIP_TEST("Disabled pending investigation of out-of-mask execution on gfx1250");
+  }
+  const auto count = unit_count(4);
+  auto mask = range_mask(count, 0, 1);
+  if (count > 32) {
+    // Exercise both sides of the word boundary.
+    HipTest::CuMask::set_bit(mask, 31);
+    HipTest::CuMask::set_bit(mask, 32);
+  } else {
+    HipTest::CuMask::set_bit(mask, (count - 1) / 2);
+    HipTest::CuMask::set_bit(mask, count - 1);
+  }
   check_mask(mask);
 }
 
