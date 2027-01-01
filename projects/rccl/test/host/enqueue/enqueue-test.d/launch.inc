@@ -498,10 +498,16 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithoutStreamOrdering_WaitsOnAndRec
     }
     return hipSuccess;
   });
-  ScopedHook wait(g_hipStreamWaitEvent, [](hipStream_t stream, hipEvent_t event, unsigned int flags) {
-    EXPECT_EQ(kAddonStream, stream);
+  // The wait is a graph node, not a capture-time external stream wait: the latter corrupts a capture
+  // whose frontier is not empty.
+  ScopedHook wait(g_ncclCudaGraphWaitEvent, [](struct ncclCudaGraph graph, hipEvent_t event, hipStream_t stream) {
+    EXPECT_EQ(kAddonGraphId, graph.graphId);
     EXPECT_EQ(kAddonSerialEvent, event);
-    EXPECT_EQ(static_cast<unsigned int>(hipEventWaitExternal), flags);
+    EXPECT_EQ(kAddonStream, stream);
+    return ncclSuccess;
+  });
+  ScopedHook streamWait(g_hipStreamWaitEvent, [](hipStream_t, hipEvent_t, unsigned int) {
+    ADD_FAILURE() << "captured serialEvent wait went through hipStreamWaitEvent";
     return hipSuccess;
   });
   ScopedHook graphRecord(g_ncclCudaGraphRecordEvent, [](struct ncclCudaGraph graph, hipEvent_t event, hipStream_t stream) {
@@ -757,6 +763,11 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_CapturedWithoutStreamOrdering
   });
   ScopedHook graphRecord(g_ncclCudaGraphRecordEvent,
                          [](struct ncclCudaGraph, hipEvent_t, hipStream_t) { return ncclSuccess; });
+  // The serialEvent wait is captured as a graph node; the launchOrder waits stay stream waits.
+  ScopedHook graphWait(g_ncclCudaGraphWaitEvent, [&](struct ncclCudaGraph, hipEvent_t event, hipStream_t stream) {
+    waits.push_back(std::string(AddonStreamName(stream)) + "<-" + AddonEventName(event));
+    return ncclSuccess;
+  });
   ScopedHook waitStream(g_ncclStreamWaitStream, [&](hipStream_t waiter, hipStream_t waited, hipEvent_t) {
     waits.push_back(std::string(AddonStreamName(waiter)) + "<-" + AddonStreamName(waited));
     return ncclSuccess;
