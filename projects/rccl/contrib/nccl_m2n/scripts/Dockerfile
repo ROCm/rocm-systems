@@ -40,8 +40,9 @@ RUN R=/opt/venv/lib/python3.12/site-packages/_rocm_sdk_devel \
 # the RCCL nccl4py port and needs libcuda.so.1. setuptools < 82 for torch; hip-python dlopens an unversioned
 # libamdhip64.so, which torch's _rocm_sdk_core lacks (py_env.sh puts /opt/hipdev on LD_LIBRARY_PATH).
 # Workaround: drop /opt/hipdev once hip-python loads libamdhip64.so.7 or TheRock ships the unversioned link.
+ARG HIP_PYTHON_VERSION=7.2.2.562.43
 RUN /opt/venv/bin/python -m pip uninstall -y cuda-python cuda-bindings cuda-core cuda-pathfinder \
- && /opt/venv/bin/python -m pip install --no-cache-dir mpi4py hip-python==7.2.2.562.43 'setuptools>=80,<82' \
+ && /opt/venv/bin/python -m pip install --no-cache-dir mpi4py "hip-python==${HIP_PYTHON_VERSION}" 'setuptools>=80,<82' \
       'setuptools-scm>=10.2,<11' 'Cython>=3.1' auditwheel \
  && mkdir -p /opt/hipdev \
  && ln -sf /opt/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib/libamdhip64.so.7 /opt/hipdev/libamdhip64.so
