@@ -931,6 +931,30 @@ TEST(FieldValues, AListedPartitionWithoutPartitionMetricsReadsItsOwnRow) {
   }
 }
 
+// In a container given only partition 1 of a DPX GPU, that partition is instance g0.0 and counts as
+// one GPU. It reads its own memory, and never the clock or activity of the hidden partition 0.
+TEST(FieldValues, ASecondaryPartitionAloneNeverReadsTheFirstPartitionsShare) {
+  with_fake(
+      {{"RDC_FAKE_GPUS", "1"},
+       {"RDC_FAKE_PARTITIONS", "2"},
+       {"RDC_FAKE_LISTED", "1"},
+       {"RDC_FAKE_LISTED_FROM", "1"},
+       {"RDC_FAKE_XCP_STATS", "partition"},
+       {"RDC_FAKE_XCC_BUSY", "40,41,40,41"},
+       {"RDC_FAKE_VCN_BUSY", "30,30,20,20"},
+       {"RDC_FAKE_FAIL", "amdsmi_get_gpu_partition_metrics_info=AMDSMI_STATUS_NOT_SUPPORTED"}},
+      [](RdcMetricFetcherImpl& fetcher) {
+        EXPECT_EQ(read_field(fetcher, 0, RDC_FI_GPU_PARTITION_COUNT), value_of(1));
+        for (rdc_field_t field : {RDC_FI_GPU_CLOCK, RDC_FI_GPU_UTIL, RDC_FI_GPU_MM_DEC_UTIL}) {
+          EXPECT_EQ(read_field(fetcher, partition(0, 0), field), none(RDC_ST_UNKNOWN_ERROR))
+              << "field " << field;
+        }
+        const Read memory = read_field(fetcher, 0, RDC_FI_GPU_MEMORY_TOTAL);
+        EXPECT_EQ(memory.status, RDC_ST_OK);
+        EXPECT_EQ(read_field(fetcher, partition(0, 0), RDC_FI_GPU_MEMORY_TOTAL), memory);
+      });
+}
+
 // The GPUs rdc_device_get_all() lists read as before, whatever the whole GPU's xcp_stats hold: a
 // listed partition of a split GPU its GPU_UTIL from its own partition metrics, an unsplit GPU
 // from amdsmi_get_gpu_activity(), and both their MM_DEC_UTIL from amdsmi_get_utilization_count(),

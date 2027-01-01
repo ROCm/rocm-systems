@@ -40,6 +40,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
 
+- **Fixed a secondary partition reporting its partition mode and process isolation as `N/A`**.  
+  - A secondary partition, such as the only partition given to a container, now reports the compute and memory partition mode and the memory partition capabilities of its GPU, and its own process isolation setting, in the partition getters, `amd-smi`, `amd-smi partition --current`/`--memory` and `amd-smi static --partition --process-isolation`. `amd-smi partition --accelerator` (except the GPU and partition IDs) and `COMPUTE_PARTITION_MEM_ALLOC_MODE` in `amd-smi static --partition` still show `N/A` there, and `amd-smi set --process-isolation` now reports a setting that the partition already has instead of failing.
+
+- **Fixed the CPX partition count without readable GPU metrics**.  
+  - `amdsmi_get_gpu_accelerator_partition_profile()` now reports `num_partitions` of a CPX GPU or partition whose GPU metrics cannot be read, such as a secondary partition. A count it cannot find stays `0xFFFFFFFF`, which `amdsmi_accelerator_partition_profile_t` now documents; the binary ABI is unchanged.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added

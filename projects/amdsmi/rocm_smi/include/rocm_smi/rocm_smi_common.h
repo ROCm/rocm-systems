@@ -11,6 +11,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "amd_smi/impl/amd_smi_test_overrides.h"
+
 #define CHECK_DV_IND_RANGE                                   \
   amd::smi::RocmSMI& smi = amd::smi::RocmSMI::getInstance(); \
   if (dv_ind >= smi.devices().size()) {                      \
@@ -30,9 +32,9 @@
   }                                                                             \
   kfd_node = smi.kfd_node_map()[dev->kfd_gpu_id()];
 
-#define REQUIRE_ROOT_ACCESS                      \
-  if (amd::smi::RocmSMI::getInstance().euid()) { \
-    return RSMI_STATUS_PERMISSION;               \
+#define REQUIRE_ROOT_ACCESS                                                             \
+  if (amd::smi::RocmSMI::getInstance().euid() && !amd::smi::test_hooks::AssumeRoot()) { \
+    return RSMI_STATUS_PERMISSION;                                                      \
   }
 
 #define DEVICE_MUTEX                                                                           \
@@ -51,10 +53,15 @@
  * subvariants (e.g. monitors/sensors) are supported.
  */
 // This macro assumes dev already available
-#define CHK_API_SUPPORT_ONLY(RT_PTR, VR, SUB_VR)                                         \
+#define CHK_API_SUPPORT_ONLY(RT_PTR, VR, SUB_VR) \
+  CHK_API_SUPPORT_GPU_FILES((RT_PTR), (VR), (SUB_VR), false)
+
+// For a getter that reads a secondary compute partition's partition attributes from its GPU when
+// GPU_FILES is set (see Device::readDevInfo()).
+#define CHK_API_SUPPORT_GPU_FILES(RT_PTR, VR, SUB_VR, GPU_FILES)                         \
   if ((RT_PTR) == nullptr) {                                                             \
     try {                                                                                \
-      if (!dev->DeviceAPISupported(__FUNCTION__, (VR), (SUB_VR))) {                      \
+      if (!dev->DeviceAPISupported(__FUNCTION__, (VR), (SUB_VR), (GPU_FILES))) {         \
         return RSMI_STATUS_NOT_SUPPORTED;                                                \
       }                                                                                  \
       return RSMI_STATUS_INVALID_ARGS;                                                   \

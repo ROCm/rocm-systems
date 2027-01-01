@@ -30,6 +30,8 @@ class AMDSmiProcessor;
 namespace amd::smi::test_hooks {
 void SetSysfsDrmRoot(const std::string& root);
 void SetKfdNodesPathRoot(const std::string& root);
+void SetSysfsPciDevicesRoot(const std::string& root);
+void SetAssumeRoot(bool assume);
 void SetAppTmpDir(const std::string& dir);
 void SetProcRoot(const std::string& root);
 }  // namespace amd::smi::test_hooks

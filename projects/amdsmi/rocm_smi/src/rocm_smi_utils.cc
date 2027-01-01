@@ -1207,7 +1207,7 @@ bool is_sudo_user() {
   bool isRunningWithSudo = false;
   auto myUID = getuid();
   auto myPrivledges = geteuid();
-  if ((myUID == myPrivledges) && (myPrivledges == 0)) {
+  if (test_hooks::AssumeRoot() || ((myUID == myPrivledges) && (myPrivledges == 0))) {
     isRunningWithSudo = true;
   }
   ss << __PRETTY_FUNCTION__
