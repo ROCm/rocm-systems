@@ -19,6 +19,8 @@
 #include <memory>
 #include <sched.h>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <vector>
 
 #ifdef MPI_TESTS_ENABLED
@@ -528,6 +530,96 @@ TEST_F(RevokeMPITest, IncompleteCollective_Revoke_Shrink_Collective)
 
     // Barrier before child destruction ensures all participating ranks
     // complete their operations before any rank starts destroying
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    if(!isExcluded)
+    {
+        ASSERT_EQ(ncclSuccess, ncclCommDestroy(child));
+    }
+
+    MPI_Barrier(MPI_COMM_WORLD);
+}
+
+// ncclCommShrink(NCCL_SHRINK_ABORT) must return while an AllReduce that the excluded ranks never join is in flight.
+TEST_F(RevokeMPITest, IncompleteCollective_ShrinkAbort_Collective)
+{
+    SKIP_UNLESS_MPI_PREREQS(4,
+                                          kNoProcessLimit,
+                                          kNoPowerOfTwoRequired,
+                                          1,
+                                          kNoNodeLimit);
+
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+
+    ncclComm_t  parent     = getActiveCommunicator();
+    hipStream_t stream     = getActiveStream();
+    int         rank       = MPIEnvironment::world_rank;
+    int         world_size = MPIEnvironment::world_size;
+
+    std::vector<int> excludeList;
+    bool             isExcluded;
+    computeSymmetricExclude(rank, world_size, excludeList, isExcluded);
+    if(static_cast<int>(excludeList.size()) == world_size)
+        GTEST_SKIP() << "every rank is the last one on its node (one rank per node): no rank would survive the shrink";
+
+    constexpr size_t kCount = 4096;
+    float* send_buf = nullptr;
+    float* recv_buf = nullptr;
+    HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&send_buf, kCount * sizeof(float)));
+    HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&recv_buf, kCount * sizeof(float)));
+    auto send_guard = makeScopeGuard([&]() { if(send_buf) (void)hipFree(send_buf); });
+    auto recv_guard = makeScopeGuard([&]() { if(recv_buf) (void)hipFree(recv_buf); });
+
+    std::vector<float> host(kCount, 1.0f);
+    HIP_TEST_CHECK_GTEST_FAIL(
+        hipMemcpy(send_buf, host.data(), kCount * sizeof(float), hipMemcpyHostToDevice));
+    HIP_TEST_CHECK_GTEST_FAIL(zeroInitializeBuffer<float>(recv_buf, kCount));
+
+    if(!isExcluded)
+    {
+        ASSERT_EQ(ncclSuccess,
+                  ncclAllReduce(send_buf, recv_buf, kCount, ncclFloat, ncclSum, parent, stream));
+    }
+
+    MPI_Barrier(MPI_COMM_WORLD);
+    // Let the kernels start and spin on the missing peers before the abort.
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+
+    ncclComm_t child = NCCL_COMM_NULL;
+    if(!isExcluded)
+    {
+        // A hang here ends the process through SIGALRM, so the run fails instead of stalling forever.
+        alarm(120);
+        ncclResult_t res = ncclCommShrink(parent, excludeList.data(), excludeList.size(),
+                                          &child, nullptr, NCCL_SHRINK_ABORT);
+        alarm(0);
+        ASSERT_EQ(ncclSuccess, res);
+        ASSERT_NE(child, nullptr);
+        // The aborted parent kernel has left, so the stream drains.
+        HIP_TEST_CHECK_GTEST_FAIL(hipStreamSynchronize(stream));
+    }
+
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    if(!isExcluded)
+    {
+        HIP_TEST_CHECK_GTEST_FAIL(zeroInitializeBuffer<float>(recv_buf, kCount));
+        ASSERT_EQ(ncclSuccess,
+                  ncclAllReduce(send_buf, recv_buf, kCount, ncclFloat, ncclSum, child, stream));
+        HIP_TEST_CHECK_GTEST_FAIL(hipStreamSynchronize(stream));
+
+        std::vector<float> result(kCount, 0.0f);
+        HIP_TEST_CHECK_GTEST_FAIL(
+            hipMemcpy(result.data(), recv_buf, kCount * sizeof(float), hipMemcpyDeviceToHost));
+        const float expected = static_cast<float>(world_size - static_cast<int>(excludeList.size()));
+        size_t      wrong    = 0;
+        for(float v : result)
+        {
+            if(v != expected) ++wrong;
+        }
+        EXPECT_EQ(0u, wrong) << "child AllReduce must sum over the " << expected << " surviving ranks";
+    }
+
     MPI_Barrier(MPI_COMM_WORLD);
 
     if(!isExcluded)
