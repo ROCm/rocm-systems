@@ -4,7 +4,7 @@
 
 set(ROCPROFILER_EXPERIMENTAL_HEADER_FILES
     counters.h kernel_replay.h range_replay.h registration.h synchronize_contexts.h
-    thread_trace.h spm.h)
+    thread_trace.h spm.h code_object_notify.h)
 
 install(
     FILES ${ROCPROFILER_EXPERIMENTAL_HEADER_FILES}
