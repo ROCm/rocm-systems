@@ -2021,10 +2021,12 @@ constexpr uint32_t RJ_INTERNAL_ARITH_CLASS_POS_INF = 1U << 9;
 // Supports loose and bit-exact semantics, independently of denormal
 // controls and guest IEEE mode. CLAMP is accepted and ignored.
 // Host FP controls are never changed; arithmetic may raise sticky host flags.
-// Ordinary RDNA CLASS and the supported DPP forms select the _gfx12 raw-bit classifier.
-// GFX10 SDWA selects the _sdwa_*_gfx10 entry points above. CMP_CLASS and CMPX_CLASS
-// preserve all sticky causes, including for signaling NaNs. CDNA selects the unsuffixed
-// classifier and retains its explicit reporting refusal.
+// Ordinary RDNA and gfx942/gfx950 CLASS/CMPX_CLASS (including gfx942 V_CMP_CLASS_F16/F32 SDWA;
+// unmeasured gfx950 SDWA/CLAMP and gfx942 V_CMPX_CLASS SDWA are gated by the VM in mode 3) and the
+// supported RDNA DPP forms select the _gfx12 raw-bit classifier. GFX10 SDWA selects the
+// _sdwa_*_gfx10 entry points above. CMP_CLASS and CMPX_CLASS preserve all sticky causes, including
+// for signaling NaNs. Older CDNA (gfx908/gfx90a) and gfx1250 select the unsuffixed classifier and
+// retain its explicit reporting refusal.
 int rj_internal_arith_v_cmp_class_f16_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, const uint32_t *b);

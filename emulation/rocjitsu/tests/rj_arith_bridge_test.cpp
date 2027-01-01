@@ -524,10 +524,10 @@ TEST(ArithBridgeTest, Binary32Dx10Clamp) {
   }
 }
 
-// MI300A and MI350X legacy MIN/MAX return the first of two NaNs, quiet or signaling, in either
-// order. With IEEE=1 the first signaling operand wins, quieted. VOP2, SDWA (DWORD selectors) and
-// VOP3 all agree; SDWA runs through the separate modifier path. Both GPUs give identical bits.
-// The entries model no CDNA FP status, so bit_exact_strict_with_fp_status is rejected before
+// MI300A/MI300X and MI350X legacy MIN/MAX return the first of two NaNs, quiet or signaling, in
+// either order. With IEEE=1 the first signaling operand wins, quieted. VOP2, SDWA (DWORD selectors)
+// and VOP3 all agree; SDWA runs through the separate modifier path. Non-DPP/non-SDWA forms report
+// DX10_CLAMP-gated TRAPSTS in bit_exact_strict_with_fp_status, while SDWA rejects mode 3 before
 // writeback.
 TEST(ArithBridgeTest, Cdna3And4LegacySelectionReturnsFirstNan) {
   // {a, b, IEEE=0 result, IEEE=1 result}, in FP32 bits; FP64 widens the class and payload.
@@ -595,26 +595,29 @@ TEST(ArithBridgeTest, Cdna3And4LegacySelectionReturnsFirstNan) {
             }
             auto instruction = fixture.decoder->decode_window(words);
             ASSERT_TRUE(instruction.succeeded());
+            const bool rejected = status && form == Form::Sdwa;
             EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                           .succeeded(),
-                      !status);
-            if (status) {
+                      !rejected);
+            if (rejected) {
               EXPECT_EQ(fixture.wave->instruction_execution_error(),
                         InstructionExecutionError::UnsupportedOperandValue);
               EXPECT_EQ(fixture.wave->trapsts(), 0U);
+            } else if (status) {
+              EXPECT_EQ(fixture.wave->trapsts(), (mode & 0x100u) ? 0U : 1U);
             }
             for (unsigned lane = 0; lane < kPairs.size(); ++lane) {
               const uint32_t selected = kPairs[lane][ieee ? 3 : 2];
-              const uint64_t expected = status ? 0xa5a55a5aa5a55a5aULL
-                                        : f64  ? widen(selected)
-                                               : selected;
+              const uint64_t expected = rejected ? 0xa5a55a5aa5a55a5aULL
+                                        : f64    ? widen(selected)
+                                                 : selected;
               SCOPED_TRACE(testing::Message()
                            << "cdna3=" << cdna3 << " status=" << status << " max=" << maximum
                            << " form=" << int(form) << std::hex << " mode=0x" << mode
                            << " lane=" << lane);
               EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, lane), uint32_t(expected));
               EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 5, lane),
-                        f64 || status ? uint32_t(expected >> 32) : 0xa5a55a5aU);
+                        f64 || rejected ? uint32_t(expected >> 32) : 0xa5a55a5aU);
             }
           }
         }

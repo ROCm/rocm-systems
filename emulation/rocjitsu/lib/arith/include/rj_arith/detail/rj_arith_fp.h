@@ -1864,11 +1864,13 @@ int rj_internal_arith_v_fma_mixhi_f16_w64_gfx1250(uint64_t flags, uint64_t exec_
 // Packed MINIMUM/MAXIMUM deliberately preserve first-NaN payloads and denormal
 // results, matching gfx1201 observations rather than the old interpreter's
 // canonicalization/output flushing. This evidence is specific to gfx1201.
-// FP status. Reporting entries: GFX10/11 MIN/MAX F16/F32/F64 (unsuffixed) with the _gfx10
+// FP status. Reporting entries: GFX10/11 MIN/MAX F16/F32/F64 (unsuffixed, also used by gfx942 and
+// gfx950 F32/F64 MIN/MAX callers on their measured non-DPP/non-SDWA encodings) with the _gfx10
 // MIN3/MAX3/MED3/MINMAX/MAXMIN and PK_MIN/PK_MAX, gfx12 MIN_NUM/MAX_NUM/MINIMUM/MAXIMUM
-// F16/F32/F64 (unsuffixed) with the _gfx12 ternary and packed forms, and non-DPP _gfx950
-// MIN3/MAX3/MED3 F16/F32 (with OMOD clear or OMOD_2/OMOD_HALF), _gfx950 MINIMUM3/MAXIMUM3 F32,
-// and _gfx950 PK_MIN/PK_MAX and PK_MINIMUM3/PK_MAXIMUM3 F16.
+// F16/F32/F64 (unsuffixed) with the _gfx12 ternary and packed forms, non-DPP/non-SDWA unpacked
+// _gfx950 MIN/MAX F16 (with OMOD clear or OMOD_2/OMOD_4), non-DPP _gfx950 MIN3/MAX3/MED3 F16/F32
+// (with OMOD clear or OMOD_2/OMOD_HALF), _gfx950 MINIMUM3/MAXIMUM3 F32, and _gfx950 PK_MIN/PK_MAX
+// and PK_MINIMUM3/PK_MAXIMUM3 F16.
 // They raise INVALID for a signaling NaN source. Binary forms raise INPUT_DENORM only when both
 // sources are finite and input denormals are not flushed, so a subnormal beside an infinity or
 // NaN raises none; ternary forms apply that rule per selection stage (MED3 requires all three
@@ -1876,12 +1878,14 @@ int rj_internal_arith_v_fma_mixhi_f16_w64_gfx1250(uint64_t flags, uint64_t exec_
 // first-pair INPUT_DENORM on C). gfx12 binary forms also raise OVERFLOW when OMOD scales the
 // selection past the largest finite value. Mode 3 requires status storage when EXEC is nonzero.
 // CLAMP suppresses causes for all reporting forms even when DX10_CLAMP_OFF is set; GFX10/11 and
-// _gfx950 also suppress them when DX10_CLAMP_OFF is clear, and GFX10/11 plus _gfx950
-// MIN3/MAX3/MED3 suppress them under OMOD (while _gfx950 MINIMUM3/MAXIMUM3 F32 ignore OMOD and
-// still report causes).
+// _gfx950 also suppress them when DX10_CLAMP_OFF is clear, and GFX10/11 plus _gfx950 unpacked F16
+// MIN/MAX and MIN3/MAX3/MED3 suppress them under accepted OMOD (while _gfx950 MINIMUM3/MAXIMUM3
+// F32 ignore OMOD and still report causes). CDNA3/CDNA4 VM callers reject target-uncaptured
+// DPP/SDWA/OMOD/CLAMP encodings before calling these shared entry points.
 // Numeric-only entries and controls: unsuffixed ternary and packed forms, _gfx942, _gfx1250,
-// unpacked _gfx950 F16 MIN/MAX, and _gfx950 ternary DPP or MIN3/MAX3/MED3 OMOD_4. Mode 3 returns
-// UNSUPPORTED_FP_STATUS. Modes 0–2 leave FP status unchanged.
+// unpacked _gfx950 F16 MIN/MAX with DPP/SDWA/OMOD_HALF, and _gfx950 ternary DPP or
+// MIN3/MAX3/MED3 OMOD_4. Mode 3 returns UNSUPPORTED_FP_STATUS. Modes 0–2 leave FP status
+// unchanged.
 // Binary F64 and packed forms reject DPP; the other forms route A with DPP8/DPP16.
 // Unpacked legacy v_min/v_max F16/F32, unsuffixed or gfx942, accept ALU_SDWA:
 // scale the rounded selection with inherited guest controls, then clamp. Byte
@@ -3270,10 +3274,12 @@ int rj_internal_arith_v_add_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             [[maybe_unused]] uint32_t *excp_flag_user);
 // Inherited CDNA legacy MIN/MAX (gfx908 and gfx90a callers) select B when both
 // sources are NaN, except that IEEE mode prioritizes and quiets signaling NaNs in
-// source order. gfx942 and gfx950 callers use the unsuffixed entries instead: MI300A
+// source order. gfx942 and gfx950 callers use the unsuffixed entries instead: MI300X/A
 // and MI350X select A for two NaNs under the same IEEE signaling-NaN rule. Other controls
-// match the unsuffixed legacy selection APIs. FP status reporting is unsupported; the
-// unsuffixed entries report RDNA status, so CDNA callers reject that mode themselves.
+// match the unsuffixed legacy selection APIs. FP status reporting is unsupported on these
+// _gfx942 entries; gfx942 and gfx950 callers pass mode 3 to the unsuffixed F32/F64 entries
+// on their measured non-DPP/non-SDWA encodings and reject target-uncaptured DPP/SDWA/OMOD/CLAMP
+// encodings before the call.
 int rj_internal_arith_v_min_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, const uint32_t *b, uint32_t *trapsts);
@@ -3312,9 +3318,9 @@ int rj_internal_arith_v_max_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Inherited CDNA ternary selection (_gfx942; gfx908 and gfx90a) uses second-NaN priority and
 // equates signed zeros when MED3 matches the largest source. CDNA3 and CDNA4 call _gfx950,
-// which uses first-NaN priority and orders -0.0 < +0.0 in MED3 (MI300A and MI350X), and
-// accumulates TRAPSTS input causes in mode 3 on CDNA4 (MI350X captures; CDNA3 rejects mode 3
-// in the VM). Other controls follow the binary selections.
+// which uses first-NaN priority and orders -0.0 < +0.0 in MED3 (MI300A/MI300X and MI350X) and
+// accumulates TRAPSTS input causes in mode 3 (MI300X and MI350X captures; unmeasured OMOD forms
+// are rejected in mode 3). Other controls follow the binary selections.
 int rj_internal_arith_v_min3_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                             uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             const uint32_t *c, uint32_t *trapsts);
@@ -3409,11 +3415,11 @@ int rj_internal_arith_v_med3_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, 
                                             uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             const uint32_t *c, uint32_t *trapsts);
 
-// Inherited CDNA legacy FP16 selection (_gfx942) prefers B when both operands are NaNs;
-// _gfx950 prefers A (MI300X and MI350X captures) and accumulates packed TRAPSTS input causes on
-// V_PK_MIN/MAX_F16 (MI350X captures). gfx950, and gfx942 unpacked MIN/MAX, call _gfx950; gfx942
-// packed MIN/MAX keep _gfx942. Ordinary forms select source/destination halves; packed forms
-// select both halves.
+// Inherited CDNA legacy FP16 selection (_gfx942; gfx908 and gfx90a) prefers B when both operands
+// are NaNs; _gfx950 prefers A and accumulates TRAPSTS input causes in mode 3 on both unpacked
+// V_MIN/MAX_F16 (non-DPP/non-SDWA, OMOD != div:2) and packed V_PK_MIN/MAX_F16 (MI300X and MI350X
+// captures). Both gfx942 and gfx950 call _gfx950 for unpacked and packed MIN/MAX_F16. Ordinary
+// forms select source/destination halves; packed forms select both halves.
 int rj_internal_arith_v_min_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, const uint32_t *b, uint32_t *trapsts);

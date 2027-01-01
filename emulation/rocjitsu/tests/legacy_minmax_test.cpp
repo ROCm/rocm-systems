@@ -8,6 +8,8 @@
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
@@ -141,8 +143,8 @@ TEST_P(StrictFpStatusLegacyMinMaxInstruction, StrictFpStatusAccumulatesCdna4Trap
   // MODE = 0x2f0: IEEE=1, DX10_CLAMP=0, FP32/FP16_64 denormals allowed.
   wave_->set_mode_raw(0x2f0u);
 
-  if (arch != rocjitsu::IsaFamily::Cdna4) {
-    // Pre-CDNA4 profiles keep ternary selection mode 3 gated before writeback.
+  if (arch != rocjitsu::IsaFamily::Cdna3 && arch != rocjitsu::IsaFamily::Cdna4) {
+    // CDNA1/CDNA2 profiles keep ternary selection mode 3 gated before writeback.
     put(0, 0x0001u);
     put(1, 0x3c00u);
     put(2, 0x4000u);
@@ -159,7 +161,7 @@ TEST_P(StrictFpStatusLegacyMinMaxInstruction, StrictFpStatusAccumulatesCdna4Trap
     return;
   }
 
-  // CDNA4 V_MIN3/MAX3/MED3_{F16,F32} accumulate MI350X-calibrated TRAPSTS causes.
+  // CDNA3 (MI300X) and CDNA4 (MI350X) V_MIN3/MAX3/MED3_{F16,F32} accumulate TRAPSTS causes.
   put(0, 0x0001u);
   put(1, 0x3c00u);
   put(2, 0x4000u);
@@ -190,6 +192,21 @@ TEST_P(StrictFpStatusLegacyMinMaxInstruction, StrictFpStatusAccumulatesCdna4Trap
   check(vop3(cdna4::kVMin3F16Vop3), 0xdead7e01u);
   EXPECT_EQ(wave_->trapsts(), 0x83u);
 
+  // With mul:2 (omod=1) on three distinct sNaN payloads, CDNA3 and CDNA4 select the first sNaN
+  // (0x7c01 unquieted) at IEEE=0, while at IEEE=1 stage 1 quiets 0x7c01 to 0x7e01 so stage 2
+  // prioritizes sNaN 0x7c03 -> 0x7e03; TRAPSTS stays suppressed in both modes.
+  put(0, 0x7c01u);
+  put(1, 0x7c02u);
+  put(2, 0x7c03u);
+  wave_->set_mode_raw(0x0f0u);
+  wave_->set_trapsts(0x80u);
+  check(vop3(cdna4::kVMin3F16Vop3, /*opsel=*/0, /*omod=*/1), 0xdead7c01u);
+  EXPECT_EQ(wave_->trapsts(), 0x80u);
+  wave_->set_mode_raw(0x2f0u);
+  wave_->set_trapsts(0x80u);
+  check(vop3(cdna4::kVMin3F16Vop3, /*opsel=*/0, /*omod=*/1), 0xdead7e03u);
+  EXPECT_EQ(wave_->trapsts(), 0x80u);
+
   put(0, 0x7f800001u);
   put(1, 0x00000001u);
   put(2, 0x3f800000u);
@@ -209,14 +226,16 @@ TEST_P(StrictFpStatusLegacyMinMaxInstruction, StrictFpStatusAccumulatesCdna4Trap
   check(vop3(cdna4::kVMin3F32Vop3), 0x7fc00001u);
   EXPECT_EQ(wave_->trapsts(), 0x83u);
 
-  // CDNA4 V_MINIMUM3_F32 ignores mul:2 (omod=1) for both result and TRAPSTS, and does not gate
-  // first-pair INPUT_DENORM on C.
-  put(0, 0xbf000000u);
-  put(1, 0x807fffffu);
-  put(2, 0xff800042u);
-  wave_->set_trapsts(0x80u);
-  check(vop3(cdna4::kVMinimum3F32Vop3, /*opsel=*/0, /*omod=*/1), 0xffc00042u);
-  EXPECT_EQ(wave_->trapsts(), 0x83u);
+  if (arch == rocjitsu::IsaFamily::Cdna4) {
+    // CDNA4 V_MINIMUM3_F32 ignores mul:2 (omod=1) for both result and TRAPSTS, and does not gate
+    // first-pair INPUT_DENORM on C.
+    put(0, 0xbf000000u);
+    put(1, 0x807fffffu);
+    put(2, 0xff800042u);
+    wave_->set_trapsts(0x80u);
+    check(vop3(cdna4::kVMinimum3F32Vop3, /*opsel=*/0, /*omod=*/1), 0xffc00042u);
+    EXPECT_EQ(wave_->trapsts(), 0x83u);
+  }
 
   // MED3 suppresses INPUT_DENORM whenever any input is NaN (0x01 on MI350X, unlike MIN3/MAX3 0x03);
   // with IEEE=1 (MODE=0x2f0), sNaN in src2 quiets directly.
@@ -234,13 +253,15 @@ TEST_P(StrictFpStatusLegacyMinMaxInstruction, StrictFpStatusAccumulatesCdna4Trap
   check(vop3(cdna4::kVMed3F32Vop3), 0x7fc00001u);
   EXPECT_EQ(wave_->trapsts(), 0x81u);
 
-  // Uncaptured mul:4 (omod=2) rejects mode 3 on CDNA4 MIN3/MAX3/MED3 without modifying destination
-  // or TRAPSTS, while propagating V_MINIMUM3_F32 still ignores mul:4.
+  // Uncaptured OMOD (div:2 omod=3 on CDNA3; mul:4 omod=2 on CDNA4) rejects mode 3 on
+  // MIN3/MAX3/MED3 without modifying destination or TRAPSTS, while CDNA4 propagating V_MINIMUM3_F32
+  // still ignores mul:4.
+  const uint32_t uncaptured_omod = arch == rocjitsu::IsaFamily::Cdna3 ? 3u : 2u;
   for (uint32_t op : {cdna4::kVMin3F32Vop3, cdna4::kVMax3F32Vop3, cdna4::kVMed3F32Vop3,
                       cdna4::kVMin3F16Vop3, cdna4::kVMax3F16Vop3, cdna4::kVMed3F16Vop3}) {
     put(4, 0xdeadbeefu);
     wave_->set_trapsts(0x80u);
-    auto words = vop3(op, /*opsel=*/0, /*omod=*/2);
+    auto words = vop3(op, /*opsel=*/0, uncaptured_omod);
     std::unique_ptr<Instruction> inst(decode_valid(*decoder_, words.data()));
     ASSERT_NE(inst, nullptr);
     EXPECT_TRUE(cu_->execute_instruction(inst.get(), *wave_).failed());
@@ -249,11 +270,13 @@ TEST_P(StrictFpStatusLegacyMinMaxInstruction, StrictFpStatusAccumulatesCdna4Trap
     EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0), 0xdeadbeefu);
     EXPECT_EQ(wave_->trapsts(), 0x80u);
   }
-  wave_->set_trapsts(0x80u);
-  check(vop3(cdna4::kVMinimum3F32Vop3, /*opsel=*/0, /*omod=*/2), 0x7fc00001u);
-  EXPECT_EQ(wave_->trapsts(), 0x83u);
+  if (arch == rocjitsu::IsaFamily::Cdna4) {
+    wave_->set_trapsts(0x80u);
+    check(vop3(cdna4::kVMinimum3F32Vop3, /*opsel=*/0, /*omod=*/2), 0x7fc00001u);
+    EXPECT_EQ(wave_->trapsts(), 0x83u);
+  }
 
-  // CDNA4 V_PK_MIN_F16 and V_PK_MINIMUM3_F16 accumulate per-half TRAPSTS causes.
+  // CDNA3 and CDNA4 V_PK_MIN_F16 accumulate per-half TRAPSTS causes.
   put(0, 0x7c010001u);
   put(1, 0x3c003c00u);
   put(2, 0x40004000u);
@@ -263,31 +286,158 @@ TEST_P(StrictFpStatusLegacyMinMaxInstruction, StrictFpStatusAccumulatesCdna4Trap
         0x7e010001u);
   EXPECT_EQ(wave_->trapsts(), 0x83u);
 
-  wave_->set_trapsts(0x80u);
-  check(cdna4::build_vop3p(
-            cdna4::kVPkMinimum3F16Vop3p,
-            {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3}),
-        0x7e010001u);
-  EXPECT_EQ(wave_->trapsts(), 0x83u);
+  if (arch == rocjitsu::IsaFamily::Cdna4) {
+    wave_->set_trapsts(0x80u);
+    check(cdna4::build_vop3p(
+              cdna4::kVPkMinimum3F16Vop3p,
+              {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3}),
+          0x7e010001u);
+    EXPECT_EQ(wave_->trapsts(), 0x83u);
 
-  // Exercise op_sel_hi_2 = 0 (C.low for both halves, ignoring C.high sNaN) vs op_sel_hi_2 = 1
-  // (C.high sNaN selected for high half, raising INVALID).
-  put(0, 0x3c003c00u);
-  put(1, 0x40004000u);
-  put(2, 0x7c014000u);
+    // Exercise op_sel_hi_2 = 0 (C.low for both halves, ignoring C.high sNaN) vs op_sel_hi_2 = 1
+    // (C.high sNaN selected for high half, raising INVALID).
+    put(0, 0x3c003c00u);
+    put(1, 0x40004000u);
+    put(2, 0x7c014000u);
+    wave_->set_trapsts(0x80u);
+    check(cdna4::build_vop3p(
+              cdna4::kVPkMinimum3F16Vop3p,
+              {.vdst = 4, .op_sel_hi_2 = 0, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3}),
+          0x3c003c00u);
+    EXPECT_EQ(wave_->trapsts(), 0x80u);
+
+    wave_->set_trapsts(0x80u);
+    check(cdna4::build_vop3p(
+              cdna4::kVPkMinimum3F16Vop3p,
+              {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3}),
+          0x7e013c00u);
+    EXPECT_EQ(wave_->trapsts(), 0x81u);
+  }
+}
+
+TEST_P(StrictFpStatusLegacyMinMaxInstruction, Cdna3AndCdna4BinarySelectionClassAndF64WidenMode3) {
+  const auto arch = GetParam();
+  if (arch != rocjitsu::IsaFamily::Cdna3 && arch != rocjitsu::IsaFamily::Cdna4) {
+    return;
+  }
+
+  // Binary selection accumulates INVALID + INPUT_DENORM at MODE=0x2f0 (DX10_CLAMP=0, IEEE=1),
+  // and suppresses TRAPSTS at MODE=0x1f0 (DX10_CLAMP=1, IEEE=0; MI300X/MI350X captures).
+  put(0, 0x7c01u);
+  put(1, 0x0001u);
+  wave_->set_mode_raw(0x2f0u);
   wave_->set_trapsts(0x80u);
-  check(cdna4::build_vop3p(
-            cdna4::kVPkMinimum3F16Vop3p,
-            {.vdst = 4, .op_sel_hi_2 = 0, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3}),
-        0x3c003c00u);
+  check({(cdna4::kVMinF16Vop2 << 25) | (4u << 17) | (1u << 9) | 256u, 0}, 0x7e01u);
+  EXPECT_EQ(wave_->trapsts(), 0x81u);
+  wave_->set_mode_raw(0x1f0u);
+  wave_->set_trapsts(0x80u);
+  check({(cdna4::kVMinF16Vop2 << 25) | (4u << 17) | (1u << 9) | 256u, 0}, 0x0001u);
   EXPECT_EQ(wave_->trapsts(), 0x80u);
 
+  put(0, 0x00000001u);
+  put(1, 0x3f800000u);
+  wave_->set_mode_raw(0x2f0u);
   wave_->set_trapsts(0x80u);
-  check(cdna4::build_vop3p(
-            cdna4::kVPkMinimum3F16Vop3p,
-            {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3}),
-        0x7e013c00u);
-  EXPECT_EQ(wave_->trapsts(), 0x81u);
+  check({(cdna4::kVMinF32Vop2 << 25) | (4u << 17) | (1u << 9) | 256u, 0}, 0x00000001u);
+  EXPECT_EQ(wave_->trapsts(), 0x82u);
+  wave_->set_mode_raw(0x1f0u);
+  wave_->set_trapsts(0x80u);
+  check({(cdna4::kVMinF32Vop2 << 25) | (4u << 17) | (1u << 9) | 256u, 0}, 0x00000001u);
+  EXPECT_EQ(wave_->trapsts(), 0x80u);
+
+  // VOP2 SDWA and DPP16 binary selection remain gated in mode 3 before writeback.
+  for (uint32_t src0_mod : {uint32_t{amdgpu::SRC_SDWA}, uint32_t{amdgpu::SRC_DPP}}) {
+    put(4, 0xdeadbeefu);
+    wave_->set_mode_raw(0x2f0u);
+    wave_->set_trapsts(0x80u);
+    const uint32_t mod_word = src0_mod == amdgpu::SRC_SDWA
+                                  ? ((amdgpu::sdwa::DWORD << 8) | (amdgpu::sdwa::DWORD << 16) |
+                                     (amdgpu::sdwa::DWORD << 24))
+                                  : (0x0114u | (0xfu << 28) | (0xfu << 24));
+    std::array<uint32_t, 2> words{(cdna4::kVMinF32Vop2 << 25) | (4u << 17) | (1u << 9) | src0_mod,
+                                  mod_word};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder_, words.data()));
+    ASSERT_NE(inst, nullptr);
+    EXPECT_TRUE(cu_->execute_instruction(inst.get(), *wave_).failed());
+    EXPECT_EQ(wave_->instruction_execution_error(),
+              amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+    EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0), 0xdeadbeefu);
+    EXPECT_EQ(wave_->trapsts(), 0x80u);
+  }
+
+  // V_MIN_F64 mode 3 accumulates INPUT_DENORM at MODE=0x2f0 and suppresses at MODE=0x1f0.
+  put(0, 1u);
+  put(1, 0u);
+  put(2, 0u);
+  put(3, 0x3ff00000u);
+  wave_->set_mode_raw(0x2f0u);
+  wave_->set_trapsts(0x80u);
+  {
+    auto words = cdna4::build_vop3(cdna4::kVMinF64Vop3, {.vdst = 4, .src0 = 256, .src1 = 258});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder_, words.data()));
+    ASSERT_NE(inst, nullptr);
+    ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wave_).succeeded());
+    EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0), 1u);
+    EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 5, 0), 0u);
+    EXPECT_EQ(wave_->trapsts(), 0x82u);
+  }
+
+  // V_CMP_CLASS_F32 preserves sticky TRAPSTS (0x54, with INVALID bit 0 clear) even on sNaN
+  // inputs; CDNA3 V_CMP_CLASS_F32 SDWA succeeds in mode 3 while CDNA4 V_CMP_CLASS_F32 SDWA rejects
+  // mode 3.
+  put(0, 0x7f800001u);
+  put(1, 0x00000001u); // class bit 0 = sNaN
+  wave_->set_mode_raw(0x2f0u);
+  wave_->set_trapsts(0x54u);
+  wave_->set_vcc_raw(0u);
+  {
+    std::array<uint32_t, 2> words{
+        cdna4::build_vopc(cdna4::kVCmpClassF32Vopc, {.src0 = 256, .vsrc1 = 1})[0], 0u};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder_, words.data()));
+    ASSERT_NE(inst, nullptr);
+    ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wave_).succeeded());
+    EXPECT_EQ(wave_->vcc(), ~uint64_t{0});
+    EXPECT_EQ(wave_->trapsts(), 0x54u);
+  }
+  {
+    wave_->set_vcc_raw(0x1234u);
+    wave_->set_trapsts(0x54u);
+    std::array<uint32_t, 2> sdwa_words{
+        cdna4::build_vopc(cdna4::kVCmpClassF32Vopc, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 1})[0],
+        (amdgpu::sdwa::DWORD << 16) | (amdgpu::sdwa::DWORD << 24)};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder_, sdwa_words.data()));
+    ASSERT_NE(inst, nullptr);
+    if (arch == rocjitsu::IsaFamily::Cdna3) {
+      ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wave_).succeeded());
+      EXPECT_EQ(wave_->vcc(), ~uint64_t{0});
+      EXPECT_EQ(wave_->trapsts(), 0x54u);
+    } else {
+      EXPECT_TRUE(cu_->execute_instruction(inst.get(), *wave_).failed());
+      EXPECT_EQ(wave_->instruction_execution_error(),
+                amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+      EXPECT_EQ(wave_->vcc(), 0x1234u);
+      EXPECT_EQ(wave_->trapsts(), 0x54u);
+    }
+  }
+
+  // V_CVT_F64_I32 and V_CVT_F64_U32 preserve sticky TRAPSTS (0x55) in mode 3.
+  put(0, 0xffffffffu);
+  for (bool is_unsigned : {false, true}) {
+    put(4, 0xdeadbeefu);
+    put(5, 0xdeadbeefu);
+    wave_->set_trapsts(0x55u);
+    std::array<uint32_t, 2> words{
+        cdna4::build_vop1(is_unsigned ? cdna4::kVCvtF64U32Vop1 : cdna4::kVCvtF64I32Vop1,
+                          {.src0 = 256, .vdst = 4})[0],
+        0u};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder_, words.data()));
+    ASSERT_NE(inst, nullptr);
+    ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wave_).succeeded());
+    const uint64_t expected = is_unsigned ? 0x41efffffffe00000ull : 0xbff0000000000000ull;
+    EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0), uint32_t(expected));
+    EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 5, 0), uint32_t(expected >> 32));
+    EXPECT_EQ(wave_->trapsts(), 0x55u);
+  }
 }
 
 TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
@@ -362,7 +512,8 @@ TEST_P(LegacyMinMaxInstruction, MedianNanThirdSourceUsesMinimum) {
 }
 
 TEST_P(LegacyMinMaxInstruction, PackedHalfMinMaxSelectNanPayloads) {
-  const bool cdna4 = GetParam() == rocjitsu::IsaFamily::Cdna4;
+  const bool first_nan =
+      GetParam() == rocjitsu::IsaFamily::Cdna3 || GetParam() == rocjitsu::IsaFamily::Cdna4;
   for (bool ieee : {false, true}) {
     wave_->set_mode_raw((3u << 6) | (ieee ? amdgpu::Wavefront::IEEE_BIT : 0));
     for (auto opcode : {cdna4::kVPkMinF16Vop3p, cdna4::kVPkMaxF16Vop3p}) {
@@ -374,7 +525,7 @@ TEST_P(LegacyMinMaxInstruction, PackedHalfMinMaxSelectNanPayloads) {
         put(0, uint32_t(input[0]) * 0x10001u);
         put(1, uint32_t(input[1]) * 0x10001u);
         check(cdna4::build_vop3p(opcode, {.vdst = 4, .src0 = 256, .src1 = 257, .op_sel_hi = 3}),
-              uint32_t(input[(ieee ? 4 : 2) + cdna4]) * 0x10001u);
+              uint32_t(input[(ieee ? 4 : 2) + first_nan]) * 0x10001u);
       }
     }
   }
@@ -385,8 +536,8 @@ class LegacySelectionPolicy : public LegacyMinMaxInstruction {
 protected:
   bool cdna4() const { return GetParam() == rocjitsu::IsaFamily::Cdna4; }
 
-  // MI300X (CDNA3) unpacked MIN/MAX_F16 and MED3 follow the RDNA/CDNA4 first-NaN and
-  // signed-zero rules; its packed forms keep the inherited CDNA model.
+  // MI300X (CDNA3) and MI350X (CDNA4) unpacked and packed MIN/MAX_F16 and MED3 follow the
+  // RDNA/CDNA4 first-NaN and signed-zero rules.
   bool first_nan_selection() const { return cdna4() || GetParam() == rocjitsu::IsaFamily::Cdna3; }
 
   bool rdna12() const {
@@ -592,7 +743,7 @@ TEST_P(LegacySelectionPolicy, PackedHalfNanPriorityAndClamp) {
         };
         put(0, 0x7e017e01);
         put(1, 0x7e027e02);
-        packed((rdna() || cdna4()) ? 0x7e017e01 : 0x7e027e02);
+        packed((rdna() || first_nan_selection()) ? 0x7e017e01 : 0x7e027e02);
         put(0, 0x80008000);
         put(1, 0x80008000);
         packed(clamp ? 0 : 0x80008000);

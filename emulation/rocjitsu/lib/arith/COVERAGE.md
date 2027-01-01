@@ -456,7 +456,10 @@ FP32-output DOT2 and DOT2C also accept mode 3 and leave TRAPSTS unchanged.
 
 The decoded raw-bit CLASS and CMPX_CLASS operations use the same six-argument
 ABI across RDNA1–4. The existing `_gfx12` classifier returns the selected mask
-with no status write. CDNA keeps the unsuffixed classifier. Other qualified
+with no status write; `gfx942` and `gfx950` CLASS/CMPX_CLASS callers also route
+to `_gfx12` (with VM mode-3 guards for unmeasured `cdna4` SDWA/CLAMP and `cdna3`
+`V_CMPX_CLASS` SDWA encodings), while `gfx908`/`gfx90a` and `gfx1250` keep the
+unsuffixed classifier. Other qualified
 silent operations include the RDNA1 separately rounded FP32 MAD/MAC forms,
 RDNA1/2 MOV and FP16 interpolation, RDNA1/2 MULLIT without DPP, and the
 RDNA3/4 mixed FMA, MULLIT, TRIG_PREOP, floating-point interpolation, integer-to-FP64, floor/nearest
@@ -484,10 +487,12 @@ pending CDNA5 qualification. Their VOPD ADD-family and FMA slots keep the gfx12 
 
 The status-preserving RDNA entries above are not shared with CDNA. gfx1250
 mixed FMA uses `_gfx1250` entries with the RDNA4 values: explicit mode 3 returns
-`UNSUPPORTED_FP_STATUS` without a status write. The CDNA and gfx1250 CLASS, MULLIT,
-TRIG_PREOP (except gfx942/gfx950), packed-RTZ (except non-DPP gfx942/gfx950), integer-to-FP64,
-floor/nearest conversion (except non-DPP gfx942/gfx950) and FP16 DOT2 (except gfx950) entries still
-reject mode 3. `v_trig_preop_f64_*_{gfx942,gfx950}` (1184-bit table on MI300X and MI350X, while
+`UNSUPPORTED_FP_STATUS` without a status write. The CDNA1/2 and gfx1250 CLASS, CDNA and gfx1250 MULLIT,
+TRIG_PREOP (except gfx942/gfx950), packed-RTZ (except non-DPP gfx942/gfx950),
+integer-to-FP64 (except gfx942/gfx950), floor/nearest conversion (except non-DPP gfx942/gfx950)
+and FP16 DOT2 (except gfx950) entries still reject mode 3. `gfx942`/`gfx950` CLASS/CMPX_CLASS
+(via the `_gfx12` entries on measured encodings), `v_cvt_f64_{i32,u32}_*_{gfx942,gfx950}`,
+`v_trig_preop_f64_*_{gfx942,gfx950}` (1184-bit table on MI300X and MI350X, while
 older CDNA/Radeon permissive modes retain the 1201-bit `_gfx908` table), non-DPP
 `v_cvt_pk_rtz_f16_f32_*_{gfx942,gfx950}` (with
 `OMOD` clear or `mul:2` on `gfx942`), non-DPP `v_cvt_{floor,nearest}_i32_f32_*_{gfx942,gfx950}`
@@ -656,30 +661,36 @@ the inherited `_gfx942` entries use second-NaN priority and equate signed zeros 
 largest-source match, while CDNA4 (`_gfx950`) uses first-NaN priority on F16/packed-F16 MIN/MAX
 and F16/F32 MIN3/MAX3/MED3 and orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures.
 gfx942 and gfx950 FP32/FP64 MIN/MAX use the unsuffixed entries, which also select the first of
-two NaNs; with `IEEE=1` both models return the first signaling NaN, quieted. Those entries accept
-`bit_exact_strict_with_fp_status` and report RDNA status, so gfx942 and gfx950 callers must reject
-that mode before calling them, as the VM does. gfx942 also calls the `_gfx950` F16 MIN/MAX and
-F16/F32 MIN3/MAX3/MED3 entries (MI300A/X; because those `_gfx950` ternary entries report MI350X
-`TRAPSTS` in `bit_exact_strict_with_fp_status`, gfx942 callers must reject mode 3 before calling
-them, as the VM does), and keeps `_gfx942` for packed FP16. gfx950 also
+two NaNs; with `IEEE=1` both models return the first signaling NaN, quieted. Both `gfx942` (MI300X)
+and `gfx950` (MI350X) call the `_gfx950` entries for unpacked F16 MIN/MAX, packed F16 MIN/MAX, and
+F16/F32 MIN3/MAX3/MED3 (first-NaN priority at `IEEE=0`, `-0.0 < +0.0` in MED3, and preserved
+`D[31:16]` on F16 MIN3/MAX3/MED3). gfx950 also
 has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16 MINIMUM3/MAXIMUM3
 (`_gfx950`, preserving quieted first-NaN payloads and selected denormals). gfx1250 supports
 numeric and propagating binary/ternary selection, including packed FP16 forms. Loose retains its
 respective numerical and output-control policies, with scalar, AVX2 and AVX-512 paths.
 
-On gfx950, the non-DPP `_gfx950` ternary selection entries (F16/F32 MIN3/MAX3/MED3 with `OMOD`
-clear or `mul:2`/`div:2`, and F32 MINIMUM3/MAXIMUM3 across all `OMOD` encodings) and packed FP16
-selection entries (`PK_MIN_F16`/`PK_MAX_F16` and `PK_MINIMUM3_F16`/`PK_MAXIMUM3_F16`) accept
-`bit_exact_strict_with_fp_status`. In that mode, MI350X-calibrated `TRAPSTS` causes (`INVALID` and
-staged `INPUT_DENORM`, with `MED3` requiring all three sources to be finite for `INPUT_DENORM` and
-F32 MINIMUM3/MAXIMUM3 not gating first-pair `INPUT_DENORM` on `C`) are accumulated only when
-`DX10_CLAMP == 0` and instruction `CLAMP` is clear; `mul:2` and `div:2` also suppress `TRAPSTS`
-updates on MIN3/MAX3/MED3 while leaving `TRAPSTS` reporting active on F32 MINIMUM3/MAXIMUM3 (which
-ignore `OMOD` in every MODE for both value and `TRAPSTS` while still honoring `CLAMP`). Unpacked
-`_gfx950` F16 MIN/MAX, `_gfx950` ternary DPP or MIN3/MAX3/MED3 `OMOD_4`, and the `_gfx942` and
-`_gfx1250` suffixed selection entry points do not implement FP-status reporting, so they return
-`RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status` and the VM
-stops execution. Selected NaN inputs are rejected
+On gfx942 and gfx950, the non-DPP/non-SDWA binary selection forms (unpacked `_gfx950` F16 MIN/MAX
+and unsuffixed FP32/FP64 MIN/MAX), non-DPP `_gfx950` ternary selection entries (F16/F32
+MIN3/MAX3/MED3, plus gfx950 F32 MINIMUM3/MAXIMUM3 across all `OMOD` encodings), and packed FP16
+selection entries (`PK_MIN_F16`/`PK_MAX_F16`, plus gfx950 `PK_MINIMUM3_F16`/`PK_MAXIMUM3_F16`)
+accept `bit_exact_strict_with_fp_status` across their silicon-captured modifier domains (MI300X
+Wave 6 and MI350X Wave 5 30-mode `TRAPSTS` captures, including `MODE = 0x1f0` with `DX10_CLAMP = 1`
+and `IEEE = 0`). In that mode, `TRAPSTS` causes (`INVALID` and staged `INPUT_DENORM`, with `MED3`
+requiring all three sources to be finite for `INPUT_DENORM` and F32 MINIMUM3/MAXIMUM3 not gating
+first-pair `INPUT_DENORM` on `C`) are accumulated only when `DX10_CLAMP == 0`, instruction `CLAMP`
+is clear, and encoded `OMOD == 0` (except F32 MINIMUM3/MAXIMUM3, which ignore `OMOD` in every MODE
+for both value and `TRAPSTS` while still honoring `CLAMP`). In the library, the shared unpacked `_gfx950` F16 MIN/MAX entry requires status storage for
+nonempty `EXEC`, rejects DPP, SDWA, and `div:2` with `RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS`,
+and accepts `mul:2`, `mul:4`, and `CLAMP` with causes suppressed; `_gfx950` ternary entries reject
+DPP and MIN3/MAX3/MED3 `OMOD_4` with `UNSUPPORTED_FP_STATUS`; the unsuffixed F32/F64 MIN/MAX
+entries accept `OMOD` and `CLAMP` with causes suppressed and reject DPP/SDWA where unsupported; and
+the inherited `_gfx942` (CDNA1/2) and `_gfx1250` suffixed selection entry points reject mode 3 with
+`UNSUPPORTED_FP_STATUS`. Decoded VM callers enforce target-specific capture boundaries before
+calling those shared entry points, reporting `UnsupportedOperandValue` in mode 3 without modifying
+destinations or `TRAPSTS`: `cdna3` rejects DPP/SDWA and MIN3/MAX3/MED3 or F64 MIN/MAX `div:2`, and
+`cdna4` rejects DPP/SDWA, F16/F64 MIN/MAX `OMOD` or `CLAMP`, and F32 MIN/MAX `mul:4` or `div:2`. Selected NaN inputs
+are rejected
 for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16 MINIMUM/MAXIMUM, pending target
 qualification. Rejection leaves the destination unchanged.
 
@@ -705,14 +716,14 @@ reports, so callers needing INVALID from an active sNaN must select mode 3. The 
 all 96 floating CMP and CMPX predicates in both wave widths with instruction CLAMP clear.
 
 Gfx942 and gfx950 support all 16 FP16/FP32/FP64 CMP and CMPX predicates with strict FP status via
-the `_gfx950` comparison entry points (MI300X `gfx942` captures cover VOPC `_e32` across all 48
-predicates plus VOP3 `_e64` `CLAMP` and `CMPX` forms at `MODE` = `{0x2f0, 0x200, 0x0f0, 0x000,
-0x2ff, 0x3f0, 0x300}` and `0x2f0` with `FP16_OVFL = 1`; guest `cdna3` routes VOPC, VOP3, and SDWA,
-while `cdna3` VOPC DPP16 floating comparisons do not decode and `V_CMP_CLASS_*`/`V_CMPX_CLASS_*`
-still reject `bit_exact_strict_with_fp_status`).
-Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes (captured on MI300X at `MODE = 0x300,
-0x3f0` and MI350X at `MODE = 0x3f0` with `IEEE = 1`; `0x1f0` with `IEEE = 0` was not captured on
-either target and follows the same `DX10_CLAMP` gate pending a dedicated `0x1f0` capture);
+the `_gfx950` comparison entry points, and `V_CMP_CLASS_F{16,32,64}`/`V_CMPX_CLASS_F{16,32,64}`
+plus `v_cvt_f64_{i32,u32}_w{32,64}_{gfx942,gfx950}` preserve sticky `TRAPSTS` unchanged in
+`bit_exact_strict_with_fp_status` (MI300X Wave 6 and MI350X Wave 5 30-mode captures, including
+`cdna3` VOPC `V_CMP_CLASS_F{16,32}` SDWA; unmeasured `cdna4` `CLASS` SDWA/`CLAMP` and `cdna3`
+`V_CMPX_CLASS` SDWA forms remain gated in mode 3, while `cdna3` VOPC DPP16 floating comparisons do
+not decode).
+Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes (directly captured on both MI300X and
+MI350X across `MODE = 0x1f0` with `IEEE = 0` as well as `MODE = 0x300, 0x3f0` with `IEEE = 1`);
 `MODE.DX10_CLAMP == 0` (`RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF`) accumulates `INVALID` (signaling NaNs, or any
 NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite subnormal pairs, suppressed when paired with
 `±Inf` or `NaN`).

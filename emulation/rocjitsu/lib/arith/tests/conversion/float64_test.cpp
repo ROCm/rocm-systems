@@ -424,22 +424,22 @@ TEST(ConversionCvtF64F32W64Gfx942, Arithmetic) {
 
 TEST(ConversionCvtF64I32W32Gfx942, Arithmetic) {
   check_float64<32, 1, 2, false, true>(rj_internal_arith_v_cvt_f64_i32_w32_gfx942,
-                                       Conversion64::SignedToDouble);
+                                       Conversion64::SignedToDouble, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64I32W64Gfx942, Arithmetic) {
   check_float64<64, 1, 2, false, true>(rj_internal_arith_v_cvt_f64_i32_w64_gfx942,
-                                       Conversion64::SignedToDouble);
+                                       Conversion64::SignedToDouble, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64U32W32Gfx942, Arithmetic) {
   check_float64<32, 1, 2, false, true>(rj_internal_arith_v_cvt_f64_u32_w32_gfx942,
-                                       Conversion64::UnsignedToDouble);
+                                       Conversion64::UnsignedToDouble, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64U32W64Gfx942, Arithmetic) {
   check_float64<64, 1, 2, false, true>(rj_internal_arith_v_cvt_f64_u32_w64_gfx942,
-                                       Conversion64::UnsignedToDouble);
+                                       Conversion64::UnsignedToDouble, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtI32F64W32Gfx942, Arithmetic) {
@@ -485,22 +485,22 @@ TEST(ConversionCvtF64F32W64Gfx950, Arithmetic) {
 
 TEST(ConversionCvtF64I32W32Gfx950, Arithmetic) {
   check_float64<32, 1, 2, false, true>(rj_internal_arith_v_cvt_f64_i32_w32_gfx950,
-                                       Conversion64::SignedToDouble);
+                                       Conversion64::SignedToDouble, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64I32W64Gfx950, Arithmetic) {
   check_float64<64, 1, 2, false, true>(rj_internal_arith_v_cvt_f64_i32_w64_gfx950,
-                                       Conversion64::SignedToDouble);
+                                       Conversion64::SignedToDouble, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64U32W32Gfx950, Arithmetic) {
   check_float64<32, 1, 2, false, true>(rj_internal_arith_v_cvt_f64_u32_w32_gfx950,
-                                       Conversion64::UnsignedToDouble);
+                                       Conversion64::UnsignedToDouble, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtF64U32W64Gfx950, Arithmetic) {
   check_float64<64, 1, 2, false, true>(rj_internal_arith_v_cvt_f64_u32_w64_gfx950,
-                                       Conversion64::UnsignedToDouble);
+                                       Conversion64::UnsignedToDouble, /*preserves_status=*/true);
 }
 
 TEST(ConversionCvtI32F64W32Gfx950, Arithmetic) {

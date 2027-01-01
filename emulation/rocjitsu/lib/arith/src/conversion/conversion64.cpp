@@ -145,10 +145,13 @@ int widen_integer(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const
   if constexpr (Arch != IntegerWidenArch::Gfx12) {
     mode = rdna3_output_modifiers(flags, mode);
   }
-  if constexpr (Arch != IntegerWidenArch::Cdna) {
-    // Both integer input widths convert exactly. Encoded OMOD and CLAMP are status-silent too.
-    flags = without_fp_status(flags);
-  }
+  // Both integer input widths convert to FP64 exactly without exception causes. RDNA3/4 captures
+  // and MI300X/MI350X 30-mode captures (directly measuring plain ts0/ts55, mul:2, and I32 CLAMP,
+  // plus MI300X DPP16 row_newbcast; note those gfx942 DPP16 rows are assembled by LLVM on hardware
+  // and cannot be replayed through the VM, which rejects 64-bit-destination DPP at decode per
+  // CDNA3 ISA §12.16.1) preserve TRAPSTS unchanged; unchanged TRAPSTS for mul:4 and div:2 on
+  // gfx942/gfx950 is inferred because both are exact power-of-two scalings of 32-bit integers.
+  flags = without_fp_status(flags);
   flags &= ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   if constexpr (sizeof(Mask) == 4) {
     return convert<Op, true>(flags, exec_mask, uint32_t(mode), d, &a);

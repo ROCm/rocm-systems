@@ -241,11 +241,13 @@ bool evaluate(uint64_t flags, uint32_t mode, const uint32_t *const *a, const uin
                       Op == Fp64::FrexpMant || Op == Fp64::Rcp || Op == Fp64::Rsq ||
                       Op == Fp64::Sqrt) {
           value = selection_omod_round(value, _mm256_mul_pd(value, scale), flags);
-          if constexpr (Op == Fp64::MinLegacy || Op == Fp64::MaxLegacy) {
+          if constexpr (Op == Fp64::MinLegacy || Op == Fp64::MaxLegacy ||
+                        Op == Fp64::MinLegacyCdna || Op == Fp64::MaxLegacyCdna) {
             if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
+              constexpr bool first_nan = Op != Fp64::MinLegacyCdna && Op != Fp64::MaxLegacyCdna;
               auto both_nan = _mm256_and_pd(_mm256_cmp_pd(x, x, _CMP_UNORD_Q),
                                             _mm256_cmp_pd(y, y, _CMP_UNORD_Q));
-              value = _mm256_blendv_pd(value, x, both_nan);
+              value = _mm256_blendv_pd(value, first_nan ? x : y, both_nan);
             }
           }
           if constexpr (Op == Fp64::Trunc || Op == Fp64::Ceil || Op == Fp64::Rndne ||

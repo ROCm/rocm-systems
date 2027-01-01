@@ -69,20 +69,22 @@ template <int Width, int Operands, typename Call> void check_selection_omod(Call
   }
 }
 
-// Output scaling preserves the selected NaN bits in strict numeric semantics, under every guest
-// rounding.
-template <int Width, int Operands, typename Call> void check_selection_omod_nan(Call call) {
+// Output scaling preserves the selected NaN bits, including payload, in strict numeric semantics
+// under every guest rounding.
+template <int Width, int Operands, bool FirstNaN = true, typename Call>
+void check_selection_omod_nan(Call call) {
   constexpr uint64_t nan = Width == 16   ? 0x7c01ULL
                            : Width == 32 ? 0x7f800001ULL
                                          : 0x7ff0000000000001ULL;
+  constexpr uint64_t expected = FirstNaN ? nan : (nan + uint64_t(Operands - 1));
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t rounding : {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP,
                               RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
       for (uint32_t instruction_flags : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
                                          RJ_INTERNAL_ARITH_ALU_OMOD_HALF}) {
         Registers<8, 32> r;
-        for (int reg : {0, 2, 4}) {
-          write_fp(r.v + reg, 0, Width, nan);
+        for (int source = 0; source < 3; ++source) {
+          write_fp(r.v + source * 2, 0, Width, nan + uint64_t(source));
         }
         uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding;
@@ -98,7 +100,7 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
                         r.template operand < Width == 64 ? 2 : 1 > (2), nullptr);
         }
         ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
-        EXPECT_EQ(read_fp(r.v + 6, 0, Width), nan)
+        EXPECT_EQ(read_fp(r.v + 6, 0, Width), expected)
             << cpu << '/' << rounding << '/' << instruction_flags;
       }
     }
@@ -114,7 +116,7 @@ using SelectionReference = std::conditional_t<Operands == 2, std::function<doubl
 // scalar expression supplied by its named test. Packed instructions write both
 // halves; ordinary FP16 instructions preserve the unselected half.
 template <int Width, int Lanes, int Operands, bool Packed = false, bool ReportsOrdinary = false,
-          typename Call>
+          bool ReportsDpp = (Operands == 2), typename Call>
 void check_selection(Call call, const SelectionReference<Operands> &reference) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
@@ -192,7 +194,7 @@ void check_selection(Call call, const SelectionReference<Operands> &reference) {
             int error =
                 invoke(cpu | semantics, exec_mask, mode, &result, aliasing_offset, &fp_status);
             const bool ordinary_report =
-                ReportsOrdinary && (Operands == 2 || !(mode >> 32)) &&
+                ReportsOrdinary && (ReportsDpp || !(mode >> 32)) &&
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             if (ordinary_report) {
               EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
