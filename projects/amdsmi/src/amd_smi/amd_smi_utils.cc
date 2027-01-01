@@ -391,6 +391,11 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
        * incorrect min value.
        */
 
+      // Renoir and Vangogh append the live clock without an "<index>:" when it
+      // matches no level.
+      if (line.find(':') == std::string::npos && line.find('*') != std::string::npos) {
+        continue;
+      }
       if (sscanf(line.c_str(), "%u: %u%c", &dpm_level, &freq, str) <= 2) {
         return AMDSMI_STATUS_IO;
       }

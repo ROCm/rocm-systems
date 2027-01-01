@@ -417,6 +417,17 @@ TEST(GpuUnit, DpmClockInfoZeroByteTableKeepsExistingResult) {
   EXPECT_EQ(info.min_clk, 1000u);
 }
 
+// pp_dpm_fclk of a Cezanne APU whose live clock matches no level (issue #16730).
+TEST(GpuUnit, DpmClockInfoSkipsIndexLessCurrentClock) {
+  FakeClockHost host;
+  const auto gpu = host.AddGpu(kOdNoFclk);
+  host.SetDpmFclk(0, "2: 400Mhz \n3: 1067Mhz \n   1066Mhz *\n");
+  amdsmi_clk_info_t info{};
+  ASSERT_EQ(amdsmi_get_clock_info(gpu, AMDSMI_CLK_TYPE_DF, &info), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(info.min_clk, 400u);
+  EXPECT_EQ(info.max_clk, 1067u);
+}
+
 TEST(GpuUnit, DpmMixedDevicesPreservePublicApiErrors) {
   FakeClockHost host;
   const auto dgpu = host.AddGpu(kOdNoFclk);
