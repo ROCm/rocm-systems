@@ -4366,7 +4366,7 @@ which profile is currently active. It is not supported on virtual machine guest
 Input parameters:
 
 * `processor_handle` handle for the given device
-* `sensor_idx` number of freq volt regions
+* `sensor_idx` reserved, not currently used. Set to 0
 
 Output: Dictionary with fields
 

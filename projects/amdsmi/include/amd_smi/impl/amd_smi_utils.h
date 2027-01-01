@@ -48,6 +48,8 @@ amdsmi_status_t smi_amdgpu_validate_ras_eeprom(amd::smi::AMDSmiGPUDevice* device
 amdsmi_status_t smi_amdgpu_get_driver_version(amd::smi::AMDSmiGPUDevice* device, int* length,
                                               char* version);
 amdsmi_status_t smi_amdgpu_get_pcie_speed_from_pcie_type(uint16_t pcie_type, uint32_t* pcie_speed);
+// True for exactly one block from FIRST to LAST: one set bit, as value & (value - 1) is then 0.
+bool smi_amdgpu_is_valid_block(amdsmi_gpu_block_t block);
 // True when KFD reports the GPU's link to the CPU as xGMI: the GPU has no PCIe host link, and
 // the PCIe link in its config space is emulated. False otherwise, including when the lookup fails.
 bool smi_amdgpu_has_xgmi_host_link(amd::smi::AMDSmiGPUDevice* device);
