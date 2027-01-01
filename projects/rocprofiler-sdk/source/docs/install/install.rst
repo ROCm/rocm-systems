@@ -9,7 +9,7 @@ Install ROCprofiler-SDK and rocprofv3
 *************************************
 
 Before you begin, verify that your system is supported. For more information,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For advanced workflows, source builds, or custom configurations, see
 :doc:`./build`.
@@ -38,8 +38,8 @@ base package without additional ROCm libraries and tools, install the
 <rocprofiler-systems:index>` and :doc:`rocprofiler-compute
 <rocprofiler-compute:index>`, install ``amdrocm-profiler``.
 
-1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to
-   install dependencies and configure GPU access permissions.
+1. Complete the :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`
+   to install dependencies and configure GPU access permissions.
 
 2. Install the ROCm Profiler base package that matches your desired ROCm version.
    Package names use the following format:

@@ -9,7 +9,7 @@ Install ROCm Data Center Tool (RDC)
 ***********************************
 
 Before you begin, verify that your system is supported. For more information,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For advanced workflows, source builds, or custom configurations, see
 :doc:`./handbook`.
@@ -36,8 +36,8 @@ Alternatively, if you want to install RDC without additional ROCm libraries and
 tools, install the ``amdrocm-rdc`` package. This includes the RDC, base ROCm
 runtime components, and system dependencies.
 
-1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to
-   install dependencies and configure GPU access permissions.
+1. Complete the :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`
+   to install dependencies and configure GPU access permissions.
 
 2. Install the RDC package that matches your desired ROCm version.
    Package names use the following format:

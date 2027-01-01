@@ -23,7 +23,7 @@ Operating system support
 ========================
 
 ROCm Systems Profiler is only supported on Linux. For more information, see
-:ref:`ROCm Core SDK components <rocm:release-components>`.
+:ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 Identifying the operating system
 --------------------------------

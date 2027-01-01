@@ -14,7 +14,7 @@ Prerequisites
 =======================================
 
 Before you begin, verify that your system is supported. For more information,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For advanced workflows, source builds, or custom configurations, see
 :doc:`./build`.
@@ -47,8 +47,8 @@ Alternatively, if you want to install the ROCm runtime package without
 additional ROCm libraries and tools, install the ``amdrocm-runtime`` package.
 This includes the HIP, base ROCm packages, and the compiler ecosystem.
 
-1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to
-   install dependencies and configure GPU access permissions.
+1. Complete the :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`
+   to install dependencies and configure GPU access permissions.
 
 2. Install the ROCm runtime package that matches your desired ROCm version.
    Package names use the following format:

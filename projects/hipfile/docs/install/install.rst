@@ -9,7 +9,7 @@ Install hipFile
 ****************
 
 Before you begin, verify that your system is supported. For more information,
-see :doc:`Install AMD ROCm <rocm:install/rocm>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For source builds, CMake options, and sparse-checkout layout from
 ``rocm-systems``, see :doc:`./build-from-source`. For the Python bindings after
@@ -66,7 +66,8 @@ Where:
   architecture. Omit it to pull every supported architecture at higher disk
   cost.
 
-1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` so
+1. Complete the
+   :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>` so
    dependencies and GPU access permissions are in place.
 
 2. Install the ``amdrocm-*`` group that matches your ROCm version, development

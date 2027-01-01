@@ -15,8 +15,9 @@ steps below. For ROCm meta packages instead of compiling, see :doc:`./install`.
 Prerequisites
 =============
 
-hipFile targets Linux with ROCm HIP. For supported GPUs and stack components,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+hipFile targets Linux with ROCm HIP. For supported GPUs and system
+requirements, see
+:ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 - CMake 3.25.2 or later (3.30 or later with ``HIPFILE_CXX_STANDARD=26``)
 - A C++ compiler that matches the ``HIPFILE_CXX_STANDARD`` value you select. The
