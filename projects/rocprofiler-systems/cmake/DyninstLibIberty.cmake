@@ -18,6 +18,9 @@
 # user in the case that it is determined to build LibIberty from source. In such a case,
 # LibIberty_ROOT_DIR will contain the directory of the from-source installation.
 #
+# Unless LibIberty_ROOT_DIR is set explicitly, the libiberty vendored in the ROCm install
+# (<ROCmVersion_DIR>/lib/rocm_sysdeps) is preferred over the system copy (/usr).
+#
 # See Modules/FindLibIberty.cmake for details
 #
 # ======================================================================================
@@ -30,8 +33,23 @@ endif()
 
 # -------------- PATHS --------------------------------------------------------
 
-# Base directory of the LibIberty installation
-set(LibIberty_ROOT_DIR "/usr" CACHE PATH "Base directory of the LibIberty installation")
+# Base directory of the LibIberty installation. Default to the libiberty vendored in the
+# ROCm install when it has one, otherwise the system copy. An explicit
+# -DLibIberty_ROOT_DIR=<path> overrides either.
+set(_li_default_root "/usr")
+if(ROCmVersion_DIR)
+    set(_li_sysdeps_root "${ROCmVersion_DIR}/lib/rocm_sysdeps")
+    if(EXISTS "${_li_sysdeps_root}/include/libiberty/libiberty.h")
+        set(_li_default_root "${_li_sysdeps_root}")
+    endif()
+    unset(_li_sysdeps_root)
+endif()
+set(LibIberty_ROOT_DIR
+    "${_li_default_root}"
+    CACHE PATH
+    "Base directory of the LibIberty installation"
+)
+unset(_li_default_root)
 
 # Hint directory that contains the LibIberty library files
 set(LibIberty_LIBRARYDIR

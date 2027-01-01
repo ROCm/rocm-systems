@@ -58,6 +58,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `-DROCPROFSYS_USE_PAPI=OFF` is ignored. `ROCPROFSYS_BUILD_PAPI` still selects between
   the bundled submodule (`ON`, default) and an installed PAPI (`OFF`).
 
+### Changed
+
+- Builds without `ROCPROFSYS_BUILD_ELFUTILS` or `ROCPROFSYS_BUILD_LIBIBERTY` now prefer the
+  elfutils (`libdw`, `libelf`) and libiberty shipped in the ROCm install under
+  `lib/rocm_sysdeps` over the system copies. This also fixes configure failing when no system
+  libiberty is installed. Installs without `rocm_sysdeps` still use the system copies.
+
 ### Resolved issues
 
 - Fixed the rocpd output losing every sample after the first asynchronous scratch memory

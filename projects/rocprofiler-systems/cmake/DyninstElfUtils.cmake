@@ -22,15 +22,16 @@
 #          shims never run for Dyninst's own find_package(LibDW|LibElf)
 #          calls.
 #
-#   2. ROCPROFSYS_BUILD_ELFUTILS=OFF, system install. Shim's pkg-config
-#      fallback discovers /usr/lib libdw.so / libelf.so via libdw.pc /
-#      libelf.pc.
+#   2. ROCPROFSYS_BUILD_ELFUTILS=OFF, vendored sysdep (ROCm / TheRock). The
+#      ROCm install ships libdw.pc / libelf.pc under
+#      <ROCmVersion_DIR>/lib/rocm_sysdeps/lib/pkgconfig/. This file adds that
+#      directory to PKG_CONFIG_PATH while the shim's pkg-config lookup runs, so
+#      the ROCm copy is preferred over a system install. A PKG_CONFIG_PATH set
+#      by the user (or propagated by TheRock) stays ahead of it.
 #
-#   3. ROCPROFSYS_BUILD_ELFUTILS=OFF, vendored sysdep (TheRock). TheRock
-#      ships libdw.pc / libelf.pc under lib/rocm_sysdeps/lib/pkgconfig/
-#      and propagates PKG_CONFIG_PATH to this subproject's configure
-#      environment, so the shim's pkg-config fallback resolves them the
-#      same way as mode 2.
+#   3. ROCPROFSYS_BUILD_ELFUTILS=OFF, system install. When the ROCm install
+#      has no rocm_sysdeps, the shim's pkg-config lookup discovers /usr/lib
+#      libdw.so / libelf.so via libdw.pc / libelf.pc.
 #
 # Exported to consumers
 # ---------------------
@@ -233,6 +234,19 @@ if(ROCPROFSYS_BUILD_ELFUTILS)
     # Modes 2 and 3: discover via shim Find modules (config-package then pkg-config).
     # --------------------------------------------------------------------------------------
 else()
+    # Prefer the elfutils vendored in the ROCm install over the system one: pkg-config
+    # searches PKG_CONFIG_PATH before the system directories, and entries the user
+    # already set stay ahead of the ROCm one.
+    set(_eu_saved_pkg_config_path "$ENV{PKG_CONFIG_PATH}")
+    set(_eu_sysdeps_pc "${ROCmVersion_DIR}/lib/rocm_sysdeps/lib/pkgconfig")
+    if(ROCmVersion_DIR AND IS_DIRECTORY "${_eu_sysdeps_pc}")
+        if(_eu_saved_pkg_config_path STREQUAL "")
+            set(ENV{PKG_CONFIG_PATH} "${_eu_sysdeps_pc}")
+        else()
+            set(ENV{PKG_CONFIG_PATH} "${_eu_saved_pkg_config_path}:${_eu_sysdeps_pc}")
+        endif()
+    endif()
+
     find_package(LibElf ${ElfUtils_MIN_VERSION})
     if(LibElf_FOUND)
         find_package(LibDW ${ElfUtils_MIN_VERSION})
@@ -240,6 +254,10 @@ else()
             find_package(LibDebuginfod ${ElfUtils_MIN_VERSION} REQUIRED)
         endif()
     endif()
+
+    set(ENV{PKG_CONFIG_PATH} "${_eu_saved_pkg_config_path}")
+    unset(_eu_saved_pkg_config_path)
+    unset(_eu_sysdeps_pc)
 
     if(NOT (LibElf_FOUND AND LibDW_FOUND))
         if(STERILE_BUILD)
