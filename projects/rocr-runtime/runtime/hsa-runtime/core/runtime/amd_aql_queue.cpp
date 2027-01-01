@@ -523,6 +523,11 @@ void AqlQueue::StoreRelaxed(hsa_signal_value_t value) {
   } else {
     // Hardware doorbell supports AQL semantics.
     store_fence();
+    if (IsDeviceMemRingBuf() && agent_->PcieStoresNeedFlush()) {
+      // A device-memory ring's packet stores only reach the GPU's HDP buffer; flush
+      // before the doorbell so the CP does not fetch a stale packet.
+      agent_->FlushHdp();
+    }
     *(signal_.hardware_doorbell_ptr) = uint64_t(value);
     /* signal_ is allocated as uncached so we do not need read-back to flush WC */
   }
@@ -648,6 +653,7 @@ void AqlQueue::AllocRegisteredRingBuffer(uint32_t queue_size_pkts) {
                                 "Trying to allocate an AQL ring buffer in device memory without "
                                 "large BAR PCIe enabled.");
     }
+    agent_->WarnIfHdpFlushUnavailable();
     // AllocateExecutable: the CP hardware requests execute permissions for
     // packet buffer accesses — it treats AQL packets as an execution language
     // and will fault on ring buffers without the execute attribute.

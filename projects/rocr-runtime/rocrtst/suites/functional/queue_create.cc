@@ -5,6 +5,9 @@
  */
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
 #include <vector>
 
 #include "suites/functional/queue_create.h"
@@ -226,6 +229,120 @@ void QueueCreateTest::DeviceMemRingBufQueueTest() {
   DispatchAndVerify(desc.queue, "DeviceMemRingBuf");
 
   ASSERT_SUCCESS(hsa_queue_destroy(desc.queue));
+}
+
+void QueueCreateTest::DeviceMemRingBufDoorbellStressTest() {
+  ASSERT_SUCCESS(rocrtst::SetDefaultAgents(this));
+  ASSERT_SUCCESS(rocrtst::SetPoolsTypical(this));
+
+  hsa_amd_queue_create_desc_t desc = {};
+  desc.version = HSA_AMD_QUEUE_CREATE_DESC_VERSION;
+  desc.queue_size_bytes = kQueueSizeBytes;
+  desc.engine.compute.type = HSA_QUEUE_TYPE_SINGLE;
+  desc.priority = HSA_AMD_QUEUE_PRIORITY_NORMAL;
+  desc.flags = static_cast<hsa_amd_queue_create_flag_t>(
+      HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF);
+  desc.engine.compute.private_segment_size = HSA_AMD_PRIVATE_SEGMENT_SIZE_DEFAULT;
+
+  hsa_status_t status = hsa_amd_queue_create(*gpu_device1(), &desc, 1);
+  if (status == HSA_STATUS_ERROR_INVALID_ARGUMENT ||
+      status == HSA_STATUS_ERROR_INVALID_QUEUE_CREATION) {
+    printf("  DeviceMemRingBufDoorbellStressTest: SKIPPED (agent does not support "
+           "device-memory ring buffers or Large BAR is unavailable)\n");
+    return;
+  }
+  ASSERT_SUCCESS(status);
+  hsa_queue_t* queue = desc.queue;
+  ASSERT_NE(queue, nullptr);
+
+  hsa_signal_t completion_signal;
+  ASSERT_SUCCESS(hsa_signal_create(1, 0, nullptr, &completion_signal));
+
+  // Each cycle streams batches of packets, then single packets each waited on. Every wait
+  // must see exactly 0: below 0 means a stale packet ran again, 1 means a packet never ran.
+  constexpr uint32_t kCycles = 40;
+  constexpr uint32_t kBatches = 50;
+  constexpr uint32_t kBatchSize = 512;
+  constexpr uint32_t kRoundTrips = 3000;
+  constexpr uint64_t kTimeoutNs = 5000000000ULL;  // 5s
+  const uint32_t queue_mask = queue->size - 1;
+  ASSERT_LT(kBatchSize, queue->size);
+
+  auto submit = [&](hsa_signal_t signal) {
+    uint64_t index = hsa_queue_add_write_index_relaxed(queue, 1);
+    hsa_barrier_and_packet_t* pkt = &(reinterpret_cast<hsa_barrier_and_packet_t*>(
+        queue->base_address))[index & queue_mask];
+    memset(pkt->dep_signal, 0, sizeof(pkt->dep_signal));
+    pkt->completion_signal = signal;
+    uint16_t header = HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE;
+    header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE;
+    header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE;
+    // Plain release store with no store fence, as the OpenMP offload plugin publishes.
+    __atomic_store_n(&pkt->header, header, __ATOMIC_RELEASE);
+    hsa_signal_store_screlease(queue->doorbell_signal, index);
+  };
+  // Waits out early returns until the signal drops below 1 or the timeout passes.
+  auto wait = [&]() {
+    const auto start = std::chrono::steady_clock::now();
+    hsa_signal_value_t value;
+    while ((value = hsa_signal_wait_scacquire(completion_signal, HSA_SIGNAL_CONDITION_LT, 1,
+                                              kTimeoutNs, HSA_WAIT_STATE_ACTIVE)) >= 1 &&
+           std::chrono::steady_clock::now() - start < std::chrono::nanoseconds(kTimeoutNs)) {
+    }
+    hsa_signal_store_relaxed(completion_signal, 1);
+    return value;
+  };
+
+  hsa_signal_value_t bad_value = 0;
+  uint32_t bad_cycle = 0;
+  for (uint32_t cycle = 0; cycle < kCycles && bad_value == 0; ++cycle) {
+    bad_cycle = cycle;
+    for (uint32_t b = 0; b < kBatches && bad_value == 0; ++b) {
+      for (uint32_t j = 0; j < kBatchSize; ++j)
+        submit(j == kBatchSize - 1 ? completion_signal : hsa_signal_t{0});
+      bad_value = wait();
+    }
+    for (uint32_t i = 0; i < kRoundTrips && bad_value == 0; ++i) {
+      submit(completion_signal);
+      bad_value = wait();
+    }
+  }
+
+  // A packet that ran twice after its wait returned shows up only once the queue drains: queue a
+  // barrier behind everything, then the completion signal must still hold its reset value of 1.
+  if (bad_value == 0) {
+    hsa_signal_t drain_signal;
+    ASSERT_SUCCESS(hsa_signal_create(1, 0, nullptr, &drain_signal));
+    uint64_t index = hsa_queue_add_write_index_relaxed(queue, 1);
+    hsa_barrier_and_packet_t* pkt = &(reinterpret_cast<hsa_barrier_and_packet_t*>(
+        queue->base_address))[index & queue_mask];
+    memset(pkt->dep_signal, 0, sizeof(pkt->dep_signal));
+    pkt->completion_signal = drain_signal;
+    uint16_t header = HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE;
+    header |= 1 << HSA_PACKET_HEADER_BARRIER;
+    header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE;
+    header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE;
+    std::atomic_thread_fence(std::memory_order_release);
+    __atomic_store_n(&pkt->header, header, __ATOMIC_RELEASE);
+    hsa_signal_store_screlease(queue->doorbell_signal, index);
+    const auto start = std::chrono::steady_clock::now();
+    hsa_signal_value_t drained;
+    while ((drained = hsa_signal_wait_scacquire(drain_signal, HSA_SIGNAL_CONDITION_LT, 1,
+                                                kTimeoutNs, HSA_WAIT_STATE_ACTIVE)) >= 1 &&
+           std::chrono::steady_clock::now() - start < std::chrono::nanoseconds(kTimeoutNs)) {
+    }
+    // The barrier may still be pending on a timeout, so keep its signal alive in that case.
+    ASSERT_EQ(drained, 0) << "DeviceMemRingBufDoorbellStressTest: drain barrier did not complete";
+    EXPECT_SUCCESS(hsa_signal_destroy(drain_signal));
+    bad_value = hsa_signal_load_scacquire(completion_signal) - 1;
+    bad_cycle = kCycles;
+  }
+
+  // A packet that never ran may still be pending, so leave the queue in place if one did.
+  if (bad_value <= 0) EXPECT_SUCCESS(hsa_queue_destroy(queue));
+  if (bad_value <= 0) EXPECT_SUCCESS(hsa_signal_destroy(completion_signal));
+  ASSERT_EQ(bad_value, 0) << "DeviceMemRingBufDoorbellStressTest: completion signal reached "
+                          << bad_value << " in cycle " << bad_cycle;
 }
 
 void QueueCreateTest::BatchQueueCreateTest() {

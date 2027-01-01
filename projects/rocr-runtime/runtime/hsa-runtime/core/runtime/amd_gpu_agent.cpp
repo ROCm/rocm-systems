@@ -721,6 +721,15 @@ void GpuAgent::InitRegionList() {
   }
 }
 
+void GpuAgent::WarnIfHdpFlushUnavailable() const {
+  if (PcieStoresNeedFlush() && HDP_flush_.HDP_MEM_FLUSH_CNTL == nullptr &&
+      !hdp_flush_warned_.exchange(true, std::memory_order_relaxed))
+    log_warning_n(0,
+                  "Node %u: queue ring buffer in device memory without an HDP flush register "
+                  "(no MMIO remap); host packet stores may not be visible before the doorbell\n",
+                  node_id());
+}
+
 void GpuAgent::InitScratchPool() {
 
   if (!core::Runtime::runtime_singleton_->flag().enable_scratch()) {
