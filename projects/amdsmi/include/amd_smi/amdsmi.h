@@ -3722,23 +3722,19 @@ amdsmi_status_t amdsmi_get_processor_type(amdsmi_processor_handle processor_hand
                                           amdsmi_processor_type_t* processor_type);
 
 /**
- *  @brief Get a string identifier for the given processor.
+ *  @brief Get the CPU socket or core index for use by E-SMI APIs only.
  *
- *  @ingroup tagProcDiscovery
+ *  @ingroup tagEsmiHSMPSystemStats
  *
- *  @platform{gpu_bm_linux} @platform{cpu_bm}
+ *  @platform{cpu_bm}
  *
- *  @details This function writes the processor's index into @p name as a decimal
- *  string (for example "0", "1", "2"). The index is the processor's zero-based
- *  position in the library's processor list, the same order used by
- *  ::amdsmi_get_processor_handles. A valid @p processor_handle must be provided.
+ *  @details Socket and core indices are zero-based. Core numbering restarts
+ *  at zero on each socket. For any other processor, such as a GPU, the call
+ *  returns ::AMDSMI_STATUS_SUCCESS and writes "-1".
  *
- *  @param[in] processor_handle a processor handle
- *
+ *  @param[in] processor_handle A CPU socket or CPU core handle.
  *  @param[in] len The length of the caller-provided buffer @p name.
- *
- *  @param[out] name Buffer that receives the processor index as a decimal string.
- *  Must not be NULL.
+ *  @param[out] name Non-NULL buffer for the index as a decimal string.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
  */
