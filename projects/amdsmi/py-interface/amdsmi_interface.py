@@ -34,6 +34,9 @@ processor_handle_t = c_void_p
 
 MAX_NUM_PROCESSES = 1024
 
+# amdsmi.h limit on num_elem for amdsmi_get_gpu_event_notification()
+AMDSMI_MAX_EVT_NOTIFICATION_ELEMS = 1024
+
 # gpu metrics macros defined in amdsmi.h
 AMDSMI_NUM_HBM_INSTANCES = 4
 AMDSMI_MAX_NUM_VCN = 4
@@ -7710,11 +7713,13 @@ def amdsmi_get_gpu_event_notification(timeout_ms: int = 1000) -> Dict[str, Any]:
     timeout_ms_c = ctypes.c_int32(timeout_ms)
 
     # Initialize output parameters
-    num_elem = ctypes.c_uint32(MAX_NUM_PROCESSES)
+    num_elem = ctypes.c_uint32(AMDSMI_MAX_EVT_NOTIFICATION_ELEMS)
     num_elem_p = ctypes.pointer(num_elem)
 
     # Create array for event notification data
-    data_array = (amdsmi_wrapper.amdsmi_evt_notification_data_t * MAX_NUM_PROCESSES)()
+    data_array = (
+        amdsmi_wrapper.amdsmi_evt_notification_data_t * AMDSMI_MAX_EVT_NOTIFICATION_ELEMS
+    )()
 
     _check_res(
         amdsmi_wrapper.amdsmi_get_gpu_event_notification(timeout_ms_c, num_elem_p, data_array)
