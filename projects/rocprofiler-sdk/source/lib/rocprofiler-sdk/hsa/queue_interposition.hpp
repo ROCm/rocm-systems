@@ -328,6 +328,9 @@ interposition_sync(const uint64_t timeout_ns = 0);
 uint64_t
 interposition_peek_inflight();
 
+void
+flush_ready_dispatches();
+
 /**
  * @brief Create the wake signal and launch the completion-monitor thread
  *

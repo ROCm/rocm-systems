@@ -43,3 +43,13 @@ target_link_libraries(hip-graph-attribution PRIVATE Threads::Threads
 
 # find_package(rocprofiler-sdk-roctx REQUIRED) target_link_libraries(hip-graph-attribution
 # PRIVATE rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
+
+add_executable(hip-graph-completion-lifecycle completion-lifecycle.hip)
+set_target_properties(hip-graph-completion-lifecycle PROPERTIES ENABLE_EXPORTS ON)
+target_link_libraries(
+    hip-graph-completion-lifecycle PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+                                           Threads::Threads)
+foreach(mode callback teardown)
+    add_test(NAME hip-graph-completion-${mode} COMMAND hip-graph-completion-lifecycle
+                                                       ${mode})
+endforeach()
