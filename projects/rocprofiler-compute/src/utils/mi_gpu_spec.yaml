@@ -30,6 +30,7 @@
 #               | -- mfma or wmma # Data types with a matrix ceiling, by matrix type
 #               | -- mfma_mixed or wmma_mixed # Mixed-precision matrix types, not plotted
 #           |-- experimental: needs --experimental to profile or analyze
+#           |-- sdk_counter_definitions: profile with the counter definitions that rocprofiler-sdk ships, not sdk_config.yaml (default: false)
 #
 # --------------------------------------------------------------------------------
 
@@ -378,6 +379,7 @@ mi_gpu_spec:
     # gfx115x parts use unified memory (no separate MCDs like a dGPU)
     gpu_archs:
       - gpu_arch: gfx1150
+        sdk_counter_definitions: true
         perfmon_config:
           SQ: 8
           TA: 2
@@ -402,6 +404,7 @@ mi_gpu_spec:
               physical: 5390
 
       - gpu_arch: gfx1151
+        sdk_counter_definitions: true
         perfmon_config:
           SQ: 8
           TA: 2
@@ -426,6 +429,7 @@ mi_gpu_spec:
               physical: 5510 # 0x1586
 
       - gpu_arch: gfx1152
+        sdk_counter_definitions: true
         perfmon_config:
           SQ: 8
           TA: 2
@@ -450,6 +454,7 @@ mi_gpu_spec:
               physical: 4372
 
       - gpu_arch: gfx1153
+        sdk_counter_definitions: true
         perfmon_config:
           SQ: 8
           TA: 2
@@ -478,6 +483,7 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx1200
         experimental: true
+        sdk_counter_definitions: true
         perfmon_config:
           SQ: 8
           SQG: 8
@@ -493,7 +499,7 @@ mi_gpu_spec:
           GL2A: 4
           GL2C: 4
         roofline:
-          # Only the levels that have a kernel point (AI VRAM, AI L0, AI LDS).
+          # Only the levels that have a kernel point (AI VRAM, AI GL0, AI LDS).
           bandwidth: [VRAM, L0, LDS]
           # No native support for I8 or I64. RDNA4 has no native 8-bit VALU
           # and no native 64-bit integer multiply-add.
@@ -512,6 +518,7 @@ mi_gpu_spec:
               physical: 29839  # 0x748F
       - gpu_arch: gfx1201
         experimental: true
+        sdk_counter_definitions: true
         perfmon_config:
           SQ: 8
           SQG: 8
@@ -527,7 +534,7 @@ mi_gpu_spec:
           GL2A: 4
           GL2C: 4
         roofline:
-          # Only the levels that have a kernel point (AI VRAM, AI L0, AI LDS).
+          # Only the levels that have a kernel point (AI VRAM, AI GL0, AI LDS).
           bandwidth: [VRAM, L0, LDS]
           # No native support for I8 or I64. RDNA4 has no native 8-bit VALU
           # and no native 64-bit integer multiply-add.

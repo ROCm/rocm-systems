@@ -153,11 +153,11 @@ Install from source
 For runtime configuration options and modulefile-based environment setup, see
 :doc:`./source-install`:
 
-* :ref:`core-install-rocprof-var` — configure the ``ROCPROF`` environment
+* :ref:`core-install-rocprof-var`: configure the ``ROCPROF`` environment
   variable to select a profiling backend.
-* :ref:`core-install-modulefiles` — load ROCm Compute Profiler via Lmod
+* :ref:`core-install-modulefiles`: load ROCm Compute Profiler via Lmod
   modulefiles for shared multi-user installations.
-* :ref:`core-install-cmake-vars` — CMake variables for custom install paths,
+* :ref:`core-install-cmake-vars`: CMake variables for custom install paths,
   Python dependency locations, and build options.
 
 .. _tarball-install:

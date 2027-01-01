@@ -15,6 +15,7 @@ on:
       - '!**/.spellcheck.local.yaml'
       - '!**/.wordlist.txt'
       - '!projects/rocprofiler-compute/docs/**'
+      - '!projects/rocprofiler-compute/development_docs/**'
       - '!projects/rocprofiler-compute/docker/**'
   pull_request:
     paths:
@@ -28,6 +29,7 @@ on:
       - '!**/.spellcheck.local.yaml'
       - '!**/.wordlist.txt'
       - '!projects/rocprofiler-compute/docs/**'
+      - '!projects/rocprofiler-compute/development_docs/**'
       - '!projects/rocprofiler-compute/docker/**'
   workflow_dispatch:
 

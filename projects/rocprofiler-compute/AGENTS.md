@@ -1,4 +1,4 @@
-# AI Agent Guidelines — rocprofiler-compute
+# AI Agent Guidelines: rocprofiler-compute
 
 ## README
 
@@ -16,10 +16,11 @@ nesting, code organization, and testing conventions.
 
 ## C++ Code Style
 
-Read and follow **[`CPP_CODING_STYLE.md`](CPP_CODING_STYLE.md)** before generating
-or modifying any C++ or CMake code. It indexes one file per topic under
-`.ai/rules/cpp/`, covering the language version, performance, testability,
-callback boundaries, naming, comments, STL usage, and CMake.
+Read and follow **[`cpp-coding-style.md`](development_docs/development_guidelines/cpp-coding-style.md)**
+before generating or modifying any C++ or CMake code. It indexes one file per
+topic under `development_docs/development_guidelines/cpp/`, covering the
+language version, performance, testability, callback boundaries, naming,
+comments, STL usage, and CMake.
 
 ## Writing Style
 
@@ -40,15 +41,18 @@ one, changing one, reviewing one, or answering questions about one.
 
 ## Tooling
 
+`src/` is production code. `tools/` holds developer tools only, and code that only a
+tool uses lives there, never in `src/`. **[`tools/README.md`](tools/README.md)** lists
+the tools and the pre-commit hooks that run them.
+
 Scripts under `tools/` generate committed artifacts that must never be
 hand-edited. **[`CONTRIBUTING.md`](CONTRIBUTING.md)** says which change
 requires which script.
 
-Put tests for `tools/` scripts in `tools/test_*.py`. Register each module in
-`CMakeLists.txt` with its own `add_test` inside `if(NOT TEST_FROM_INSTALL)`,
-because the install tree has no `tools/`. Add its test name to each category
-in `tests/test_categories.yaml` and to every `*_exclude` list there, so CI skips
-it.
+Put tests for `tools/` scripts in `tools/test_*.py`. Register each one in
+`CMakeLists.txt` inside `if(NOT TEST_FROM_INSTALL)`, because the install tree
+has no `tools/`. Add each one to every `*_exclude` list in
+`tests/test_categories.yaml`, so CI skips it.
 
 ## Git Workflows
 

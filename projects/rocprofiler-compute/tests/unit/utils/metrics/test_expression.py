@@ -13,10 +13,7 @@ from utils.metrics.expression import (
     InvalidExpressionError,
     build_eval_string,
     columns_read,
-    update_denominator_string,
-    update_normal_unit_string,
 )
-from utils.utils_counter_defs import UNIT_COUNTER
 
 # =============================================================================
 # Tests for utils.metrics.expression
@@ -29,10 +26,6 @@ class TestExpression:
     def test_build_eval_string_returns_empty_for_empty_equation(self):
         """build_eval_string returns the empty string when given an empty equation."""
         assert build_eval_string("") == ""
-
-    def test_update_denominator_string_returns_empty_for_empty_equation(self):
-        """update_denominator_string returns the empty string when input is empty."""
-        assert update_denominator_string("", "per_wave") == ""
 
     def test_visit_call_raises_for_unknown_function(self):
         """CodeTransformer rejects unsupported function calls."""
@@ -51,49 +44,6 @@ class TestExpression:
         )
         result = transformer.visit_Call(supported_call)
         assert result.func.id == "to_min", f"Expected 'to_min', got: {result.func.id}"
-
-    def test_update_denominator_string_substitutes_denom_for_per_wave(self):
-        """update_denominator_string replaces $denom."""
-        result = update_denominator_string("SUM(SQ_WAVES) / SUM($denom)", "per_wave")
-        assert "$denom" not in result
-        assert "SQ_WAVES" in result
-
-    def test_update_denominator_string_substitutes_denom_for_per_cycle(self):
-        """update_denominator_string injects $GRBM_GUI_ACTIVE_PER_XCD for per_cycle."""
-        result = update_denominator_string("SUM(DATA) / SUM($denom)", "per_cycle")
-        assert "$GRBM_GUI_ACTIVE_PER_XCD" in result
-
-    def test_update_denominator_string_substitutes_denom_for_per_second(self):
-        """update_denominator_string substitutes the timestamp delta for per_second."""
-        result = update_denominator_string("SUM(DATA) / SUM($denom)", "per_second")
-        assert "End_Timestamp - Start_Timestamp" in result
-
-    def test_update_denominator_string_substitutes_denom_for_per_kernel(self):
-        """update_denominator_string substitutes UNIT_COUNTER for per_kernel."""
-        result = update_denominator_string("SUM($denom)", "per_kernel")
-        assert result == f"SUM({UNIT_COUNTER})"
-
-    def test_update_denominator_string_keeps_denom_for_unsupported_unit(self):
-        """update_denominator_string leaves $denom in place for unknown units."""
-        result = update_denominator_string(
-            "SUM(DATA) / SUM($denom)", "unsupported_unit"
-        )
-        assert "$denom" in result
-
-    @pytest.mark.parametrize(
-        "equation, normal_unit, expected",
-        [
-            ("(Prefix + $normUnit)", "per_wave", "Prefix per wave"),
-            ("GB/s", "per_kernel", "GB/s"),
-            ("Conflicts per Access", "per_kernel", "Conflicts per Access"),
-        ],
-    )
-    def test_update_normal_unit_string(self, equation, normal_unit, expected):
-        """Substitutes $normUnit and leaves case intact elsewhere.
-
-        Regression for .capitalize() mangling "GB/s" into "Gb/s".
-        """
-        assert update_normal_unit_string(equation, normal_unit) == expected
 
     @pytest.mark.parametrize(
         "formula",

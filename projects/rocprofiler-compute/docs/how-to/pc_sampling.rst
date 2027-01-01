@@ -17,7 +17,7 @@ Using PC sampling in ROCm Compute Profiler
 Program Counter (PC) sampling service for GPU profiling is a profiling technique that periodically samples the program counter during the GPU kernel execution to understand code execution patterns and hotspots.
 
 ROCm Compute Profiler supports Host Trap PC sampling and Stochastic (Hardware-Based) PC sampling.
-Host Trap PC sampling is enabled for AMD Instinct MI200 Series and later
+Host Trap PC sampling is enabled for AMD Instinct™ MI200 Series and later
 GPUs. Stochastic (hardware-based) PC sampling is enabled for
 AMD Instinct MI300 Series and later GPUs. Stochastic PC sampling provides additional information that tells whether a sampled wave issued an instruction for a particular PC. It also provides the reason
 for not issuing the instruction (stall reason). This type of information is
@@ -28,9 +28,21 @@ Profiling options
 For using profiling options for PC sampling the configuration needed are:
 
 * ``--pc-sampling-method``: Should be either ``stochastic`` or ``host_trap``, (DEFAULT: stochastic)
-* ``--pc-sampling-interval``: The accepted range is read from the device; see ``rocprofv3-avail info --pc-sampling``. When the device cannot be queried, 1 to 1048576 is accepted. For ``stochastic`` sampling, the interval is in cycles and must be a power of 2 (DEFAULT: 1048576). For ``host_trap`` sampling, the interval is in microseconds (DEFAULT: 512). When omitted, the method-appropriate default is used.
+* ``--pc-sampling-interval``:
+
+  * The accepted range is read from the device; see ``rocprofv3-avail info --pc-sampling``.
+  * When the device cannot be queried, 1 to 1048576 is accepted.
+  * For ``stochastic`` sampling, the interval is in cycles and must be a power of 2 (DEFAULT: 1048576).
+  * For ``host_trap`` sampling, the interval is in microseconds (DEFAULT: 512).
+  * When omitted, the method-appropriate default is used.
+  * If the run collects no samples, profile mode stops with an error. Try a smaller interval.
 
 ``--set`` can't be used with ``--pc-sampling``.
+
+``--pc-sampling`` on its own collects PC samples and no counters. To also
+collect counters, select their blocks with ``-b``, for example ``-b 2``.
+Analyze shows the PC sampling table after the other blocks, under the
+``PC Sampling`` heading.
 
 **Sample command:**
 
@@ -56,8 +68,7 @@ documentation, and the analysis output prints a link to it above the table:
 .. code-block:: shell-session
 
    --------------------------------------------------------------------------------
-   21. PC Sampling
-   21.1 PC Sampling
+   PC Sampling
    Stall reason definitions: https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/cdna3-cdna4-pc-sampling.html#stall-reasons
 
 Analysis options
@@ -79,10 +90,61 @@ Two columns describe how well each kernel used the machine:
   wave. A low value means there were too few waves to hide latency. Shown for
   ``stochastic`` only, because ``host_trap`` records carry no wave count.
 
-Both are averaged over the kernel's samples. A kernel built for wave64 on a
-device that reports a wave size of 32 sets more lanes than that size, so
-``active_thread_percent`` is capped at 100 and analyze warns once with how many
-lines were capped.
+Both are averaged over the kernel's samples. With ``stochastic`` sampling,
+``active_thread_percent`` is a weighted average, where the weight of a sample
+is its wave occupancy. So the value shows what an average wave sees.
+
+``active_thread_percent`` divides the active lanes by the wave size that
+``rocminfo`` reports for the GPU. A kernel built for wave64 on a GPU for which
+``rocminfo`` reports a wave size of 32 shows twice its true
+``active_thread_percent``. Analyze warns once when a sample has more active
+lanes than the reported wave size.
+
+.. _pc-sampling-hotspot-hole-active:
+
+Hotspot, hole, and active
+-------------------------
+
+With ``stochastic`` sampling, the PC sampling table also shows where the
+waves spent their time, and how much of that time was lost. One sample stands
+for every wave on its CU, so it counts once for each wave on that CU.
+
+* ``hotspot_percent``: percent of the time that the waves spent in the kernel.
+  It counts every sample.
+* ``hole_percent``: percent of the time that the waves waited while no other
+  wave kept the execution pipeline of their instruction busy. This time is
+  lost.
+* ``active_percent``: percent of the time that the sampled wave issued its
+  instruction.
+* ``valu_active_percent``: the ``active_percent`` of the kernel's instructions
+  that run on the VALU execution pipeline.
+* ``matrix_active_percent``: the ``active_percent`` of the kernel's
+  instructions that run on the MATRIX execution pipeline.
+
+Every percent is a share of the time of all samples in the workload, including
+the samples of kernels that ``-k`` filters out. So the percents of a kernel are
+the sums of the percents of its instructions. The ``hotspot_percent`` values of
+all kernels can add up to less than 100, because some samples may not belong to
+any listed kernel. For example, the ROCm runtime can run its own kernels to copy
+or fill memory (blit kernels).
+
+``hole_percent`` plus ``active_percent`` is at most ``hotspot_percent``. The rest
+is time when the waves waited while another wave kept the execution pipeline
+busy, and time when a sample cannot tell whether its wave caused the stall.
+
+``hole_percent``, ``valu_active_percent``, and ``matrix_active_percent`` also
+need to know which execution pipeline runs each instruction. When analyze does
+not know this for a GPU, it warns and leaves these columns empty.
+``host_trap`` sampling does not show any of these columns.
+
+.. important::
+
+   * ``valu_active_percent`` and ``matrix_active_percent`` count issued
+     instructions, not busy cycles.
+   * One MFMA instruction keeps the MATRIX execution pipeline busy for many
+     cycles. So
+     ``matrix_active_percent`` is much lower than the counter-based ``MFMA Util``
+     metric. Do not compare the two.
 
 To find the hot instructions and source lines of a kernel, use the
 :ref:`per-kernel ISA and source files <pc-sampling-per-kernel-csv>` of CSV
@@ -109,23 +171,25 @@ output.
    ╘═════════╧═════════════════════════╧═════════╧═════════════════════════╛
 
 ``stochastic`` PC sampling, which adds the ``issue_count``, ``stall_count``,
-``wave_occupancy_percent``, and ``stall_reason`` columns:
+``wave_occupancy_percent``, ``hole_percent``, ``active_percent``,
+``hotspot_percent``, ``valu_active_percent``, ``matrix_active_percent``, and
+``stall_reason`` columns:
 
 .. code-block:: shell-session
 
    $ rocprof-compute analyze -p <workload_dir>
 
-   ╒═════════╤═════════════════════════╤═════════╤═════════════════════════╤═══════════════╤═══════════════╤══════════════════════════╤═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╕
-   │   index │ Kernel_Name             │   count │   active_thread_percent │   issue_count │   stall_count │   wave_occupancy_percent │ stall_reason                                                                                                                                                                                        │
-   ╞═════════╪═════════════════════════╪═════════╪═════════════════════════╪═══════════════╪═══════════════╪══════════════════════════╪═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╡
-   │       0 │ vgprbound(int, double*) │  253159 │                   99.41 │         77966 │        175193 │                    49.51 │ [('ARBITER_NOT_WIN', 164088), ('ALU_DEPENDENCY', 5487), ('NO_INSTRUCTION_AVAILABLE', 3477), ('INTERNAL_INSTRUCTION', 1163), ('WAITCNT', 921), ('ARBITER_WIN_EX_STALL', 57)]                         │
-   ├─────────┼─────────────────────────┼─────────┼─────────────────────────┼───────────────┼───────────────┼──────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-   │       1 │ sgprbound(int, double*) │  141176 │                  100.00 │         30958 │        110218 │                    98.98 │ [('ARBITER_NOT_WIN', 102816), ('ALU_DEPENDENCY', 4283), ('NO_INSTRUCTION_AVAILABLE', 2434), ('INTERNAL_INSTRUCTION', 641), ('WAITCNT', 44)]                                                         │
-   ├─────────┼─────────────────────────┼─────────┼─────────────────────────┼───────────────┼───────────────┼──────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-   │       2 │ ldsbound(int, double*)  │   79579 │                   98.73 │         42296 │         37283 │                    24.69 │ [('ARBITER_NOT_WIN', 25600), ('ALU_DEPENDENCY', 3464), ('NO_INSTRUCTION_AVAILABLE', 2886), ('WAITCNT', 1869), ('ARBITER_WIN_EX_STALL', 1716), ('INTERNAL_INSTRUCTION', 936), ('BARRIER_WAIT', 812)] │
-   ├─────────┼─────────────────────────┼─────────┼─────────────────────────┼───────────────┼───────────────┼──────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-   │       3 │ empty(int, double*)     │      31 │                  100.00 │             0 │            31 │                     8.97 │ [('NO_INSTRUCTION_AVAILABLE', 31)]                                                                                                                                                                  │
-   ╘═════════╧═════════════════════════╧═════════╧═════════════════════════╧═══════════════╧═══════════════╧══════════════════════════╧═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╛
+   ╒═════════╤═════════════════════════╤═════════╤═════════════════════════╤═══════════════╤═══════════════╤══════════════════════════╤════════════════╤══════════════════╤═══════════════════╤═══════════════════════╤═════════════════════════╤═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╕
+   │   index │ Kernel_Name             │   count │   active_thread_percent │   issue_count │   stall_count │   wave_occupancy_percent │   hole_percent │   active_percent │   hotspot_percent │   valu_active_percent │   matrix_active_percent │ stall_reason                                                                                                                                                                                        │
+   ╞═════════╪═════════════════════════╪═════════╪═════════════════════════╪═══════════════╪═══════════════╪══════════════════════════╪════════════════╪══════════════════╪═══════════════════╪═══════════════════════╪═════════════════════════╪═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╡
+   │       0 │ vgprbound(int, double*) │  196214 │                   99.26 │         61652 │        134562 │                    49.78 │           0.88 │            11.51 │             36.71 │                 10.21 │                    0.00 │ [('ARBITER_NOT_WIN', 125221), ('NO_INSTRUCTION_AVAILABLE', 4250), ('ALU_DEPENDENCY', 4025), ('INTERNAL_INSTRUCTION', 799), ('WAITCNT', 223), ('ARBITER_WIN_EX_STALL', 44)]                          │
+   ├─────────┼─────────────────────────┼─────────┼─────────────────────────┼───────────────┼───────────────┼──────────────────────────┼────────────────┼──────────────────┼───────────────────┼───────────────────────┼─────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+   │       1 │ sgprbound(int, double*) │  155736 │                  100.00 │         26174 │        129562 │                    99.07 │           0.85 │             9.61 │             57.98 │                  8.94 │                    0.00 │ [('ARBITER_NOT_WIN', 125026), ('ALU_DEPENDENCY', 2453), ('NO_INSTRUCTION_AVAILABLE', 1373), ('INTERNAL_INSTRUCTION', 665), ('WAITCNT', 45)]                                                         │
+   ├─────────┼─────────────────────────┼─────────┼─────────────────────────┼───────────────┼───────────────┼──────────────────────────┼────────────────┼──────────────────┼───────────────────┼───────────────────────┼─────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+   │       2 │ ldsbound(int, double*)  │   57098 │                   98.28 │         29928 │         27170 │                    24.74 │           0.61 │             2.77 │              5.31 │                  2.36 │                    0.00 │ [('ARBITER_NOT_WIN', 17355), ('ALU_DEPENDENCY', 2666), ('NO_INSTRUCTION_AVAILABLE', 2390), ('WAITCNT', 2019), ('ARBITER_WIN_EX_STALL', 1458), ('BARRIER_WAIT', 648), ('INTERNAL_INSTRUCTION', 634)] │
+   ├─────────┼─────────────────────────┼─────────┼─────────────────────────┼───────────────┼───────────────┼──────────────────────────┼────────────────┼──────────────────┼───────────────────┼───────────────────────┼─────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+   │       3 │ empty(int, double*)     │      33 │                  100.00 │             0 │            33 │                     8.62 │           0.00 │             0.00 │              0.00 │                  0.00 │                    0.00 │ [('NO_INSTRUCTION_AVAILABLE', 33)]                                                                                                                                                                  │
+   ╘═════════╧═════════════════════════╧═════════╧═════════════════════════╧═══════════════╧═══════════════╧══════════════════════════╧════════════════╧══════════════════╧═══════════════════╧═══════════════════════╧═════════════════════════╧═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╛
 
 Analyze multi-process workloads
 -------------------------------
@@ -188,8 +252,14 @@ Each file holds one row per instruction line, ordered by code object offset:
    * - ``Instruction line``
      - Disassembled instruction.
    * - ``Instruction type``
-     - Hardware pipeline that runs the instruction, such as ``VALU`` or
-       ``MATRIX``. Empty when the instruction is not classified.
+     - Instruction type that the compiler assigns to the instruction, such as
+       ``VALU`` or ``VMEM``. Empty when the instruction is not classified.
+   * - ``Hardware instruction type``
+     - Execution pipeline reported by the hardware for the instruction:
+       ``VALU``, ``MATRIX``, ``SCALAR``, ``VMEM_TEX``, ``FLAT``, ``LDS``, or
+       ``MISC``. It is the one reported most often in the ``stochastic`` samples
+       of the instruction. Empty when no sample caught the wave ready to issue,
+       for example at an ``s_waitcnt``.
    * - ``Total count``
      - Samples that landed on this instruction.
    * - ``Issue count``
@@ -202,6 +272,9 @@ Each file holds one row per instruction line, ordered by code object offset:
    * - ``Active thread percent``
      - Percent of the wave's lanes that were active at this instruction. A low
        value means control flow masked lanes off.
+   * - ``Hole percent``, ``Active percent``, ``Hotspot percent``
+     - Percents of the time of all samples in the workload, as described in
+       :ref:`pc-sampling-hotspot-hole-active`. Empty for ``host_trap``.
    * - ``Stall <REASON>``
      - Samples stalled at this instruction for that reason.
    * - ``Source``
@@ -245,6 +318,8 @@ that line:
      - Sums over the instructions compiled from this line.
    * - ``Wave occupancy percent``, ``Active thread percent``
      - Averages over the samples of those instructions.
+   * - ``Hole percent``, ``Active percent``, ``Hotspot percent``
+     - Sums over the instructions compiled from this line.
    * - ``ISA references``
      - Rows of those instructions in the per-kernel ISA files, as
        ``<kernel folder>/<ISA file>:<instruction line numbers>``, with one ISA
@@ -253,7 +328,8 @@ that line:
 An instruction from inlined code counts in full toward every source line of its
 inline stack. For example, an instruction that reads ``blockDim.x`` counts toward
 both the HIP header lines that implement it and the application line that reads
-it.
+it. So the ``Hotspot percent`` values of all source lines can add up to more
+than 100.
 
 Some instructions have no source line number, shown as ``<file>:?`` in the
 per-kernel ISA files. A file with such instructions starts with an
@@ -269,4 +345,6 @@ number.
 
   * PC sampling now only shows assembly instructions collected in our record of pc samples and not all instructions of compiled code are represented.
   * Source information requires the target app to be built with debug info (for example ``hipcc -g``). Without it, samples map to assembly only: profile mode captures no source files, and the ``Source`` column of the per-kernel CSV is empty.
+  * Profile an optimized build. ``-O0`` builds are not supported. Code built at ``-O0`` runs very differently from optimized code, so its hot instructions and stalls are not the ones to tune.
+  * The compiler can keep a device function as a separate function that the kernel calls. This happens at ``-O0`` (for example for ``__syncthreads``), and in optimized builds for ``__noinline__`` or recursive functions. Samples in such a function count toward the kernel, and their counts are correct, but they have no instruction text or source line.
   * The ``Source`` column can show ``?`` instead of a line number, such as ``kernel.cpp:?``. The compiler does this when it builds one instruction from several source lines. To find the source of such an instruction, look at the source lines of the instructions it depends on. For example, a wait instruction such as ``s_waitcnt`` depends on earlier memory and LDS operations, such as ``global_*``, ``buffer_*``, ``s_load*`` or ``ds_*`` instructions.

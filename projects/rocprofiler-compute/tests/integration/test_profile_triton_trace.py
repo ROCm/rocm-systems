@@ -10,19 +10,13 @@ from pathlib import Path
 import common
 import pytest
 
+from ml_api_tracing.marker_format import parse_marker_function
 from tests.integration.common import config, require_triton
 from utils import csv_compression
 
-
-def assert_marker_records_named_operands(markers, kernel_name):
-    """Require each marker for kernel_name to carry named tensor args, not grid."""
-    rows = [fn for fn in markers if kernel_name in fn]
-    assert rows, f"missing {kernel_name} in markers"
-    for fn in rows:
-        assert "|args=(" in fn, fn
-        assert "a_ptr=float32[" in fn, fn
-        assert "grid=" not in fn, fn
-        assert "|args=n/a|" not in fn, fn
+SILU_KERNEL_ARGS = (
+    "(x_ptr=float32[512x2048], out_ptr=float32[512x2048], n=1048576, BLOCK_SIZE=1024)"
+)
 
 
 @pytest.fixture(scope="module")
@@ -68,24 +62,33 @@ def triton_trace_profiled_workload(
 
 def test_triton_trace_profile_csvs(triton_trace_profiled_workload):
     workload_dir = triton_trace_profiled_workload
-    marker_files = list(Path(workload_dir).glob("**/*marker_api_trace.csv.gz"))
-    assert marker_files, "No marker_api_trace.csv.gz produced"
+    # The native tool traces the ranges, so the SDK tool writes no marker trace.
+    assert list(Path(workload_dir).glob("**/*marker_api_trace.csv.gz")) == []
+    marker_files = sorted(Path(workload_dir).glob("markers_*.csv.gz"))
+    assert marker_files, "No markers CSV from the native tool"
     functions = []
     for marker_file in marker_files:
-        corresponding_counter_file = marker_file.parent / marker_file.name.replace(
-            "marker_api_trace", "counter_collection"
+        dispatch_file = marker_file.with_name(
+            marker_file.name.replace("markers_", "dispatch_", 1)
         )
-        assert corresponding_counter_file.is_file(), (
-            f"counter_collection CSV not found for {marker_file}"
-        )
+        assert dispatch_file.is_file(), f"Dispatch CSV not found for {marker_file}"
         with csv_compression.open_gzip_csv_read(marker_file) as f:
             for row in csv.DictReader(f):
-                functions.append(row["Function"])
+                functions.append(row["message"])
     assert any("|triton" in fn for fn in functions)
-    assert_marker_records_named_operands(functions, "triton.JITFunction.matmul_kernel")
-    assert_marker_records_named_operands(
-        functions, "triton.CompiledKernel.matmul_kernel"
-    )
+    silu_markers = [
+        marker
+        for marker in map(parse_marker_function, functions)
+        if marker["Operator_Name"].endswith(".silu_kernel")
+    ]
+    assert {marker["Operator_Name"] for marker in silu_markers} == {
+        "triton.JITFunction.silu_kernel",
+        "triton.CompiledKernel.silu_kernel",
+    }
+    for marker in silu_markers:
+        assert marker["args"] == SILU_KERNEL_ARGS, (
+            f"Incorrect silu_kernel arguments: {marker['args']}"
+        )
 
 
 def test_list_triton_operators_prints_call_tree(

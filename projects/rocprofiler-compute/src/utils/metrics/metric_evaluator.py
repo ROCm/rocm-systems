@@ -72,7 +72,7 @@ def collectables_per_table(
     for eval_string, table_index in zip(eval_strings, table_index_of_row):
         if table_index != merged_index:
             _, row_collectables = extract_counters_and_variables(
-                eval_string, collectables, include_supported_denom=False
+                eval_string, collectables
             )
             collectables_to_evaluate[table_index].update(row_collectables)
 
@@ -90,7 +90,7 @@ def collectables_per_table(
         if tables_holding[collectable]:
             first_holding = min(tables_holding[collectable])
             _, collectables_it_uses = extract_counters_and_variables(
-                formula, collectables, include_supported_denom=False
+                formula, collectables
             )
             collectables_to_evaluate[first_holding].add(collectable)
             collectables_to_evaluate[first_holding].update(collectables_it_uses)

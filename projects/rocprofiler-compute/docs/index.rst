@@ -103,8 +103,6 @@ in practice.
 
       * :doc:`conceptual/definitions`
 
-        * :ref:`normalization-units`
-
    .. grid-item-card:: Tutorials
 
       * :doc:`tutorial/profiling-by-example`

@@ -56,6 +56,10 @@ version matches these skills. Activate that environment with
 script, note the full path of its Python before you activate, and run the
 script with that path.
 
+Profile and analyze with the same rocprof-compute version. If the user has a
+workload from another version, profile the application again with this
+version.
+
 ## 1. Collect
 
 Collect only the roofline block:
@@ -68,8 +72,8 @@ On ROCm 10.2 and earlier, use `-b roof` instead of `--roofline`.
 
 Collecting it runs microbenchmarks in addition to profiling the application,
 which takes extra time. They are skipped when `-b` or `--set` selects blocks
-that leave out roofline (block 4), or with the deprecated `--no-roof`, so an
-existing profile collected that way has no roofline data.
+that leave out roofline (block 4), so an existing profile collected that way has
+no roofline data. On ROCm 10.3 and earlier, `--no-roof` also skips them.
 
 MI100 (gfx908) does not support the roofline microbenchmarks. Every other
 supported architecture does. On MI100 a full profile skips the benchmark and
@@ -99,7 +103,8 @@ also runs the roofline benchmarks.
   block's metrics with `rocprof-compute --list-metrics <alias>`. On ROCm 10.2
   and earlier, use `--list-blocks <gfx_arch>` and `--list-metrics <gfx_arch>`.
   Pass `-b` only the block aliases, block ids, or metric ids (for example
-  `2.1.0`) the question needs. Aliases differ by architecture.
+  `lds.util`) the question needs. Aliases differ by architecture. On ROCm 10.3
+  and earlier, metric ids are numeric, such as `2.1.0`.
 - `--set <set_name>` collects a predefined topic in one pass.
   `rocprof-compute profile --list-sets` lists the sets.
 - Add `-k <kernel_name>` when the user names the kernels that matter.
@@ -171,7 +176,7 @@ To compare many kernels, write the
 
 | Cause | What to do |
 |---|---|
-| Profiled with `--no-roof`, or `-b`/`--set` without block 4 | re-profile without `--no-roof`; add `--roofline` to `-b`, or replace `--set` with `-b` blocks plus `--roofline` (no set includes block 4) |
+| Profiled with `-b`/`--set` without block 4, or with `--no-roof` (ROCm 10.3 and earlier) | add `--roofline` to `-b`, or replace `--set` with `-b` blocks plus `--roofline` (no set includes block 4) |
 | Architecture has no microbenchmark support | use Speed-of-Light and the `rocprof-compute-memory` skill instead |
 | `roofline.csv` absent from the workload directory | the benchmark did not complete; check the profile log |
 

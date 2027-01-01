@@ -7,8 +7,8 @@ glarb.gl2_atomic_bw:
     the GL2 cache. Each request counts as 64 bytes.
 glarb.glarba_req:
   name: GLARBA Requests
-  formula: SUM(GLARBA_ARB_REQUESTS_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GLARBA_ARB_REQUESTS_sum)
+  unit: Requests
   description: Total requests arbitrated by Graphics Level Arbiter.
 glarb.glarba_req_bus_util:
   name: GLARBA Request Bus Utilization
@@ -40,8 +40,8 @@ glarb.glarbc_buffer_full_stall:
     buffer.
 glarb.glarbc_client_wr_acks:
   name: GLARBC-Client Write ACKs
-  formula: SUM(GLARBC_GLARB_RET_ACK_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GLARBC_GLARB_RET_ACK_sum)
+  unit: Count
   description: >-
     Number of write acknowledgments returned from Graphics Level Arbiter to GL1 clients.
 glarb.glarbc_gl2_rd_lat:
@@ -51,8 +51,8 @@ glarb.glarbc_gl2_rd_lat:
   description: Average Graphics Level Arbiter to GL2 read latency.
 glarb.glarbc_gl2_wr_acks:
   name: GLARBC-GL2 Write ACKs
-  formula: SUM(GLARBC_GL2_RET_ACK_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GLARBC_GL2_RET_ACK_sum)
+  unit: Count
   description: >-
     Number of write acknowledgments received from GL2 by Graphics Level Arbiter.
 glarb.glarbc_gl2_wr_lat:
@@ -62,18 +62,18 @@ glarb.glarbc_gl2_wr_lat:
   description: ''
 glarb.glarbc_req:
   name: GLARBC Requests
-  formula: SUM(GLARBC_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GLARBC_REQ_sum)
+  unit: Requests
   description: Total requests forwarded by Graphics Level Arbiter to GL2.
 glarb.glarbc_req_atomic_with_return:
   name: GLARBC Requests - Atomic with Return
-  formula: SUM(GLARBC_REQ_ATOMIC_WITH_RET_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GLARBC_REQ_ATOMIC_WITH_RET_sum)
+  unit: Requests
   description: Number of returning Graphics Level Arbiter atomic requests.
 glarb.glarbc_req_atomic_without_return:
   name: GLARBC Requests - Atomic Without Return
-  formula: SUM(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum)
+  unit: Requests
   description: Number of non-returning Graphics Level Arbiter atomic requests.
 glarb.glarbc_req_bw_rd:
   name: GLARBC Request Bandwidth - Read
@@ -91,13 +91,13 @@ glarb.glarbc_req_bw_wr:
     the GL2 cache.
 glarb.glarbc_req_rd:
   name: GLARBC Requests - Read
-  formula: SUM(GLARBC_REQ_READ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GLARBC_REQ_READ_sum)
+  unit: Requests
   description: Number of Graphics Level Arbiter read requests.
 glarb.glarbc_req_wr:
   name: GLARBC Requests - Write
-  formula: SUM(GLARBC_REQ_WRITE_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GLARBC_REQ_WRITE_sum)
+  unit: Requests
   description: Number of Graphics Level Arbiter write requests.
 glarb.glarbc_return_arbitration_lat:
   name: GLARBC Return Arbitration Latency

@@ -73,7 +73,7 @@ class Bench_gfx9(benchmark_base.Bench_base):
         # All other cache and FLOPs definitions are completed in the Bench_base
         # class set_kernel_source()
 
-        # HBM Bandwidth benchmark — read-only with non-temporal loads
+        # HBM Bandwidth benchmark: read-only with non-temporal loads
         self.device_memory_bw_src = """
         extern "C" __global__ void HBM_bw(__uint128_t *src, long numSteps)
         {

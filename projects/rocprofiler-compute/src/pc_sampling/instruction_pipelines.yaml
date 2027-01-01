@@ -14,7 +14,7 @@
 #
 # repo, commit: the llvm-project checkout the mnemonics were read from.
 repo: https://github.com/ROCm/llvm-project
-commit: 522f87a2aede45bb5060a6a1972ac45945c07138
+commit: 22f991168c275b2b5bb552eb84ad358be2d206f6
 arch_overrides:
   gfx908:
     FLAT:
@@ -278,6 +278,7 @@ pipelines:
   - v_dot8_
   - v_dot8c_
   - v_dual_
+  - v_exclusive_
   - v_exp_
   - v_ffbh_
   - v_ffbl_
@@ -359,6 +360,7 @@ pipelines:
   - v_tanh_
   - v_trig_
   - v_trunc_
+  - v_wave_
   - v_wmma_ld_
   - v_writelane_
   - v_xad_

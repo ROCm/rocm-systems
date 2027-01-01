@@ -28,14 +28,18 @@ from memory_chart.loader import LAYOUT_VERSION, Layouts
 from pc_sampling.code_object_analysis import (
     CodeObjectSymbol,
     InstructionPipelines,
-    load_code_object_disassemblies,
+)
+from pc_sampling.pc_samples import (
+    PcSamples,
+    WorkloadPcSamples,
+    process_pc_sampling_kernel_traces,
 )
 from pc_sampling.pc_sampling_analysis import (
     SOURCE_LINE_MISSING,
     InstructionLineRecord,
     SampleCountsRecord,
-    aggregate_instruction_lines,
-    load_aggregated_pc_sampling,
+    aggregate_instruction_line_groups,
+    aggregate_pc_sampling,
 )
 from pc_sampling.per_kernel_isa_export import (
     WorkloadIsaExport,
@@ -55,13 +59,12 @@ from pc_sampling.source_snapshot_analysis import (
     resolve_snapshot_path,
 )
 from rocprof_compute_analyze.analysis_base import OmniAnalyze_Base
+from rocprof_compute_soc.metric_library.loader import Collectables
 from roofline.roofline_main import ROOFLINE_SUPPORTED
 from utils import file_io, schema
 from utils.analysis_orm import Database
 from utils.file_io import (
     load_kernel_short_names,
-    load_pc_sampling_results,
-    process_pc_sampling_kernel_traces,
     rank_kernels_by_total_duration,
     validate_kernel_filter_ids,
 )
@@ -84,7 +87,11 @@ from utils.metrics.aggregation import (
     to_std,
     to_sum,
 )
-from utils.metrics.common import EVAL_BUILTINS, ValuDualIssueDetector
+from utils.metrics.common import (
+    EVAL_BUILTINS,
+    ValuDualIssueDetector,
+    dual_issue_candidates,
+)
 from utils.metrics.expression import transform_expression
 from utils.metrics.metric_evaluator import collectables_per_table, counter_table_index
 from utils.mi_gpu_spec import mi_gpu_specs, roofline_column
@@ -99,9 +106,8 @@ from utils.utils_analysis import (
     impute_counters_iteration_multiplex,
     pass_tables_on_rows,
 )
-from utils.utils_common import get_uuid, get_version, normalize_filter_to_str_list
+from utils.utils_common import get_version, normalize_filter_to_str_list
 from utils.utils_counter_defs import (
-    Collectables,
     extract_counters_and_variables,
 )
 
@@ -184,6 +190,7 @@ def filter_dispatch_frame(
 class MetricInfoRow(NamedTuple):
     name: str
     metric_id: str
+    metric_library_id: Optional[str]
     description: Optional[str]
     unit: Optional[str]
     pct_of_peak: bool
@@ -338,17 +345,22 @@ class db_analysis(OmniAnalyze_Base):
         super().pre_processing()
 
         self._roofline_ceilings_per_workload = self.calc_roofline_ceilings()
-        self._pc_sampling_tool_data_per_workload = (
-            {path: load_pc_sampling_results(path) for path in self._runs}
-            if self.pc_sampling_collected()
-            else {}
-        )
+        self._pc_samples_per_workload = {
+            path: self.load_collected_pc_samples(path) for path in self._runs
+        }
+        self._pc_sampling_records_per_workload = {
+            path: aggregate_pc_sampling(
+                pc_samples, self._runs[path].sys_info.iloc[0].to_dict()
+            )
+            for path, pc_samples in self._pc_samples_per_workload.items()
+        }
+        self.write_pc_sampling_debug_files(self._pc_sampling_records_per_workload)
         self._pmc_df_per_workload, self._pass_tables_per_workload = (
             self.calc_pmc_df_data()
         )
         self._pmc_df_per_workload = self.apply_pmc_filters()
         self._dispatch_data_per_workload = self.calc_dispatch_data(
-            self._pc_sampling_tool_data_per_workload
+            self._pc_samples_per_workload
         )
         (
             self._metrics_info_data_per_workload,
@@ -368,11 +380,7 @@ class db_analysis(OmniAnalyze_Base):
         super().run_analysis()
 
         # Initialize analysis database
-        # Create db uuid
-        if self.get_args().output_name:
-            db_name = f"{self.get_args().output_name}.db"
-        else:
-            db_name = f"rocprof_compute_{get_uuid()}.db"
+        db_name = f"{self.analyze_output_name()}.db"
         Database.init(db_name)
         console_debug(f"Initialized database: {db_name}")
 
@@ -401,7 +409,16 @@ class db_analysis(OmniAnalyze_Base):
             kernel_objs: dict[KernelKey, orm.Kernel] = {}
             kernel_short_names = load_kernel_short_names(
                 workload_path,
-                self._pc_sampling_tool_data_per_workload.get(workload_path, []),
+                {
+                    kernel_name: kernel_short_name
+                    for process_samples in self._pc_samples_per_workload[
+                        workload_path
+                    ].processes
+                    for kernel_name, kernel_short_name in zip(
+                        process_samples.kernels["kernel_name"],
+                        process_samples.kernels["kernel_short_name"],
+                    )
+                },
             )
 
             for dispatch in self._dispatch_data_per_workload.get(
@@ -601,6 +618,7 @@ class db_analysis(OmniAnalyze_Base):
                 metric_objs[value.metric_id] = orm.MetricDefinition(
                     name=metric_info.name,
                     metric_id=metric_info.metric_id,
+                    metric_library_id=metric_info.metric_library_id,
                     description=metric_info.description,
                     unit=metric_info.unit,
                     table_name=metric_info.table_name,
@@ -723,14 +741,11 @@ class db_analysis(OmniAnalyze_Base):
         sampled_instructions: List[
             Tuple[orm.InstructionLine, InstructionLineRecord]
         ] = []
-        tool_data_records = self._pc_sampling_tool_data_per_workload.get(
-            workload_path, []
-        )
-
-        for tool_data in tool_data_records:
-            pid: int = tool_data["metadata"]["pid"]
-
-            for code_object in load_aggregated_pc_sampling(tool_data, sys_info):
+        instruction_records_by_kernel: DefaultDict[
+            orm.Kernel, List[InstructionLineRecord]
+        ] = defaultdict(list)
+        for process in self._pc_sampling_records_per_workload[workload_path]:
+            for code_object in process.code_objects:
                 for instruction_record in code_object.instruction_lines:
                     kernel = kernel_objs.get(instruction_record.kernel_name)
                     if kernel is None:
@@ -742,7 +757,7 @@ class db_analysis(OmniAnalyze_Base):
                         instruction_record,
                         self._get_or_create_code_object_store(
                             code_object_stores,
-                            (pid, code_object.code_object_id),
+                            (process.pid, code_object.code_object_id),
                             code_object.load_base,
                             workload_obj,
                         ),
@@ -752,10 +767,15 @@ class db_analysis(OmniAnalyze_Base):
                         sys_info.get("gpu_arch"),
                     )
                     sampled_instructions.append((instruction_row, instruction_record))
+                    instruction_records_by_kernel[kernel].append(instruction_record)
 
-        # Source lines aggregate the instructions of all processes, so their
-        # states are added once every process is loaded.
+        # Source lines and kernels aggregate the instructions of all processes,
+        # so their states are added once every process is loaded.
         self._add_source_line_sample_states(sampled_instructions)
+        for kernel_row, sample_counts in aggregate_instruction_line_groups(
+            instruction_records_by_kernel
+        ).items():
+            db_analysis._add_pc_sample_state(sample_counts, kernel_row=kernel_row)
         return code_object_stores
 
     @staticmethod
@@ -802,15 +822,17 @@ class db_analysis(OmniAnalyze_Base):
         instruction: Optional[str],
         gpu_arch: Optional[str],
     ) -> Optional[orm.InstructionTypeLookup]:
-        """Return the lookup row for an instruction's execution pipeline.
+        """Return the lookup row of the instruction type that the compiler assigns.
 
         None when the mnemonic is unknown, which leaves the column NULL and
         makes the missing table entry visible.
         """
-        pipeline = InstructionPipelines.lookup(instruction, gpu_arch)
-        if pipeline is None:
+        llvm_instruction_type = InstructionPipelines.lookup(instruction, gpu_arch)
+        if llvm_instruction_type is None:
             return None
-        return Database.get_or_create_type(orm.InstructionTypeLookup, pipeline)
+        return Database.get_or_create_type(
+            orm.InstructionTypeLookup, llvm_instruction_type.value
+        )
 
     @staticmethod
     def _add_instruction_line(
@@ -841,7 +863,12 @@ class db_analysis(OmniAnalyze_Base):
         sample_state = db_analysis._add_pc_sample_state(
             instruction_record, instruction_row=instruction_row
         )
-        for text, count in instruction_record.inst_types.items():
+        if instruction_record.hardware_instruction_type is not None:
+            sample_state.hardware_instruction_type_lookup = Database.get_or_create_type(
+                orm.HardwareInstructionTypeLookup,
+                instruction_record.hardware_instruction_type,
+            )
+        for text, count in instruction_record.sdk_instruction_types.items():
             Database.get_session().add(
                 orm.InstructionSample(
                     pc_sample_state=sample_state,
@@ -874,13 +901,14 @@ class db_analysis(OmniAnalyze_Base):
                     instruction_row
                 ] = instruction_record
 
-        for (
-            source_line_row,
-            instruction_records,
-        ) in instruction_records_by_source_line.items():
+        for source_line_row, sample_counts in aggregate_instruction_line_groups({
+            source_line_row: list(instruction_records.values())
+            for source_line_row, instruction_records in (
+                instruction_records_by_source_line.items()
+            )
+        }).items():
             db_analysis._add_pc_sample_state(
-                aggregate_instruction_lines(list(instruction_records.values())),
-                source_line_row=source_line_row,
+                sample_counts, source_line_row=source_line_row
             )
 
     @staticmethod
@@ -889,8 +917,9 @@ class db_analysis(OmniAnalyze_Base):
         *,
         instruction_row: Optional[orm.InstructionLine] = None,
         source_line_row: Optional[orm.SourceLine] = None,
+        kernel_row: Optional[orm.Kernel] = None,
     ) -> orm.PCSampleState:
-        """Insert the sample state of one instruction line or one source line.
+        """Insert the sample state of one instruction line, source line or kernel.
 
         Also inserts the stall-reason counts of the sample state.
         """
@@ -900,8 +929,14 @@ class db_analysis(OmniAnalyze_Base):
             stall_count=sample_counts.stall_count,
             active_thread_percent=sample_counts.active_thread_percent,
             wave_occupancy_percent=sample_counts.wave_occupancy_percent,
+            hole_percent=sample_counts.hole_percent,
+            active_percent=sample_counts.active_percent,
+            hotspot_percent=sample_counts.hotspot_percent,
+            valu_active_percent=sample_counts.valu_active_percent,
+            matrix_active_percent=sample_counts.matrix_active_percent,
             instruction_line=instruction_row,
             source_line=source_line_row,
+            kernel=kernel_row,
         )
         Database.get_session().add(sample_state)
 
@@ -930,35 +965,21 @@ class db_analysis(OmniAnalyze_Base):
         """Add dispatched kernels' disassembly as instruction lines,
         skipping any offset already present."""
         gpu_arch = sys_info.get("gpu_arch")
-        tool_data_records = self._pc_sampling_tool_data_per_workload.get(
-            workload_path, []
-        )
-        tool_data_by_pid = {
-            tool_data["metadata"]["pid"]: tool_data for tool_data in tool_data_records
-        }
-
-        for pid, disassemblies in load_code_object_disassemblies(workload_path).items():
-            tool_data = tool_data_by_pid.get(pid)
-            if tool_data is None:
-                continue
-
-            load_base_by_id = {
-                code_object["code_object_id"]: code_object.get("load_base")
-                for code_object in tool_data.get("code_objects", [])
-            }
-            kernel_by_symbol = self._kernel_by_symbol(tool_data, kernel_objs)
+        for process_samples in self._pc_samples_per_workload[workload_path].processes:
+            pid = process_samples.pid
+            kernel_by_symbol = self._kernel_by_symbol(process_samples, kernel_objs)
             invoked_code_object_ids = {
                 code_object_id for code_object_id, _ in kernel_by_symbol
             }
 
-            for disassembly in disassemblies:
+            for disassembly in process_samples.disassemblies:
                 if disassembly.code_object_id not in invoked_code_object_ids:
                     continue
 
                 code_object_store = self._get_or_create_code_object_store(
                     code_object_stores,
                     (pid, disassembly.code_object_id),
-                    load_base_by_id.get(disassembly.code_object_id),
+                    process_samples.load_bases.get(disassembly.code_object_id),
                     workload_obj,
                 )
 
@@ -1197,22 +1218,7 @@ class db_analysis(OmniAnalyze_Base):
             raw_pmc_df=pmc_df,
         )
 
-        candidates: list[tuple[str, str, str]] = []
-        for df_id, df in arch_config.dfs.items():
-            if arch_config.dfs_type.get(df_id) != "metric_table":
-                continue
-            if "Metric" not in df.columns or "Value" not in df.columns:
-                continue
-            if "Peak (Empirical)" in df.columns:
-                peak_col = "Peak (Empirical)"
-            elif "Peak" in df.columns:
-                peak_col = "Peak"
-            else:
-                continue
-            for metric_id, row in df.iterrows():
-                metric_name = row.get("Metric", "")
-                if metric_name in ValuDualIssueDetector.candidate_metrics:
-                    candidates.append((metric_id, metric_name, peak_col))
+        candidates = list(dual_issue_candidates(arch_config.dfs, arch_config.dfs_type))
         if not candidates:
             return
 
@@ -1221,16 +1227,13 @@ class db_analysis(OmniAnalyze_Base):
             for metric_id, group in workload_values_df.groupby("metric_id")
         }
 
-        for metric_id, metric_name, peak_col in candidates:
+        for metric_id, metric, peak_column in candidates:
             values = values_by_metric_id.get(metric_id)
             if values is None:
                 continue
-            try:
-                value = float(values.get("Value", 0))
-                peak = float(values.get(peak_col, 0))
-            except (ValueError, TypeError):
-                continue
-            detector.check(metric_name, value, peak)
+            detector.check(
+                metric["Metric"], values.get("Value"), values.get(peak_column)
+            )
 
     def calc_expressions(
         self,
@@ -1365,6 +1368,7 @@ class db_analysis(OmniAnalyze_Base):
 
         non_expression_columns = {
             "Metric",
+            "Metric_ID",
             "Unit",
             "Type",
             "Xfer",
@@ -1410,6 +1414,7 @@ class db_analysis(OmniAnalyze_Base):
                 MetricInfoRow(
                     name=row["Metric"],
                     metric_id=metric_id,
+                    metric_library_id=row.get("Metric_ID"),
                     description=descriptions.get(row["Metric"]),
                     unit=row.get("Unit"),
                     pct_of_peak=row.get("Percent of Peak") is True,
@@ -1457,7 +1462,7 @@ class db_analysis(OmniAnalyze_Base):
 
     def calc_dispatch_data(
         self,
-        tool_data_per_workload: dict[str, list[dict[str, Any]]],
+        pc_samples_per_workload: dict[str, WorkloadPcSamples],
     ) -> dict[str, pd.DataFrame]:
         dispatch_data_per_workload: dict[str, pd.DataFrame] = {}
 
@@ -1465,7 +1470,7 @@ class db_analysis(OmniAnalyze_Base):
             if self.pc_sampling_only():
                 dispatch_data_per_workload[workload_path] = (
                     self._build_pc_sampling_dispatch_data(
-                        tool_data_per_workload.get(workload_path, []),
+                        pc_samples_per_workload[workload_path].processes,
                         self._runs[workload_path],
                     )
                 )
@@ -1488,32 +1493,31 @@ class db_analysis(OmniAnalyze_Base):
 
     @staticmethod
     def _kernel_by_symbol(
-        tool_data: dict[str, Any],
+        process_samples: PcSamples,
         kernel_objs: dict[KernelKey, orm.Kernel],
-    ) -> dict[tuple[Any, str], orm.Kernel]:
-        """Map process-local ELF symbols to their dispatched kernel objects.
+    ) -> dict[tuple[int, str], orm.Kernel]:
+        """Map the ELF symbols of one process to their dispatched kernels.
 
-        The key stays process-local because ``code_object_id`` is, but the
-        kernel it resolves to is shared: a kernel is identified by name across
-        the whole workload.
+        code_object_id is unique only within a process. A kernel is identified
+        by name across the whole workload.
         """
-        dispatched_kernel_ids = {
-            dispatch_record["dispatch_info"]["kernel_id"]
-            for dispatch_record in tool_data["buffer_records"]["kernel_dispatch"]
-        }
+        kernels = process_samples.kernels
+        dispatched = kernels[
+            kernels["kernel_id"].isin(process_samples.dispatches["kernel_id"])
+        ]
         return {
-            (
-                symbol["code_object_id"],
-                symbol["kernel_name"].removesuffix(".kd"),
-            ): kernel
-            for symbol in tool_data.get("kernel_symbols", [])
-            if symbol["kernel_id"] in dispatched_kernel_ids
-            if (kernel := kernel_objs.get(symbol["formatted_kernel_name"])) is not None
+            (int(code_object_id), mangled_name): kernel
+            for code_object_id, mangled_name, kernel_name in zip(
+                dispatched["code_object_id"],
+                dispatched["mangled_name"],
+                dispatched["kernel_name"],
+            )
+            if (kernel := kernel_objs.get(kernel_name)) is not None
         }
 
     @staticmethod
     def _build_pc_sampling_dispatch_data(
-        tool_data_records: list[dict[str, Any]],
+        pc_samples: List[PcSamples],
         workload: schema.Workload,
     ) -> pd.DataFrame:
         """Convert combined sampling traces to the database dispatch schema.
@@ -1528,7 +1532,7 @@ class db_analysis(OmniAnalyze_Base):
             "start_timestamp",
             "end_timestamp",
         ]
-        trace_df = process_pc_sampling_kernel_traces(tool_data_records)
+        trace_df = process_pc_sampling_kernel_traces(pc_samples)
         if trace_df.empty:
             return pd.DataFrame(columns=columns)
 

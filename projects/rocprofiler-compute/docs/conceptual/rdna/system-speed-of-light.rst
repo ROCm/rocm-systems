@@ -28,6 +28,9 @@ For AMD Instinct GPUs (CDNA-CDNA4), see :doc:`../cdna/system-speed-of-light`.
      lower clocks, so the percentage of peak reads lower. See
      :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
+GPU Speed-of-Light
+==================
+
 .. tab-set::
    :sync-group: rdna-arch
 
@@ -35,19 +38,57 @@ For AMD Instinct GPUs (CDNA-CDNA4), see :doc:`../cdna/system-speed-of-light`.
       :sync: gfx115x
       :selected:
 
-      .. jinja:: sys-sol-gfx115x
+      .. jinja:: sys-sol-gpu-gfx115x
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      .. jinja:: rdna4-sys-sol-gfx120x
+      .. jinja:: rdna4-sys-sol-gpu-gfx120x
+         :file: _templates/metrics_table.j2
+
+Compute Throughput
+==================
+
+.. tab-set::
+   :sync-group: rdna-arch
+
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
+      :selected:
+
+      .. jinja:: sys-sol-compute-gfx115x
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-sys-sol-compute-gfx120x
+         :file: _templates/metrics_table.j2
+
+Memory Throughput
+=================
+
+.. tab-set::
+   :sync-group: rdna-arch
+
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
+      :selected:
+
+      .. jinja:: sys-sol-memory-gfx115x
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-sys-sol-memory-gfx120x
          :file: _templates/metrics_table.j2
 
 RDNA3.5 metrics
 ===============
 
-The ``VALU FLOPs`` rows use aggregate VALU instruction counters, which include FP16,
+The ``VALU FLOPs`` metrics use aggregate VALU instruction counters, which include FP16,
 FP32, and FP64 contributions together. Wave Matrix Multiply-Accumulate (WMMA) instructions follow a separate Instruction Set Architecture (ISA)
 path and are not broken out in this panel.
 
@@ -58,7 +99,7 @@ RDNA3.5 supports both Wave32 (wavefront size 32: primary execution mode) and Wav
 The wavefront size is fixed per kernel at compile time. The profiler reads
 ``Wave Size`` from the hardware specs reported by ``rocminfo``, however a given
 kernel may also been compiled for the other size. When that happens, treat the
-peak rates here as approximations. The ``VALU FLOPs`` row in this panel scales as
+peak rates here as approximations. The ``VALU FLOPs`` metric in this panel scales as
 ``wave_size * SQ_INSTS_VALU_sum / time``.
 
 .. _rdna-dual-issue-valu:
@@ -72,17 +113,17 @@ the same cycle. The RDNA ISA refers to this encoding as Vector Operation - Dual 
 accepts the pairing only when register, opcode, and operand constraints are
 satisfied, and the compiler emits VOPD when those constraints hold.
 
-The aggregate ``VALU FLOPs`` row in this panel uses the ``FP32`` single-issue Fused Multiply-Add (FMA) ceiling as the peak. A workload that leverages heavy VALU dual-issue,
+The aggregate ``VALU FLOPs`` metric in this panel uses the ``FP32`` single-issue Fused Multiply-Add (FMA) ceiling as the peak. A workload that leverages heavy VALU dual-issue,
 or that runs packed FP16, can therefore report a percentage of peak above
 100%. To gauge how much of the throughput is coming from VOPD, inspect the
-``Instructions - Dual VALU (VOPD)`` row on the :doc:`wgp` panel, which counts
+``Instructions - Dual VALU (VOPD)`` metric on the :doc:`wgp` panel, which counts
 ``SQ_INSTS_DUAL_VALU_WAVE32``.
 
 Peak theoretical VALU rates
 ---------------------------
 
 The values below are per CU, before multiplying by the CU count and the shader
-clock. These values anchor the percentage of peak reported for the FLOPs related rows.
+clock. These values anchor the percentage of peak reported for the FLOPs metrics.
 
 * FP32 FMA single-issue: 128 FLOPs/CU/cycle. Two SIMD32 lanes per CU
   (``SIMD per CU``), Wave32 (``Wave Size`` 32), multiplied by two for FMA.
@@ -97,32 +138,32 @@ clock. These values anchor the percentage of peak reported for the FLOPs related
 * Mixed FP32 single-issue with FP16 packed dual-issue (illustrative ceiling):
   about 384 FLOPs/CU/cycle combined (128 + 256).
 
-Bandwidth and cache rows
-------------------------
+Bandwidth and cache metrics
+---------------------------
 
-The throughput rows for GL0 (TCP Cache), GL1, GL2, and SQC use heuristic ceilings that are
-not anchored to a single public RDNA3.5 table, so the percentage of peak
-reported for these rows is indicative rather than exact. The memory hierarchy
-runs GL0 (TCP Cache) -> GL1 -> GL2 -> system memory via GCEA. Each level's
+The peaks of the GL0 (TCP Cache), GL1, GL2 and SQC throughput metrics are estimates. No
+public RDNA3.5 table gives them, so their percentage of peak is approximate. The
+memory hierarchy runs GL0 (TCP Cache) -> GL1 -> GL2 -> system memory via GCEA. Each level's
 ceiling is one peak transfer per cycle, scaled by instance count and
 ``Max SCLK``:
 
-* GL0 (TCP Cache): One 128-byte cacheline per cycle per CU --
+* GL0 (TCP Cache): One 128-byte cacheline per cycle per CU:
   ``CU per GPU * 128 B/cycle * Max SCLK``
-* GL1: One 128-byte request per cycle per GL1C instance -- ``(CU per GPU / 8) * 128 B/cycle * Max SCLK``
-* GL2: One 128-byte request per cycle per L2 bank --
+* GL1: One 128-byte request per cycle per GL1 cache, with one GL1 per shader
+  array: ``SE per GPU * SA per SE * 128 B/cycle * Max SCLK``
+* GL2: One 128-byte request per cycle per L2 bank:
   ``Total L2 Channels * 128 B/cycle * Max SCLK``
 * SQC (scalar data cache and instruction cache): One 64-byte Texture Cache (TC) request per
-  cycle per SQC instance -- ``SQC per GPU * 64 B/cycle * Max SCLK``
+  cycle per SQC instance: ``SQC per GPU * 64 B/cycle * Max SCLK``
 
 RDNA4 metrics
 =============
 
-``VALU Issue Rate`` counts instruction issues per second, including integer and
-floating-point issues. ``FP64 VALU Issue Rate`` counts double-precision VALU
-issues. Neither reports FLOPs or a percentage of a FLOP peak. Wave Matrix
-Multiply-Accumulate (WMMA) instructions have their own metric, ``WMMA FLOPs``,
-which assumes 16x16x16 FP16 inputs with FP32 accumulation.
+``VALU FLOPs`` is an estimate. It counts each VALU instruction as one operation
+per work-item of the wavefront. Integer instructions also count, and FP16, FP32
+and FP64 are counted together. Wave Matrix Multiply-Accumulate (WMMA)
+instructions are not included. They have their own metric, ``WMMA FLOPs``, which
+assumes 16x16x16 FP16 inputs with FP32 accumulation.
 
 Wavefronts and issue accounting
 -------------------------------
@@ -142,8 +183,8 @@ Dual-issue VALU (VOPD)
 ----------------------
 
 RDNA4 keeps the dual-issue VALU path of RDNA3 and RDNA3.5, described in
-:ref:`rdna-dual-issue-valu`. The issue-rate metrics count a dual-issued pair as
-one issue.
+:ref:`rdna-dual-issue-valu`. ``VALU FLOPs`` counts a dual-issued pair as one
+instruction.
 
 Bandwidth and cache metrics
 ---------------------------
@@ -155,8 +196,8 @@ count and ``Max SCLK``.
 * Scalar data cache: One 64-byte request per cycle per SQC instance, so the peak is
   ``SQC per GPU * 64 B/cycle * Max SCLK``.
 
-The RDNA4 Speed-of-Light panel has no ``GL0 Cache BW (TCP Cache)``,
-``Instruction Cache BW``, or ``GL1 Cache Hit Rate`` metric.
+The RDNA4 Speed-of-Light panel has no ``Instruction Cache BW`` or
+``GL1 Cache Hit Rate`` metric.
 
 Do not subtract WMMA issues from the Speed-of-Light VALU metrics to infer FP32
 FLOPs, and do not combine those counts into an independent instruction total.

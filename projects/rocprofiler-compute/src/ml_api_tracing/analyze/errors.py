@@ -3,9 +3,38 @@
 
 """ML API trace analysis errors."""
 
-from typing import List, Optional
+from typing import List
 
 _UNMATCHED_KERNEL_NAME_PREVIEW = 10
+_SAME_WORK_IN_EVERY_RUN = (
+    "Every profiling run must launch the same operators and kernels"
+)
+_WITH_ITERATION_MULTIPLEXING = (
+    "with --iteration-multiplexing, which collects all counters in one run."
+)
+_ML_API_TRACE_DOCS = (
+    "See: https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/"
+    "how-to/profile/mode.html#ml-api-trace"
+)
+
+
+def _format_pass_mismatch_message(first_pass_launched_extra: bool) -> str:
+    """Say that the profiling runs differ and how to profile again."""
+    if first_pass_launched_extra:
+        lines = [
+            f"{_SAME_WORK_IN_EVERY_RUN}, but the first run launched extra ones.",
+            "A cold compilation cache can cause this, for example on the first "
+            "torch.compile or JAX call.",
+            "Run the workload once, then profile it again.",
+            f"Or profile again {_WITH_ITERATION_MULTIPLEXING}",
+        ]
+    else:
+        lines = [
+            f"{_SAME_WORK_IN_EVERY_RUN}, but these runs differ.",
+            f"Profile again {_WITH_ITERATION_MULTIPLEXING}",
+        ]
+    lines.append(_ML_API_TRACE_DOCS)
+    return "\n\t".join(lines)
 
 
 def _format_unmatched_kernel_message(count: int, kernel_names: List[str]) -> str:
@@ -47,24 +76,9 @@ class UnaccountedKernelError(MlApiTraceError):
 class PassMarkerMismatchError(FatalMlApiTraceError):
     """Operator calls or kernel-name sets disagree across profiling passes."""
 
-    def __init__(
-        self,
-        stitch_key: str,
-        function_ordinal: Optional[int],
-        disagreeing_values: str,
-    ) -> None:
-        self.stitch_key = stitch_key
-        self.function_ordinal = function_ordinal
-        self.disagreeing_values = disagreeing_values
-        ordinal_text = (
-            f" function_ordinal={function_ordinal}"
-            if function_ordinal is not None
-            else ""
-        )
-        super().__init__(
-            "Pass marker mismatch"
-            f" stitch_key={stitch_key}{ordinal_text}: {disagreeing_values}"
-        )
+    def __init__(self, first_pass_launched_extra: bool) -> None:
+        self.first_pass_launched_extra = first_pass_launched_extra
+        super().__init__(_format_pass_mismatch_message(first_pass_launched_extra))
 
 
 class LauncherThreadNotFoundError(MlApiTraceError):

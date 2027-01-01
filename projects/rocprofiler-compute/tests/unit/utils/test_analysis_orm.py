@@ -17,6 +17,7 @@ from utils.analysis_orm import (
     CodeObjectStore,
     Database,
     Dispatch,
+    HardwareInstructionTypeLookup,
     InstructionLine,
     InstructionSourceLine,
     InstructionTypeLookup,
@@ -40,6 +41,11 @@ PC_SAMPLING_SUMMARY_VIEW_COLUMNS = [
     "stall_count",
     "wave_occupancy_percent",
     "active_thread_percent",
+    "hole_percent",
+    "active_percent",
+    "hotspot_percent",
+    "valu_active_percent",
+    "matrix_active_percent",
     "stall_reason",
 ]
 
@@ -155,6 +161,10 @@ def add_pc_sampling_state(
     stall_reasons: dict[str, int] | None = None,
     code_object_id: int = 5,
     instruction_type: str | None = None,
+    hardware_instruction_type: str | None = None,
+    hole_percent: float | None = None,
+    active_percent: float | None = None,
+    hotspot_percent: float | None = None,
 ) -> PCSampleState:
     """Insert one sampled instruction state with optional stall-reason children."""
     code_object = CodeObjectStore(
@@ -180,9 +190,29 @@ def add_pc_sampling_state(
         stall_count=stall_count,
         wave_occupancy_percent=wave_occupancy_percent,
         active_thread_percent=active_thread_percent,
+        hole_percent=hole_percent,
+        active_percent=active_percent,
+        hotspot_percent=hotspot_percent,
+        hardware_instruction_type_lookup=(
+            Database.get_or_create_type(
+                HardwareInstructionTypeLookup, hardware_instruction_type
+            )
+            if hardware_instruction_type is not None
+            else None
+        ),
         instruction_line=instruction_line,
     )
     session.add(sample_state)
+    add_stall_reasons(session, sample_state, stall_reasons)
+    return sample_state
+
+
+def add_stall_reasons(
+    session: Session,
+    sample_state: PCSampleState,
+    stall_reasons: dict[str, int] | None,
+) -> None:
+    """Insert the stall-reason counts of a sample state."""
     for reason_text, reason_count in (stall_reasons or {}).items():
         reason_lookup = Database.get_or_create_type(
             PCSampleStallReasonLookup, reason_text
@@ -194,6 +224,28 @@ def add_pc_sampling_state(
                 count=reason_count,
             )
         )
+
+
+def add_kernel_pc_sampling_state(
+    session: Session,
+    *,
+    kernel: Kernel,
+    total_count: int = 3,
+    issue_count: int | None = 1,
+    stall_count: int | None = 2,
+    stall_reasons: dict[str, int] | None = None,
+    **percents: float | None,
+) -> PCSampleState:
+    """Insert the PCSampleState of a kernel. The percents are its columns."""
+    sample_state = PCSampleState(
+        kernel=kernel,
+        total_count=total_count,
+        issue_count=issue_count,
+        stall_count=stall_count,
+        **percents,
+    )
+    session.add(sample_state)
+    add_stall_reasons(session, sample_state, stall_reasons)
     return sample_state
 
 
@@ -533,6 +585,20 @@ def test_duplicate_stall_reason_lookup_rejected(db_session):
         db_session.commit()
 
 
+def test_second_pc_sample_state_of_one_kernel_rejected(db_session):
+    """Reject a second PC sampling summary for one kernel."""
+    workload = Workload(name="w", sub_name="s")
+    kernel = Kernel(kernel_name="k", workload=workload)
+    db_session.add(kernel)
+    db_session.flush()
+    db_session.add_all([
+        PCSampleState(total_count=1, kernel_uuid=kernel.kernel_uuid),
+        PCSampleState(total_count=1, kernel_uuid=kernel.kernel_uuid),
+    ])
+    with pytest.raises(IntegrityError, match="UNIQUE"):
+        db_session.commit()
+
+
 # =============================================================================
 # get_view_sql
 # =============================================================================
@@ -567,18 +633,24 @@ def test_get_or_create_type_dedups(db_session):
 # =============================================================================
 
 
-def test_pc_sampling_summary_view_flattens_normalized_tables(db_session):
-    """The summary view reads the normalized tables and rebuilds
-    stall_reason as a JSON dict."""
+def test_pc_sampling_summary_view_shows_the_kernel_state(db_session):
+    """The summary view shows the values stored on the PCSampleState row of the
+    kernel, and rebuilds stall_reason as a JSON dict."""
     workload = Workload(name="w", sub_name="s")
     kernel = Kernel(kernel_name="vecCopy", workload=workload)
-    add_pc_sampling_state(
+    add_kernel_pc_sampling_state(
         db_session,
-        workload=workload,
         kernel=kernel,
-        pid=42,
+        total_count=3,
+        issue_count=1,
+        stall_count=2,
         wave_occupancy_percent=75.0,
         active_thread_percent=50.0,
+        hole_percent=1.0,
+        active_percent=2.0,
+        hotspot_percent=40.0,
+        valu_active_percent=1.5,
+        matrix_active_percent=0.5,
         stall_reasons={"WAITCNT": 2},
     )
     Database.create_views()
@@ -594,13 +666,18 @@ def test_pc_sampling_summary_view_flattens_normalized_tables(db_session):
             "stall_count": 2,
             "wave_occupancy_percent": 75.0,
             "active_thread_percent": 50.0,
+            "hole_percent": 1.0,
+            "active_percent": 2.0,
+            "hotspot_percent": 40.0,
+            "valu_active_percent": 1.5,
+            "matrix_active_percent": 0.5,
             "stall_reason": {"WAITCNT": 2},
         }
     ]
 
 
-def test_pc_sample_state_optional_metrics_and_dispatch_default_to_none(db_session):
-    """Optional metrics default to null; the dispatch placeholder stays null."""
+def test_pc_sample_state_optional_metrics_default_to_none(db_session):
+    """Optional metrics default to null."""
     workload = Workload(name="w", sub_name="s")
     kernel = Kernel(kernel_name="vecCopy", workload=workload)
     sample_state = add_pc_sampling_state(
@@ -610,7 +687,10 @@ def test_pc_sample_state_optional_metrics_and_dispatch_default_to_none(db_sessio
 
     assert sample_state.active_thread_percent is None
     assert sample_state.wave_occupancy_percent is None
-    assert sample_state.dispatch_uuid is None
+    assert sample_state.hole_percent is None
+    assert sample_state.active_percent is None
+    assert sample_state.hotspot_percent is None
+    assert sample_state.hardware_instruction_type_uuid is None
 
 
 def test_instruction_line_static_type_defaults_to_none(db_session):
@@ -653,8 +733,8 @@ def test_per_kernel_isa_carries_the_static_instruction_type(db_session):
     assert [row["instruction_type"] for row in rows] == ["VALU", None]
 
 
-def test_pc_sampling_summary_view_combines_states_across_code_objects(db_session):
-    """States of one kernel in two code objects sum into one row."""
+def test_per_kernel_isa_carries_the_hardware_instruction_type(db_session):
+    """The hardware type comes from its lookup table, and is empty when unknown."""
     workload = Workload(name="w", sub_name="s")
     kernel = Kernel(kernel_name="vecCopy", workload=workload)
     add_pc_sampling_state(
@@ -662,65 +742,33 @@ def test_pc_sampling_summary_view_combines_states_across_code_objects(db_session
         workload=workload,
         kernel=kernel,
         pid=42,
-        total_count=8,
-        issue_count=2,
-        stall_count=6,
-        stall_reasons={"WAITCNT": 2, "MEMORY": 4},
+        hardware_instruction_type="VMEM_TEX",
+        hotspot_percent=12.5,
     )
     add_pc_sampling_state(
         db_session,
         workload=workload,
         kernel=kernel,
         pid=42,
+        offset=0x20,
         code_object_id=6,
-        total_count=9,
-        issue_count=3,
-        stall_count=6,
-        stall_reasons={"WAITCNT": 5, "BARRIER": 1},
     )
-    Database.create_views()
     db_session.commit()
 
-    rows = fetch_pc_sampling_summary_rows(db_session)
-
-    assert [row["count"] for row in rows] == [17]
-    assert [row["issue_count"] for row in rows] == [5]
-    assert [row["stall_count"] for row in rows] == [12]
-    assert [row["stall_reason"] for row in rows] == [
-        {"BARRIER": 1, "MEMORY": 4, "WAITCNT": 7}
-    ]
+    rows = fetch_per_kernel_isa_rows(db_session, workload)
+    assert [
+        (row["hardware_instruction_type"], row["hotspot_percent"]) for row in rows
+    ] == [("VMEM_TEX", 12.5), (None, None)]
 
 
-@pytest.mark.parametrize(
-    ("identity_field", "first_value", "second_value"),
-    [
-        pytest.param("instruction", "v_mov", "v_add", id="instruction"),
-        pytest.param(
-            "source",
-            "/s/a.cpp:1",
-            "/s/b.cpp:1",
-            id="source",
-        ),
-    ],
-)
-def test_pc_sampling_summary_view_combines_instruction_and_source_values(
+def test_pc_sampling_summary_view_reads_the_kernel_row_not_the_instruction_rows(
     db_session,
-    identity_field: str,
-    first_value: str,
-    second_value: str,
 ):
-    """Different instruction or source values combine into the kernel row."""
+    """A kernel with sampled instructions still has one row, from its PCSampleState."""
     workload = Workload(name="w", sub_name="s")
     kernel = Kernel(kernel_name="vecCopy", workload=workload)
     add_pc_sampling_state(
-        db_session,
-        workload=workload,
-        kernel=kernel,
-        pid=42,
-        total_count=3,
-        issue_count=3,
-        stall_count=0,
-        **{identity_field: first_value},
+        db_session, workload=workload, kernel=kernel, pid=42, total_count=3
     )
     add_pc_sampling_state(
         db_session,
@@ -729,80 +777,24 @@ def test_pc_sampling_summary_view_combines_instruction_and_source_values(
         pid=42,
         code_object_id=6,
         total_count=5,
-        issue_count=5,
-        stall_count=0,
-        **{identity_field: second_value},
     )
+    add_kernel_pc_sampling_state(db_session, kernel=kernel, total_count=8)
     Database.create_views()
     db_session.commit()
 
     rows = fetch_pc_sampling_summary_rows(db_session)
 
     assert [row["count"] for row in rows] == [8]
-
-
-def test_pc_sampling_summary_view_merges_processes_under_one_kernel(db_session):
-    """States of one kernel in two processes merge into one row."""
-    workload = Workload(name="w", sub_name="s")
-    kernel = Kernel(kernel_name="vecCopy", workload=workload)
-    add_pc_sampling_state(
-        db_session,
-        workload=workload,
-        kernel=kernel,
-        pid=42,
-        total_count=3,
-        issue_count=3,
-        stall_count=0,
-        wave_occupancy_percent=25.0,
-    )
-    add_pc_sampling_state(
-        db_session,
-        workload=workload,
-        kernel=kernel,
-        pid=99,
-        total_count=5,
-        issue_count=5,
-        stall_count=0,
-        wave_occupancy_percent=50.0,
-        active_thread_percent=50.0,
-    )
-    Database.create_views()
-    db_session.commit()
-
-    rows = fetch_pc_sampling_summary_rows(db_session)
-
-    assert [row["kernel_uuid"] for row in rows] == [kernel.kernel_uuid]
-    assert [row["count"] for row in rows] == [8]
-    # Weighted by sample count: (25 * 3 + 50 * 5) / 8.
-    assert [row["wave_occupancy_percent"] for row in rows] == [40.625]
-    # The state without the value adds no weight.
-    assert [row["active_thread_percent"] for row in rows] == [50.0]
 
 
 def test_pc_sampling_summary_view_keeps_different_workloads_separate(db_session):
-    """Matching states for different workloads remain separate view rows."""
+    """Kernels of different workloads remain separate view rows."""
     first_workload = Workload(name="first", sub_name="s")
     second_workload = Workload(name="second", sub_name="s")
     first_kernel = Kernel(kernel_name="vecCopy", workload=first_workload)
     second_kernel = Kernel(kernel_name="vecCopy", workload=second_workload)
-    add_pc_sampling_state(
-        db_session,
-        workload=first_workload,
-        kernel=first_kernel,
-        pid=42,
-        total_count=3,
-        issue_count=3,
-        stall_count=0,
-    )
-    add_pc_sampling_state(
-        db_session,
-        workload=second_workload,
-        kernel=second_kernel,
-        pid=42,
-        total_count=5,
-        issue_count=5,
-        stall_count=0,
-    )
+    add_kernel_pc_sampling_state(db_session, kernel=first_kernel, total_count=3)
+    add_kernel_pc_sampling_state(db_session, kernel=second_kernel, total_count=5)
     Database.create_views()
     db_session.commit()
 
@@ -814,27 +806,15 @@ def test_pc_sampling_summary_view_keeps_different_workloads_separate(db_session)
     }
 
 
-def test_pc_sampling_summary_view_keeps_host_trap_states_with_null_counts(db_session):
-    """Host-trap rows keep active threads but have no issue, stall, or occupancy."""
+def test_pc_sampling_summary_view_keeps_host_trap_kernel_with_null_counts(db_session):
+    """A host-trap kernel keeps active threads but has no issue, stall, occupancy
+    or stall reasons."""
     workload = Workload(name="w", sub_name="s")
     kernel = Kernel(kernel_name="vecCopy", workload=workload)
-    add_pc_sampling_state(
+    add_kernel_pc_sampling_state(
         db_session,
-        workload=workload,
         kernel=kernel,
-        pid=42,
-        total_count=3,
-        issue_count=None,
-        stall_count=None,
-        active_thread_percent=50.0,
-    )
-    add_pc_sampling_state(
-        db_session,
-        workload=workload,
-        kernel=kernel,
-        pid=42,
-        code_object_id=6,
-        total_count=5,
+        total_count=8,
         issue_count=None,
         stall_count=None,
         active_thread_percent=50.0,
@@ -842,60 +822,14 @@ def test_pc_sampling_summary_view_keeps_host_trap_states_with_null_counts(db_ses
     Database.create_views()
     db_session.commit()
 
-    rows = fetch_pc_sampling_summary_rows(db_session)
+    (row,) = fetch_pc_sampling_summary_rows(db_session)
 
-    assert [row["count"] for row in rows] == [8]
-    assert all(row["issue_count"] is None for row in rows)
-    assert all(row["stall_count"] is None for row in rows)
-    assert all(row["stall_reason"] is None for row in rows)
-    # A host-trap record carries an execution mask but no wave count.
-    assert all(row["active_thread_percent"] == 50.0 for row in rows)
-    assert all(row["wave_occupancy_percent"] is None for row in rows)
-
-
-@pytest.mark.parametrize("nullable_field", ["offset", "instruction", "source"])
-def test_pc_sampling_summary_view_attaches_reasons_with_nullable_identity(
-    db_session, nullable_field
-):
-    """States with null identity fields still count toward their kernel."""
-    workload = Workload(name="w", sub_name="s")
-    kernel = Kernel(kernel_name="vecCopy", workload=workload)
-    identity = {
-        "offset": 0x10,
-        "instruction": "v_mov",
-        "source": "/s/a.cpp:1",
-    }
-    identity[nullable_field] = None
-    add_pc_sampling_state(
-        db_session,
-        workload=workload,
-        kernel=kernel,
-        pid=42,
-        total_count=3,
-        issue_count=1,
-        stall_count=2,
-        stall_reasons={"WAITCNT": 2},
-        **identity,
-    )
-    add_pc_sampling_state(
-        db_session,
-        workload=workload,
-        kernel=kernel,
-        pid=42,
-        code_object_id=6,
-        total_count=5,
-        issue_count=1,
-        stall_count=4,
-        stall_reasons={"WAITCNT": 4},
-        **identity,
-    )
-    Database.create_views()
-    db_session.commit()
-
-    rows = fetch_pc_sampling_summary_rows(db_session)
-
-    assert [row["count"] for row in rows] == [8]
-    assert [row["stall_reason"] for row in rows] == [{"WAITCNT": 6}]
+    assert row["count"] == 8
+    assert row["issue_count"] is None
+    assert row["stall_count"] is None
+    assert row["stall_reason"] is None
+    assert row["wave_occupancy_percent"] is None
+    assert row["active_thread_percent"] == 50.0
 
 
 # =============================================================================
@@ -1112,6 +1046,9 @@ def test_per_source_line_rows_read_each_lines_state_and_instructions(db_session)
         stall_count=3,
         wave_occupancy_percent=25.0,
         active_thread_percent=80.0,
+        hole_percent=10.0,
+        active_percent=20.0,
+        hotspot_percent=30.0,
     )
     db_session.add_all([
         PCSampleStallReason(
@@ -1139,24 +1076,40 @@ def test_per_source_line_rows_read_each_lines_state_and_instructions(db_session)
         )
     ]
 
-    empty_counts = (None,) * 7
+    empty_counts = (None,) * 10
     assert rows == [
         # The "?" row comes first, with the instruction without a source line number.
         ("w", "s", "/s/a.cpp", None, None, *empty_counts, [7]),
         ("w", "s", "/s/a.cpp", 1, "line 1", *empty_counts, []),
-        ("w", "s", "/s/a.cpp", 2, "line 2", 8, 5, 3, 25.0, 80.0, 1, 2, [5, 6]),
+        (
+            "w",
+            "s",
+            "/s/a.cpp",
+            2,
+            "line 2",
+            8,
+            5,
+            3,
+            25.0,
+            80.0,
+            10.0,
+            20.0,
+            30.0,
+            1,
+            2,
+            [5, 6],
+        ),
         ("w", "s", "/s/a.cpp", 3, "line 3", *empty_counts, []),
         ("w", "s", "/s/hip.h", 1, "line 1", *empty_counts, []),
         ("w", "s", "/s/hip.h", 2, "line 2", *empty_counts, [5]),
     ]
 
 
-@pytest.mark.parametrize("owner_count", [0, 2], ids=["neither", "both"])
+@pytest.mark.parametrize("owner_count", [0, 2], ids=["none", "two"])
 def test_pc_sample_state_needs_exactly_one_owner(db_session, owner_count):
-    """A sample state belongs to an instruction line or a source line, not both."""
+    """A sample state belongs to one instruction line, source line or kernel."""
     workload = Workload(name="w", sub_name="s")
     kernel = Kernel(kernel_name="k", workload=workload)
-    source_file = add_captured_source_file(db_session, workload, "/s/a.cpp", 1)
     instruction_line = InstructionLine(
         code_object_offset=0x10,
         instruction="v_mov",
@@ -1170,7 +1123,7 @@ def test_pc_sample_state_needs_exactly_one_owner(db_session, owner_count):
     owners = (
         {
             "instruction_line": instruction_line,
-            "source_line": source_file.source_lines[0],
+            "kernel": kernel,
         }
         if owner_count == 2
         else {}

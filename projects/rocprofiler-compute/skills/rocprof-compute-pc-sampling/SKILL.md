@@ -56,6 +56,10 @@ version matches these skills. Activate that environment with
 script, note the full path of its Python before you activate, and run the
 script with that path.
 
+Profile and analyze with the same rocprof-compute version. If the user has a
+workload from another version, profile the application again with this
+version.
+
 ## 1. Check what the hardware supports
 
 ```bash
@@ -83,7 +87,13 @@ and must be a power of two. Host-trap intervals are in microseconds.
 Samples always map to the kernel's assembly. Mapping assembly back to a source
 line requires debug info in the application, for example `hipcc -g`. Without
 it, the `Source` column in CSV output is empty.
-Keep optimization flags on; profiling a `-O0` build measures the wrong program.
+Keep optimization flags on; profiling a `-O0` build measures the wrong program,
+and `-O0` is not supported. A device function the compiler did not inline
+stays a separate function that the kernel calls. This happens at `-O0` (such
+as `__syncthreads`), and with `__noinline__` or recursion in optimized builds.
+Its samples count toward the kernel with correct counts, but they have no ISA
+or source line. Before ROCm 10.4, those samples had ISA and a source line, but
+their source file was not exported.
 
 Ask about the build before collecting, because rebuilding afterwards means
 re-profiling.
@@ -119,6 +129,24 @@ Read the table as:
 |---|---|
 | Sample count | how often execution was in the kernel |
 | Stall reason | what the kernel's wavefronts were waiting on, stochastic sampling only |
+| `hotspot_percent` | share of the workload's time spent in the kernel |
+| `hole_percent` | share of the workload's time lost in the kernel: its waves waited and no other wave kept the execution pipeline busy |
+| `active_percent` | share of the workload's time in which the kernel's sampled wave issued |
+| `valu_active_percent`, `matrix_active_percent` | the active percent of the kernel's VALU and MATRIX instructions |
+
+The last four rows exist only for stochastic sampling. On a GPU where analyze
+does not know which execution pipeline runs each instruction, it warns and
+leaves `hole_percent`, `valu_active_percent` and `matrix_active_percent` empty.
+Each percent is a share of all samples in the workload, so the percents of
+different kernels compare directly. A kernel with a high `hole_percent` loses
+the most time and is the one to look at first.
+
+`matrix_active_percent` counts MFMA issues, not busy cycles, so it is much
+lower than the counter-based `MFMA Util` metric. Do not compare the two.
+
+With stochastic sampling, `active_thread_percent` is a weighted average, where
+the weight of a sample is its wave occupancy. Before ROCm 10.4, it was a plain
+average over the samples.
 
 For the hot instructions of that kernel, export the annotated disassembly
 (step 5) and open the kernel's ISA CSV.
@@ -142,8 +170,12 @@ rocprof-compute analyze --path ./workloads/<name>/<gpu_model> \
 
 CSV output writes per-kernel annotated disassembly into a
 `per_kernel_pc_sampling/` directory, with sample counts and source lines beside
-each instruction. `--output-format db` stores the same content in the analysis
-database. Both disable terminal output.
+each instruction. With stochastic sampling, each instruction also has its
+`Hole percent`, `Active percent` and `Hotspot percent`, and its
+`Hardware instruction type`, which is the execution pipeline that the hardware
+reported. Sort by `Hole percent` to find the instructions that lose the most
+time. `--output-format db` stores the same content in the analysis database.
+Both disable terminal output.
 
 CSV output also writes `<file>_pc_sampling.csv` beside each captured source
 file, with the sample counts of every source line and the ISA rows each line

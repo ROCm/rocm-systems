@@ -9,10 +9,10 @@ on a chart has a unit with no rule here.
 """
 
 import math
-import re
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Union
+from typing import Any, Dict, Literal, Optional, Union
 
+from rocprof_compute_soc.metric_views.loader import MetricIdMap
 from utils.utils_common import metric_ids_by_name
 
 UnitKind = Literal["percent", "bandwidth", "count", "value"]
@@ -36,40 +36,34 @@ _BYTES = DisplayUnit("value", " B", 0)
 
 _DISPLAY_UNITS: dict[str, DisplayUnit] = {
     "Percent": PERCENT,
-    "Bytes/s": DisplayUnit("bandwidth", " GB/s", 3, 1e-9),
+    "GB/s": DisplayUnit("bandwidth", " GB/s", 3),
     "Bytes per Work-item": _BYTES,
     "Bytes per Workgroup": _BYTES,
     "Cycles": DisplayUnit("value", " cycles"),
+    "Instructions": DisplayUnit("count", " instr"),
     "Registers": DisplayUnit("value", precision=0),
+    "Requests": DisplayUnit("count", " req"),
     "Workgroups per CU": DisplayUnit("value"),
     "Workgroups per WGP": DisplayUnit("value"),
 }
 
-# Per-normalization counts, e.g. "(Requests + $normUnit)", shown with what they count
-_COUNT_UNIT = re.compile(r"^\((\w+) \+ \$normUnit\)$")
-_COUNT_SHORT = {"Instructions": "instr", "Requests": "req"}
-
 
 def display_unit(unit: Optional[str]) -> Optional[DisplayUnit]:
     """The display rule for *unit*, or None if it has none."""
-    if unit in _DISPLAY_UNITS:
-        return _DISPLAY_UNITS[unit]
-    match = _COUNT_UNIT.match(unit) if unit else None
-    # A count unit without a label has no rule, so the unit tests name it
-    if match is None or match.group(1) not in _COUNT_SHORT:
-        return None
-    return DisplayUnit("count", " " + _COUNT_SHORT[match.group(1)])
+    return _DISPLAY_UNITS.get(unit)
 
 
-def panel_units(panel_config: dict[str, Any]) -> dict[str, str]:
-    """Metric id -> unit, from a panel config."""
+def panel_units(panel_config: Dict[str, Any], id_map: MetricIdMap) -> Dict[str, str]:
+    """Return the unit of each metric of the memory chart metric view, by metric
+    library id. These are the units of the metric view, before the chart picks a
+    display unit."""
     tables = [
         table for source in panel_config["data source"] for table in source.values()
     ]
     return {
-        metric_id: table["metric"][name]["unit"]
+        id_map.library_id(view_id): table["metric"][name]["unit"]
         for table in tables
-        for name, metric_id in metric_ids_by_name(table).items()
+        for name, view_id in metric_ids_by_name(table).items()
         if table["metric"][name].get("unit")
     }
 

@@ -1,8 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""JAX 512x512 GEMM train step with nested jit, outer lax.dot_general,
-and pmap/shard_map matmuls."""
+"""JAX 512x512 GEMM training loop (forward, backward and update) with nested jit,
+outer lax.dot_general, and pmap/shard_map matmuls."""
 
 import sys
 
@@ -16,11 +16,15 @@ def matmul_relu(a, b):
     return jnp.maximum(a @ b, 0.0)
 
 
-# Nested jit: kernels stay under jax.jit.train_step.
-@jax.jit
-def train_step(w, x):
+def loss(w, x):
     y = matmul_relu(x, w)
     return jnp.sum(y * y)
+
+
+# Nested jit: forward, backward and update kernels stay under jax.jit.train_step.
+@jax.jit
+def train_step(w, x):
+    return w - 0.01 * jax.grad(loss)(w, x)
 
 
 @jax.pmap
@@ -37,7 +41,8 @@ def run_workload():
     x = jnp.ones((512, 512))
     # Outer primitive bind (not jnp @, which is jax.jit.matmul).
     jax.lax.dot_general(x, w, (((1,), (0,)), ((), ())))
-    train_step(w, x)
+    for _ in range(10):
+        w = train_step(w, x)
     matmul_relu(w, x)
 
     devices = jax.devices()

@@ -64,8 +64,11 @@ def cap_args(blob: str, max_len: int = _MAX_ARGS_LEN) -> str:
 
 
 def format_args_blob(parts: List[str]) -> str:
-    """Join argument parts into a capped, encoded (a, b) marker blob,
-    or n/a if empty."""
+    """Join rendered arguments into the args text of a marker.
+
+    Keep the first 32 arguments, cap the length, and encode the marker
+    delimiters. Return n/a when there are no arguments.
+    """
     if not parts:
         return "n/a"
     return encode_args(cap_args("(" + ", ".join(parts[:_MAX_ARGUMENT_ITEMS]) + ")"))

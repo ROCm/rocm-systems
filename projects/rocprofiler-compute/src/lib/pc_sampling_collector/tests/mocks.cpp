@@ -28,6 +28,17 @@ const std::vector<size_t>& mock_code_object_translator_t::get_code_object_ids() 
     return m_code_object_ids;
 }
 
+uint64_t mock_code_object_translator_t::get_load_base(size_t object_id) const
+{
+    for (const auto& info : m_file_code_obj_info)
+        if (info.id == object_id)
+            return info.load_base;
+    for (const auto& info : m_mem_code_obj_info)
+        if (info.id == object_id)
+            return info.load_base;
+    return 0;
+}
+
 std::vector<symbol_t> mock_code_object_translator_t::get_symbols(size_t object_id) const
 {
     if (const auto item = m_symbols_per_obj.find(object_id); item != m_symbols_per_obj.end())
@@ -82,9 +93,10 @@ const std::vector<std::pair<size_t, uint64_t>>& mock_code_object_translator_t::g
     return m_instruction_requests;
 }
 
-void mock_code_object_writer_t::start_code_obj(size_t obj_id)
+void mock_code_object_writer_t::start_code_obj(size_t obj_id, uint64_t load_base)
 {
     m_started_code_obj_ids.push_back(obj_id);
+    m_started_code_obj_load_bases.push_back(load_base);
 }
 
 void mock_code_object_writer_t::end_code_obj()
@@ -122,6 +134,11 @@ bool mock_code_object_writer_t::empty() const
 const std::vector<size_t>& mock_code_object_writer_t::get_start_code_obj_ids() const
 {
     return m_started_code_obj_ids;
+}
+
+const std::vector<uint64_t>& mock_code_object_writer_t::get_start_code_obj_load_bases() const
+{
+    return m_started_code_obj_load_bases;
 }
 
 uint32_t mock_code_object_writer_t::get_end_code_obj_count() const

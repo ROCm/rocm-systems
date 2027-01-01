@@ -8,7 +8,11 @@ import copy
 import pytest
 
 from rocprof_compute_soc.metric_library import loader
-from rocprof_compute_soc.metric_library.loader import MetricLibrary, MetricLibraryError
+from rocprof_compute_soc.metric_library.loader import (
+    Collectables,
+    MetricLibrary,
+    MetricLibraryError,
+)
 
 # A base and a four-deep chain of children. Each child changes one thing.
 FAMILY_PARENT_ARCH = {
@@ -44,9 +48,9 @@ compute.salu_util:
     "gfx_c2": """\
 compute.mfma_flops_f8:
   name: MFMA FLOPs (F8)
-  formula: 512 * SUM(SQ_INSTS_VALU_MFMA_MOPS_F8) / SUM($denom)
+  formula: 512 * AVG(SQ_INSTS_VALU_MFMA_MOPS_F8)
   unit: FLOP
-  description: F8 MFMA operations per normUnit.
+  description: F8 MFMA operations.
 """,
     "gfx_c3": """\
 remove:
@@ -81,6 +85,14 @@ def family(tmp_path, monkeypatch):
     for arch, text in FAMILY_COMPUTE_FILES.items():
         write_file(tmp_path / arch / "compute.yaml", text)
     return tmp_path
+
+
+@pytest.fixture
+def family_collectables(family, monkeypatch):
+    """The synthetic family as the shipped library, with no collectables read yet."""
+    monkeypatch.setattr(loader, "default_metric_library_dir", lambda: family)
+    monkeypatch.setattr(Collectables, "_formulas_by_arch", {})
+    return family
 
 
 def test_arch_chain_of_real_archs():
@@ -260,8 +272,7 @@ def test_id_defined_in_two_files_fails(family):
 
 def test_counters_come_from_formula_peak_and_collectables(family):
     """Counters come only from formula and peak, of metrics from any file of the chain.
-    The library's collectables resolve to counters, and the unit denominators
-    (SQ_WAVES) are always added, as in detect_counters()."""
+    The library's collectables resolve to counters."""
     write_file(family / "gfx_base" / "wave.yaml", WAVE_METRIC)
     write_file(
         family / "gfx_base" / "collectables.yaml",
@@ -277,7 +288,6 @@ def test_counters_come_from_formula_peak_and_collectables(family):
         "SQ_ACTIVE_INST_VALU",
         "SQ_INSTS_VALU_MFMA_MOPS_F8",
         "GRBM_GUI_ACTIVE",
-        "SQ_WAVES",
         "SQ_WAVE_CYCLES",
         "SQ_BUSY_CYCLES",
     } <= selected
@@ -293,4 +303,33 @@ def test_counters_of_unknown_metric_ids_fail(family):
 def test_shipped_library_loads():
     for arch in loader.METRIC_LIBRARY_PARENT_ARCH:
         library = MetricLibrary.load(loader.default_metric_library_dir(), arch)
-        assert library.metrics and library.collectables
+        assert library.metrics
+
+
+def test_gfx1250_reads_gui_active_from_its_sum():
+    assert (
+        Collectables.of_arch("gfx1250")["GRBM_GUI_ACTIVE_PER_XCD"]
+        == "GRBM_GUI_ACTIVE_sum / $num_xcd"
+    )
+
+
+def test_each_collectable_comes_after_those_it_uses(family_collectables):
+    write_file(
+        family_collectables / "gfx_base" / "collectables.yaml",
+        "rate:\n  formula: SUM($count) / 2\ncount:\n  formula: TA_BUSY\n",
+    )
+    assert list(Collectables.of_arch("gfx_c4")) == ["count", "rate"]
+
+
+def test_collectables_that_use_each_other_fail(family_collectables):
+    write_file(
+        family_collectables / "gfx_base" / "collectables.yaml",
+        "first:\n  formula: $second\nsecond:\n  formula: $first\n",
+    )
+    with pytest.raises(SystemExit):
+        Collectables.of_arch("gfx_c4")
+
+
+def test_an_arch_without_a_metric_library_fails():
+    with pytest.raises(SystemExit):
+        Collectables.of_arch("gfx900")

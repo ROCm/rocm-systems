@@ -122,7 +122,7 @@ Inspecting the assembly of this kernel shows there are no branch
 operations, however recalling the note in the :ref:`Pipeline
 statistics <pipeline-stats>` section:
 
- The branch utilization <…> includes time spent in other instruction
+ The branch utilization <...> includes time spent in other instruction
  types (namely: ``s_endpgm``) that are *typically* a very small
  percentage of the overall kernel execution.
 

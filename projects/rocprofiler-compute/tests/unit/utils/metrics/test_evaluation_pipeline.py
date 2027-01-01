@@ -103,7 +103,7 @@ class TestEvaluationPipeline:
         )
         metric_df, dfs, dfs_type, dfs_expressions, sys_info, raw_pmc_df = fixture
         with patch(
-            "utils.utils_counter_defs.Collectables.of_arch",
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
             return_value={},
         ), patch(
             "utils.metrics.evaluation_pipeline.debug_row_tracker"
@@ -150,7 +150,7 @@ class TestEvaluationPipeline:
             for counters in pass_counters
         ]
         with patch(
-            "utils.utils_counter_defs.Collectables.of_arch",
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
             return_value={},
         ):
             eval_metric(
@@ -187,7 +187,7 @@ class TestEvaluationPipeline:
             "b_per_dispatch": "GRBM_GUI_ACTIVE",
         }
         with patch(
-            "utils.utils_counter_defs.Collectables.of_arch",
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
             return_value=collectables,
         ):
             eval_metric(
@@ -212,7 +212,10 @@ class TestEvaluationPipeline:
             }
         )
         metric_df, dfs, dfs_type, dfs_expressions, sys_info, raw_pmc_df = fixture
-        with patch("utils.utils_counter_defs.Collectables.of_arch", return_value={}):
+        with patch(
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
+            return_value={},
+        ):
             eval_metric(
                 dfs,
                 dfs_type,
@@ -240,7 +243,10 @@ class TestEvaluationPipeline:
             "SQ_INSTS_VMEM": [10.0, 20.0, 30.0],
             "GRBM_GUI_ACTIVE": [1000, 2000, 1500],
         })
-        with patch("utils.utils_counter_defs.Collectables.of_arch", return_value={}):
+        with patch(
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
+            return_value={},
+        ):
             eval_metric(
                 dfs,
                 dfs_type,
@@ -258,7 +264,10 @@ class TestEvaluationPipeline:
         metric_df, dfs, dfs_type, dfs_expressions, sys_info, raw_pmc_df = fixture
         assert metric_df.loc["1.1.0", "Average"] is None
 
-        with patch("utils.utils_counter_defs.Collectables.of_arch", return_value={}):
+        with patch(
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
+            return_value={},
+        ):
             eval_metric(
                 dfs,
                 dfs_type,
@@ -329,72 +338,12 @@ class TestEvaluationPipeline:
         })
         return {1: df}, {1: "metric_table"}
 
-    def test_validate_dual_issue_metrics_emits_valu_utilization_warning(self):
-        """VALU Utilization above peak triggers the dual-issue warning."""
+    def test_validate_dual_issue_metrics_reads_the_table_values(self):
+        """The check reads the value and peak of a candidate metric from its table."""
         dfs, dfs_type = self.make_dual_issue_dfs(
-            "VALU Utilization", value=150.0, peak=100.0
-        )
-        sys_info = pd.Series({"gpu_arch": "gfx942"})
-
-        with patch("utils.metrics.common.console_warning") as mock_warning:
-            validate_dual_issue_metrics(
-                dfs, dfs_type, sys_info, raw_pmc_df=pd.DataFrame()
-            )
-
-        mock_warning.assert_called_once()
-        msg = mock_warning.call_args.args[0]
-        assert "VALU Utilization can go up to 200%" in msg
-        assert "SQ_ACTIVE_INST_VALU2" not in msg
-
-    def test_validate_dual_issue_metrics_emits_valu_flops_warning(self):
-        """VALU FLOPs (F64) above peak triggers the FLOPs-flavored warning."""
-        dfs, dfs_type = self.make_dual_issue_dfs(
-            "VALU FLOPs (F64)", value=600.0, peak=400.0
-        )
-        sys_info = pd.Series({"gpu_arch": "gfx942"})
-
-        with patch("utils.metrics.common.console_warning") as mock_warning:
-            validate_dual_issue_metrics(
-                dfs, dfs_type, sys_info, raw_pmc_df=pd.DataFrame()
-            )
-
-        msg = mock_warning.call_args.args[0]
-        assert "VALU FLOPs can exceed the peak value" in msg
-
-    def test_validate_dual_issue_metrics_silent_below_peak(self):
-        """Below-peak VALU Utilization stays silent."""
-        dfs, dfs_type = self.make_dual_issue_dfs(
-            "VALU Utilization", value=80.0, peak=100.0
-        )
-        sys_info = pd.Series({"gpu_arch": "gfx942"})
-
-        with patch("utils.metrics.common.console_warning") as mock_warning:
-            validate_dual_issue_metrics(
-                dfs, dfs_type, sys_info, raw_pmc_df=pd.DataFrame()
-            )
-
-        mock_warning.assert_not_called()
-
-    def test_validate_dual_issue_metrics_appends_valu2_suffix_on_gfx950(self):
-        """gfx950 with non-zero SQ_ACTIVE_INST_VALU2 appends the confirmation."""
-        dfs, dfs_type = self.make_dual_issue_dfs(
-            "VALU Utilization", value=150.0, peak=100.0
-        )
-        sys_info = pd.Series({"gpu_arch": "gfx950"})
-        raw_pmc_df = pd.DataFrame({"SQ_ACTIVE_INST_VALU2": [1, 2, 3]})
-
-        with patch("utils.metrics.common.console_warning") as mock_warning:
-            validate_dual_issue_metrics(dfs, dfs_type, sys_info, raw_pmc_df)
-
-        msg = mock_warning.call_args.args[0]
-        assert "Dual-issue activity detected via SQ_ACTIVE_INST_VALU2 counter" in msg
-
-    def test_validate_dual_issue_metrics_uses_peak_empirical_fallback(self):
-        """Peak (Empirical) column is used when present alongside Value."""
-        dfs, dfs_type = self.make_dual_issue_dfs(
-            "VALU Utilization",
-            value=150.0,
-            peak=100.0,
+            "VALU FLOPs (F64)",
+            value=600.0,
+            peak=400.0,
             peak_col="Peak (Empirical)",
         )
         sys_info = pd.Series({"gpu_arch": "gfx942"})
@@ -406,7 +355,7 @@ class TestEvaluationPipeline:
 
         mock_warning.assert_called_once()
         msg = mock_warning.call_args.args[0]
-        assert "VALU Utilization can go up to 200%" in msg
+        assert "VALU FLOPs can exceed the peak value" in msg
 
     def make_pct_of_peak_dfs(
         self,
@@ -533,7 +482,7 @@ class TestEvaluationPipeline:
         )
 
     def test_create_sys_vars_skips_absent_optional_fields(self):
-        """Absent optional fields are omitted; num_xcd defaults to 1 for RDNA."""
+        """Absent optional fields are omitted."""
         sys_info = pd.Series({
             key: value
             for key, value in self.sys_info_fields.items()
@@ -542,7 +491,7 @@ class TestEvaluationPipeline:
         result = create_sys_vars(sys_info)
         assert "ammolite__num_memory_channels" not in result
         assert "ammolite__num_gl1c" not in result
-        assert result["ammolite__num_xcd"] == 1
+        assert "ammolite__num_xcd" not in result
 
     def test_create_sys_vars_includes_num_gl1c_when_present(self):
         """num_gl1c is mapped when the RDNA sysinfo column is present."""

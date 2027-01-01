@@ -15,8 +15,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 import validate_metric_library  # noqa: E402
-from validate_metric_library import main, validate  # noqa: E402
+from validate_metric_library import main, unshown_metric_errors, validate  # noqa: E402
 
+import config  # noqa: E402
 from rocprof_compute_soc.metric_library import loader  # noqa: E402
 
 BASE_METRIC = """\
@@ -57,6 +58,18 @@ remove:
   - compute.ipc
 """,
 }
+# A metric view that shows every metric of the synthetic family.
+FAMILY_VIEW = """\
+view: Compute
+tables:
+- title: Compute
+  header:
+    metric: Metric
+    avg: Avg
+  metrics:
+  - metric: compute.ipc
+  - metric: compute.salu_util
+"""
 
 
 def write_file(path, text):
@@ -95,11 +108,30 @@ def measured(monkeypatch):
     )
 
 
+@pytest.fixture
+def views(tmp_path_factory, monkeypatch):
+    """A metric view of each synthetic arch, as the only metric views."""
+    views_dir = tmp_path_factory.mktemp("metric_views")
+    for arch in FAMILY_PARENT_ARCH:
+        write_file(views_dir / arch / "1100_compute.yaml", FAMILY_VIEW)
+    monkeypatch.setattr(config, "metric_views_dir", views_dir)
+    return views_dir
+
+
 def test_shipped_library_is_valid():
     assert validate(loader.default_metric_library_dir()) == []
+    assert unshown_metric_errors(loader.default_metric_library_dir()) == []
 
 
-def test_main_reports_errors(tree, monkeypatch, capsys):
+def test_metric_without_a_view_is_reported(tree, views):
+    view_file = views / "gfx_base" / "1100_compute.yaml"
+    replace_in(view_file, "  - metric: compute.ipc\n", "")
+    assert unshown_metric_errors(tree) == [
+        "[gfx_base] compute.ipc: no metric view shows it"
+    ]
+
+
+def test_main_reports_errors(tree, views, monkeypatch, capsys):
     monkeypatch.setattr(loader, "default_metric_library_dir", lambda: tree)
     assert main() == 0
     write_base_metrics(tree, BASE_METRIC.replace("compute.valu_util", "Bad"))
@@ -383,10 +415,10 @@ def test_set_must_fit_in_one_pass(monkeypatch):
     monkeypatch.setattr(
         validate_metric_library.mi_gpu_specs,
         "get_perfmon_config",
-        lambda arch: {"SQ": 2},
+        lambda arch: {"SQ": 1},
     )
     errors = validate(loader.default_metric_library_dir())
     assert (
-        "[gfx908] set compute_thruput_util: block SQ needs 3 counters "
-        "but one pass holds 2"
+        "[gfx908] set compute_thruput_util: block SQ needs 2 counters "
+        "but one pass holds 1"
     ) in errors

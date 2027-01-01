@@ -64,6 +64,11 @@ std::vector<symbol_t> code_object_translator_impl_t::get_symbols(size_t object_i
     return symbol_map;
 }
 
+uint64_t code_object_translator_impl_t::get_load_base(size_t object_id) const
+{
+    return m_obj_id_to_load_addr.at(object_id);
+}
+
 instruction_t code_object_translator_impl_t::get_instruction(size_t object_id, uint64_t virtual_address) const
 {
     const auto& load_address = m_obj_id_to_load_addr.at(object_id);

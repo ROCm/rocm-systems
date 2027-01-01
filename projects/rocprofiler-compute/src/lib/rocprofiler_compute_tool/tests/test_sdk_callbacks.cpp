@@ -5,6 +5,11 @@
 #include "fmt/format.h"
 #include "rocprofiler_compute_tool.h"
 
+#include <unistd.h>
+
+#include <filesystem>
+#include <string>
+
 using namespace rocprofiler_compute_tool;
 
 TEST_F(TestSdkCallbacks, ProvidedSameKernelWithMultiplexingDisabled_DispatchCbReturnsFirstPmc)
@@ -171,6 +176,54 @@ TEST_F(TestSdkCallbacks, ProvidedDispatchEnqueue_KernelDispatchCbCapturesNothing
     EXPECT_TRUE(m_tool_data->dispatch_records.empty());
 }
 
+TEST_F(TestSdkCallbacks, RangeOpensAndCloses_MarkerCbRecordsOneRange)
+{
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, "aten::mm");
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, "aten::mm");
+
+    ASSERT_EQ(m_tool_data->marker_records.size(), 1);
+    const auto& marker = m_tool_data->marker_records[0];
+    EXPECT_EQ(marker.thread_id, 4242);
+    EXPECT_EQ(marker.correlation_id, 10);
+    EXPECT_EQ(marker.start_timestamp, 1);
+    EXPECT_EQ(marker.end_timestamp, 2);
+    EXPECT_EQ(marker.message, "aten::mm");
+}
+
+TEST_F(TestSdkCallbacks, NestedRanges_MarkerCbRecordsEachWithItsOwnTimes)
+{
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, "outer");
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 11, "inner");
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 11, "inner");
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, "outer");
+
+    ASSERT_EQ(m_tool_data->marker_records.size(), 2);
+    EXPECT_EQ(m_tool_data->marker_records[0].message, "inner");
+    EXPECT_EQ(m_tool_data->marker_records[0].start_timestamp, 2);
+    EXPECT_EQ(m_tool_data->marker_records[0].end_timestamp, 3);
+    EXPECT_EQ(m_tool_data->marker_records[1].message, "outer");
+    EXPECT_EQ(m_tool_data->marker_records[1].start_timestamp, 1);
+    EXPECT_EQ(m_tool_data->marker_records[1].end_timestamp, 4);
+}
+
+TEST_F(TestSdkCallbacks, MessageChangedBeforeRangeCloses_MarkerCbKeepsTheMessageFromTheOpen)
+{
+    std::string message = "aten::mm";
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, message.c_str());
+    message = "reused buffer";
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, message.c_str());
+
+    ASSERT_EQ(m_tool_data->marker_records.size(), 1);
+    EXPECT_EQ(m_tool_data->marker_records[0].message, "aten::mm");
+}
+
+TEST_F(TestSdkCallbacks, RangeClosedWithoutAnOpen_MarkerCbRecordsNothing)
+{
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, "aten::mm");
+
+    EXPECT_TRUE(m_tool_data->marker_records.empty());
+}
+
 TEST_F(TestSdkCallbacks, ProvidedKernelSymbol_ToolTracingCbDemanglesAndDropsTheKdSuffix)
 {
     invoke_tool_tracing_callback(10, "_Z7vecCopyPdS_S_i.kd");
@@ -196,13 +249,16 @@ TEST_F(TestSdkCallbacks, ProvidedTracingRecord_ToolTracingCbReturnsKernelIdsFrom
 
 TEST_F(TestSdkCallbacks, ProvidedCodeObjectLoadWithPcSamplingEnabled_ForwardsToCollector)
 {
-    auto collector           = std::make_shared<MockPcSamplingCollector>();
-    auto snapshotter         = std::make_shared<MockSourceSnapshotter>();
-    m_tool_data->pc_sampling = std::make_shared<pc_sampling_feature_t>(PcSamplingMode::HostTrap,
-                                                                       "unused.json",
-                                                                       "unused_sources",
-                                                                       collector,
-                                                                       snapshotter);
+    auto                   collector   = std::make_shared<MockPcSamplingCollector>();
+    auto                   snapshotter = std::make_shared<MockSourceSnapshotter>();
+    pc_sampling_settings_t settings;
+    settings.mode = PcSamplingMode::HostTrap;
+    m_tool_data->pc_sampling =
+        std::make_shared<pc_sampling_feature_t>(settings,
+                                                std::make_shared<MockSdkWrapper>(),
+                                                collector,
+                                                snapshotter,
+                                                std::make_shared<MockCodeObjectWriter>());
 
     rocprofiler_callback_tracing_record_t                record  = {};
     rocprofiler_callback_tracing_code_object_load_data_t payload = {};
@@ -214,6 +270,35 @@ TEST_F(TestSdkCallbacks, ProvidedCodeObjectLoadWithPcSamplingEnabled_ForwardsToC
     m_sdk_callbacks->tool_tracing_callback(record, &m_tool_data);
 
     EXPECT_EQ(collector->load_count, 1);
+}
+
+TEST_F(TestSdkCallbacks, ProvidedPcSamplingRecords_KeepsThemForTheSamplesFile)
+{
+    const auto samples_path = std::filesystem::temp_directory_path() /
+                              ("sdk_callbacks_pc_samples_" + std::to_string(::getpid()) + ".csv.gz");
+    std::filesystem::remove(samples_path);
+    pc_sampling_settings_t settings;
+    settings.mode         = PcSamplingMode::Stochastic;
+    settings.samples_path = samples_path;
+    m_tool_data->pc_sampling =
+        std::make_shared<pc_sampling_feature_t>(settings,
+                                                std::make_shared<MockSdkWrapper>(),
+                                                std::make_shared<MockPcSamplingCollector>(),
+                                                std::make_shared<MockSourceSnapshotter>(),
+                                                std::make_shared<MockCodeObjectWriter>());
+
+    rocprofiler_pc_sampling_record_stochastic_v0_t sample{};
+    rocprofiler_record_header_t                    header{};
+    header.category                        = ROCPROFILER_BUFFER_CATEGORY_PC_SAMPLING;
+    header.kind                            = ROCPROFILER_PC_SAMPLING_RECORD_STOCHASTIC_V0_SAMPLE;
+    header.payload                         = &sample;
+    rocprofiler_record_header_t* headers[] = {&header};
+
+    m_sdk_callbacks->pc_sampling_callback(headers, 1, &m_tool_data);
+    m_tool_data->pc_sampling->write(*m_tool_data);
+
+    EXPECT_TRUE(std::filesystem::exists(samples_path));
+    std::filesystem::remove(samples_path);
 }
 
 TEST_F(TestSdkCallbacks, SymbolRegistration_StoresCodeObjectIdAndStrippedMangledName)
@@ -323,6 +408,24 @@ void TestSdkCallbacks::invoke_kernel_dispatch_callback(rocprofiler_tracing_opera
     record.payload                               = &payload;
 
     m_sdk_callbacks->kernel_dispatch_callback(record, &m_tool_data);
+}
+
+void TestSdkCallbacks::invoke_marker_callback(rocprofiler_callback_phase_t phase,
+                                              uint64_t                     correlation_id,
+                                              const char*                  message)
+{
+    rocprofiler_callback_tracing_marker_api_data_t payload = {};
+    payload.args.roctxThreadRangeA.message                 = message;
+
+    rocprofiler_callback_tracing_record_t record = {};
+    record.kind                    = ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API;
+    record.operation               = ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA;
+    record.phase                   = phase;
+    record.thread_id               = 4242;
+    record.correlation_id.internal = correlation_id;
+    record.payload                 = &payload;
+
+    m_sdk_callbacks->marker_callback(record, &m_tool_data);
 }
 
 void TestSdkCallbacks::invoke_tool_tracing_callback(uint64_t           kernel_id,

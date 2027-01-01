@@ -54,7 +54,6 @@ def non_negative_int(value: str) -> int:
 
 def add_general_group(
     parser: argparse.ArgumentParser,
-    supported_archs: Dict[str, str],
     rocprof_compute_version: Dict[str, Optional[str]],
 ) -> None:
     general_group = parser.add_argument_group("General Options")
@@ -85,21 +84,10 @@ def add_general_group(
             "Add block or metric [ids] or aliases to list their metrics with units\n"
             'and descriptions, or "all" to list every metric. Each id or alias adds\n'
             "to the list: --list-metrics sol 12.1 lists all of block 2 (sol) and\n"
-            "table 12.1.\n"
+            "table 12.1. A metric id such as compute.salu_util lists that metric in\n"
+            "every table that shows it. Metric view ids such as 12.1.1 are\n"
+            "deprecated.\n"
             "With analyze -p <workload>, list the workload's blocks and metrics."
-        ),
-    )
-    general_group.add_argument(
-        "--list-blocks",
-        dest="list_blocks",
-        metavar="<arch>",
-        choices=supported_archs.keys(),
-        action=DeprecatedAction,
-        base_action="store",
-        advice="Use --list-metrics instead.",
-        help=(
-            "List available blocks and their aliases for specified GPU <arch>.\n"
-            "Values: %(choices)s"
         ),
     )
     general_group.add_argument(
@@ -127,7 +115,8 @@ def add_general_group(
         help=(
             "Show the debug options in --help:\n"
             "   Top level and profile: --debug-list-metrics-gfx-id\n"
-            "   Analyze: --debug-metric-expression, --debug-table-decimal,\n"
+            "   Analyze: --debug-metric-expression,\n"
+            "      --debug-pc-sampling-instruction-types, --debug-table-decimal,\n"
             "      --debug-table-view, --debug-verify-deps\n"
         ),
     )
@@ -178,11 +167,7 @@ def _omniarg_parser(
 
     ## General Command Line Options
     ## ----------------------------
-    add_general_group(
-        parser,
-        supported_archs,
-        rocprof_compute_version,
-    )
+    add_general_group(parser, rocprof_compute_version)
     debug_group = parser.add_argument_group("Debug Options")
     _add_list_metrics_gfx_id(debug_group, supported_archs, debug_enabled)
     parser.set_defaults(experimental=False)
@@ -223,11 +208,7 @@ Examples:
     )
     profile_parser._optionals.title = "Help"
 
-    add_general_group(
-        profile_parser,
-        supported_archs,
-        rocprof_compute_version,
-    )
+    add_general_group(profile_parser, rocprof_compute_version)
     profile_debug_group = profile_parser.add_argument_group("Debug Options")
     _add_list_metrics_gfx_id(profile_debug_group, supported_archs, debug_enabled)
     profile_group = profile_parser.add_argument_group("Profile Options")
@@ -339,14 +320,6 @@ Examples:
     )
 
     profile_group.add_argument(
-        "--list-available-metrics",
-        dest="list_available_metrics",
-        action=DeprecatedAction,
-        base_action="store_true",
-        advice="Use --list-metrics instead.",
-        help="List all available metrics for analysis on current arch.",
-    )
-    profile_group.add_argument(
         "-b",
         "--block",
         dest="filter_blocks",
@@ -358,10 +331,11 @@ Examples:
         default=[],
         help=(
             "Specify metric id(s) from --list-metrics for filtering "
-            "(e.g. 12 12.1 12.1.1).\n"
-            "Alternatively, specify block id(s) for filtering "
-            "(e.g. 12 13 14).\n"
+            "(e.g. compute.salu_util).\n"
+            "Alternatively, specify block or table id(s) for filtering "
+            "(e.g. 12 12.1).\n"
             "Alternatively, specify block alias(es) for filtering.\n"
+            "Metric view ids (e.g. 12.1.1) are deprecated.\n"
             "Aliases are arch-specific; run --list-metrics to see\n"
             "all valid block ids and aliases.\n"
             "Cannot be used with --set or --roofline-bench-only."
@@ -398,18 +372,6 @@ Examples:
             "Cannot be used with -b, --speed-of-light, --memory-chart, --roofline\n"
             "or --roofline-bench-only."
         ),
-    )
-    profile_group.add_argument(
-        "--no-roof",
-        required=False,
-        default=False,
-        action=DeprecatedAction,
-        base_action="store_true",
-        advice=(
-            "To skip roofline, select blocks with -b or --set that do not include "
-            "block 4."
-        ),
-        help="Profile without collecting roofline data.",
     )
     profile_group.add_argument(
         "remaining",
@@ -460,12 +422,9 @@ Examples:
     ## Roofline Command Line Options
     roofline_group.add_argument(
         "--roofline",
-        "--roof-only",
         dest="filter_blocks",
         const="4",
-        action=DeprecatedAction,
-        base_action="append_const",
-        deprecated_names=["--roof-only"],
+        action="append_const",
         help=(
             "Profile the roofline block. Same as -b 4.\n"
             "Used alone, only roofline data is profiled."
@@ -473,32 +432,25 @@ Examples:
     )
     roofline_group.add_argument(
         "--roofline-bench-only",
-        "--bench-only",
         dest="bench_only",
         required=False,
         default=False,
-        action=DeprecatedAction,
-        base_action="store_true",
-        deprecated_names=["--bench-only"],
+        action="store_true",
         help=(
             "Run roofline microbenchmark only.\n"
             "No application profiling or counter collection.\n"
             "No application run is required.\n"
-            "Cannot be used with -b, --speed-of-light, --memory-chart, --roofline,\n"
-            "--set or --no-roof."
+            "Cannot be used with -b, --speed-of-light, --memory-chart, --roofline\n"
+            "or --set."
         ),
     )
     roofline_group.add_argument(
         "--roofline-device",
-        "--device",
         dest="device",
         metavar="<id>",
         required=False,
         default=0,
         type=int,
-        action=DeprecatedAction,
-        base_action="store",
-        deprecated_names=["--device"],
         help="Target GPU device ID per amd-smi for roofline benchmarking (Default: 0).",
     )
 
@@ -545,7 +497,7 @@ Examples:
         action=ExperimentalAction,
         experimental_enabled=experimental_enabled,
         feature_label="PC Sampling",
-        help="Enable PC sampling (block 21) for profile mode.",
+        help="Enable PC sampling in profile mode. Without -b, collect no counters.",
     )
     profile_group.add_argument(
         "--pc-sampling-method",
@@ -608,11 +560,7 @@ Examples:
     )
     analyze_parser._optionals.title = "Help"
 
-    add_general_group(
-        analyze_parser,
-        supported_archs,
-        rocprof_compute_version,
-    )
+    add_general_group(analyze_parser, rocprof_compute_version)
     analyze_debug_group = analyze_parser.add_argument_group("Debug Options")
     analyze_group = analyze_parser.add_argument_group("Analyze Options")
     analyze_advanced_group = analyze_parser.add_argument_group("Advanced Options")
@@ -636,14 +584,6 @@ Examples:
             "With --operator, lists only the kernels and dispatches\n"
             "of the matching operators."
         ),
-    )
-    analyze_group.add_argument(
-        "--list-available-metrics",
-        dest="list_available_metrics",
-        action=DeprecatedAction,
-        base_action="store_true",
-        advice="Use --list-metrics instead.",
-        help="List all available metrics for analysis on the workload arch.",
     )
     analyze_group.add_argument(
         "--list-operators",
@@ -717,7 +657,9 @@ Examples:
         type=block_token_or_alias,
         action="extend",
         help=(
-            "Specify metric id(s) or block alias(es) from --list-metrics for filtering."
+            "Specify metric id(s) (e.g. compute.salu_util), block or table id(s)\n"
+            "(e.g. 12 12.1) or block alias(es) from --list-metrics for filtering.\n"
+            "Metric view ids (e.g. 12.1.1) are deprecated."
         ),
     )
     analyze_group.add_argument(
@@ -777,7 +719,8 @@ Examples:
         help=(
             "Override the default output file name rocprof_compute_<uuid> "
             "with the specified name.\n"
-            "This is only applicable when --output-format txt/csv/db is used."
+            "This is only applicable when --output-format txt/csv/db or a debug\n"
+            "option that writes files is used."
         ),
     )
     analyze_group.add_argument(
@@ -801,16 +744,6 @@ Examples:
         '"Top Stats" tables (Default: 10).',
     )
     analyze_advanced_group.add_argument(
-        "-n",
-        "--normal-unit",
-        dest="normal_unit",
-        metavar="<unit>",
-        default="per_kernel",
-        choices=["per_wave", "per_cycle", "per_second", "per_kernel"],
-        help="Specify the normalization unit (Default: per_kernel).\n"
-        "Values: %(choices)s",
-    )
-    analyze_advanced_group.add_argument(
         "-t",
         "--time-unit",
         dest="time_unit",
@@ -825,6 +758,18 @@ Examples:
         base_action="store_true",
         debug_enabled=debug_enabled,
         help="Print the counter data, and each metric's expression and inputs.",
+    )
+    analyze_debug_group.add_argument(
+        "--debug-pc-sampling-instruction-types",
+        action=DebugAction,
+        base_action="store_true",
+        debug_enabled=debug_enabled,
+        help=(
+            "Write debug_pc_sampling_instruction_types.csv into the <name> folder of\n"
+            "--output-name. It compares the instruction type that the compiler\n"
+            "assigns to each sampled instruction with the execution pipeline\n"
+            "reported by the hardware."
+        ),
     )
     analyze_debug_group.add_argument(
         "--debug-table-decimal",

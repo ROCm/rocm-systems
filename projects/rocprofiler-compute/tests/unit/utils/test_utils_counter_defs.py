@@ -3,60 +3,14 @@
 
 """Unit tests for utils/utils_counter_defs.py."""
 
-import pytest
-
-from utils import utils_counter_defs
+from rocprof_compute_soc.metric_library.loader import Collectables
 from utils.utils_counter_defs import (
-    Collectables,
     extract_counters_and_variables,
     metric_expressions,
 )
 
 MI200_COLLECTABLES = Collectables.of_arch("gfx90a")
 GFX1250_COLLECTABLES = Collectables.of_arch("gfx1250")
-
-# =============================================================================
-# Tests for utils.utils_counter_defs.Collectables
-# =============================================================================
-
-
-@pytest.fixture
-def toy_collectables_dir(monkeypatch, tmp_path):
-    """A collectables directory with no file yet, and an empty cache."""
-    monkeypatch.setattr(utils_counter_defs, "COLLECTABLES_DIR", tmp_path)
-    monkeypatch.setattr(Collectables, "_formulas_by_arch", {})
-    return tmp_path
-
-
-class TestCollectables:
-    """Tests for utils.utils_counter_defs.Collectables."""
-
-    def test_gfx1250_reads_gui_active_from_its_sum(self):
-        assert (
-            GFX1250_COLLECTABLES["GRBM_GUI_ACTIVE_PER_XCD"]
-            == "GRBM_GUI_ACTIVE_sum / $num_xcd"
-        )
-
-    @pytest.mark.parametrize("gpu_arch", ["gfx942", "gfx1151"])
-    def test_other_archs_read_gui_active(self, gpu_arch):
-        assert (
-            Collectables.of_arch(gpu_arch)["GRBM_GUI_ACTIVE_PER_XCD"]
-            == "GRBM_GUI_ACTIVE / $num_xcd"
-        )
-
-    def test_each_collectable_comes_after_those_it_uses(self, toy_collectables_dir):
-        (toy_collectables_dir / "gfx900_collectables.yaml").write_text(
-            "rate: SUM($count) / 2\ncount: TA_BUSY\n", encoding="utf-8"
-        )
-        assert list(Collectables.of_arch("gfx900")) == ["count", "rate"]
-
-    def test_collectables_that_use_each_other_fail(self, toy_collectables_dir):
-        (toy_collectables_dir / "gfx900_collectables.yaml").write_text(
-            "first: $second\nsecond: $first\n", encoding="utf-8"
-        )
-        with pytest.raises(SystemExit):
-            Collectables.of_arch("gfx900")
-
 
 # =============================================================================
 # Tests for utils.utils_counter_defs.extract_counters_and_variables
@@ -81,13 +35,6 @@ class TestExtractCountersAndVariables:
         assert "numActiveCUs" in vars_
         assert "GRBM_GUI_ACTIVE_PER_XCD" in vars_
 
-    def test_gfx1250_requests_only_explicit_gui_active_sum(self):
-        hw, vars_ = extract_counters_and_variables("SQ_WAVES", GFX1250_COLLECTABLES)
-
-        assert "GRBM_GUI_ACTIVE_sum" in hw
-        assert "GRBM_GUI_ACTIVE" not in hw
-        assert "GRBM_GUI_ACTIVE_PER_XCD" in vars_
-
     def test_gfx1250_resolves_num_active_cus_to_gui_active_sum(self):
         hw, vars_ = extract_counters_and_variables(
             "$numActiveCUs", GFX1250_COLLECTABLES
@@ -97,15 +44,6 @@ class TestExtractCountersAndVariables:
         assert "GRBM_GUI_ACTIVE" not in hw
         assert "numActiveCUs" in vars_
         assert "GRBM_GUI_ACTIVE_PER_XCD" in vars_
-
-    def test_unreferenced_builtin_vars_are_not_returned(self):
-        # SUPPORTED_DENOM["per_cycle"] pulls in $GRBM_GUI_ACTIVE_PER_XCD
-        # unconditionally; unrelated built-in vars must not appear.
-        text = "SQ_WAVES"
-        _, vars_ = extract_counters_and_variables(text, MI200_COLLECTABLES)
-        assert "GRBM_COUNT_PER_XCD" not in vars_
-        assert "GRBM_SPI_BUSY_PER_XCD" not in vars_
-        assert "numActiveCUs" not in vars_
 
     def test_non_builtin_vars_dropped_from_variables_set(self):
         # $num_xcd is a sys var, not a built-in var; should not appear in vars_
@@ -125,19 +63,6 @@ class TestExtractCountersAndVariables:
             "ammolite__cu_per_gpu", MI200_COLLECTABLES
         )
         assert "cu_per_gpu" not in vars_
-
-    def test_excluding_supported_denom_omits_spill_counters(self):
-        text = (
-            "avg: 100 * SUM(GRBM_CP_BUSY_sum) / SUM(GRBM_GUI_ACTIVE_sum)\n"
-            "min: 100 * MIN(GRBM_CP_BUSY_sum / GRBM_GUI_ACTIVE_sum)\n"
-        )
-        with_denom, _ = extract_counters_and_variables(text, MI200_COLLECTABLES)
-        formula_only, _ = extract_counters_and_variables(
-            text, MI200_COLLECTABLES, include_supported_denom=False
-        )
-        assert formula_only == {"GRBM_CP_BUSY_sum", "GRBM_GUI_ACTIVE_sum"}
-        assert "SQ_WAVES" in with_denom
-        assert "SQ_WAVES" not in formula_only
 
 
 # =============================================================================

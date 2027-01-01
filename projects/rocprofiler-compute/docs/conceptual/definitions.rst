@@ -12,8 +12,6 @@ and in this documentation.
 
 .. include:: ./includes/terms.rst
 
-.. include:: ./includes/normalization-units.rst
-
 .. _memory-spaces:
 
 Memory spaces
