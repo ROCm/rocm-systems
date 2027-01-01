@@ -58,7 +58,7 @@ endif ()
 
 ## If the library is a release, strip the target library (Linux only)
 if ( NOT WIN32 AND "${CMAKE_BUILD_TYPE}" STREQUAL release )
-  add_custom_command ( TARGET ${AQLPROFILE_TARGET} POST_BUILD COMMAND ${CMAKE_STRIP} *aqlprofile*.so )
+  add_custom_command ( TARGET ${AQLPROFILE_TARGET} POST_BUILD COMMAND ${CMAKE_STRIP} $<TARGET_FILE:${AQLPROFILE_TARGET}> )
 endif ()
 
 # Enable/disable test
