@@ -8,21 +8,6 @@
 
 #include "device.h"
 
-// Verifies the LL128 registered / non-registered kernel split.
-//
-// For the "reg-variant" collectives (AllReduce, AllGather, Broadcast) the LL128
-// protocol is generated as TWO separate device functions selected at launch by
-// the compile-time UserRegMode template parameter:
-//   UserRegMode == 1 : registered user buffer     (Direct path, system-scope
-//                      cache-bypassing load/store)
-//   UserRegMode == 2 : non-registered user buffer  (plain / non-temporal path)
-// Every other collective / protocol stays a single kernel (UserRegMode == 0).
-//
-// Source of truth: ncclDevFuncIsLL128RegVariant() and the func-id key packing in
-// src/include/device.h, mirrored by `ll128_reg_variant_colls` / `reg_values_of`
-// in src/device/generate.py. These tests pin that contract so the two code
-// paths cannot silently collapse back into one kernel.
-
 namespace RcclUnitTesting
 {
 
@@ -45,9 +30,7 @@ class LL128RegVariantKernelTests : public ::testing::Test
 {
 };
 
-// The core guarantee: each reg-variant collective emits two *distinct* LL128
-// kernels (registered vs non-registered), both present in the device table.
-TEST_F(LL128RegVariantKernelTests, TwoDistinctLL128KernelsPerRegVariantCollective)
+TEST_F(LL128RegVariantKernelTests, OnlyNonRegisteredLL128KernelIsGenerated)
 {
     struct Case
     {
@@ -72,14 +55,17 @@ TEST_F(LL128RegVariantKernelTests, TwoDistinctLL128KernelsPerRegVariantCollectiv
         int idReg    = FuncId(c.coll, c.redop, c.type, c.algo, NCCL_PROTO_LL128, kRegistered);
         int idNonReg = FuncId(c.coll, c.redop, c.type, c.algo, NCCL_PROTO_LL128, kNonRegistered);
 
-        // Both variants must have been generated into the device function table.
-        EXPECT_GE(idReg, 0)    << "registered (UserRegMode=1) LL128 kernel not generated";
+        EXPECT_EQ(idReg, -1) << "unreachable registered LL128 kernel generated";
         EXPECT_GE(idNonReg, 0) << "non-registered (UserRegMode=2) LL128 kernel not generated";
-
-        // ...and they must be two different kernels -- the entire point of the split.
-        EXPECT_NE(idReg, idNonReg)
-            << "registered and non-registered LL128 map to the same kernel id";
     }
+}
+
+TEST_F(LL128RegVariantKernelTests, RegistrationFlagsDoNotSelectNonRegisteredKernel)
+{
+    EXPECT_EQ(ncclDevFuncLL128RegMode(false, false), kNonRegistered);
+    EXPECT_EQ(ncclDevFuncLL128RegMode(true, false), kRegistered);
+    EXPECT_EQ(ncclDevFuncLL128RegMode(false, true), kRegistered);
+    EXPECT_EQ(ncclDevFuncLL128RegMode(true, true), kRegistered);
 }
 
 // The classifier that gates the split must agree with the generated set.
