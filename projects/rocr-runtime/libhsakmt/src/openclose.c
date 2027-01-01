@@ -364,7 +364,6 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtOpenSecondaryKFDCtx(HsaKFDContext **pCtx)
 				goto create_process_failed;
 			}
 			if (hsakmt_kfdcontext_init_context(kfd_fd, new_ctx)) {
-				close(kfd_fd);
 				hsakmt_kfdcontext_clear_context(new_ctx);
 				free(new_ctx);
 				result = HSAKMT_STATUS_NO_MEMORY;
