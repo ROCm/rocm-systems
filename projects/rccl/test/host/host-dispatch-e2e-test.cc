@@ -133,11 +133,11 @@ private:
     std::optional<ScopedDir> dir_;
 };
 
-// One name=value the dispatcher is to be run with. An empty value unsets the variable, so a test
-// can run free of whatever the run that is executing IT was given.
+// One name=value the dispatcher is to be run with. No value unsets the variable, so a test can
+// run free of whatever the run that is executing IT was given; an empty one sets it empty.
 struct EnvVar {
     std::string name;
-    std::string value;
+    std::optional<std::string> value;
 };
 
 // Run the dispatcher in *tree* with *args* and *environment*, and collect what it produced.
@@ -161,10 +161,10 @@ DispatchRun runFrontDoor(const FixtureTree &tree, const std::vector<std::string>
     const pid_t pid = ::fork();
     if (pid == 0) {
         for (const EnvVar &variable : environment) {
-            if (variable.value.empty()) {
+            if (!variable.value) {
                 ::unsetenv(variable.name.c_str());
             } else {
-                ::setenv(variable.name.c_str(), variable.value.c_str(), 1);
+                ::setenv(variable.name.c_str(), variable.value->c_str(), 1);
             }
         }
         ::freopen(consolePath.c_str(), "w", stdout);
@@ -218,13 +218,13 @@ std::vector<EnvVar> baseEnvironment(const FixtureTree &tree)
         {"RCCL_FIXTURE_RECORD_DIR", tree.records()},
         // Nothing here reads coverage, and the export shells out to llvm-profdata per binary.
         {"RCCL_HOST_COVERAGE_EXPORT", "0"},
-        {"LLVM_PROFILE_FILE", ""},
-        {"GTEST_FILTER", ""},
-        {"GTEST_OUTPUT", ""},
-        {"GTEST_ALSO_RUN_DISABLED_TESTS", ""},
-        {"GTEST_TOTAL_SHARDS", ""},
-        {"GTEST_SHARD_INDEX", ""},
-        {"GTEST_SHARD_STATUS_FILE", ""},
+        {"LLVM_PROFILE_FILE", std::nullopt},
+        {"GTEST_FILTER", std::nullopt},
+        {"GTEST_OUTPUT", std::nullopt},
+        {"GTEST_ALSO_RUN_DISABLED_TESTS", std::nullopt},
+        {"GTEST_TOTAL_SHARDS", std::nullopt},
+        {"GTEST_SHARD_INDEX", std::nullopt},
+        {"GTEST_SHARD_STATUS_FILE", std::nullopt},
         // One child at a time: the console transcript these tests read back is then in a fixed
         // order, and two fixture binaries are not a parallelism test.
         {"NUM_PARALLEL_HOST_TEST_BINARIES", "1"},
@@ -441,6 +441,98 @@ TEST(HostDispatchEndToEnd, AskingForDisabledCasesHandsTheChildTheWholeBinary)
     EXPECT_TRUE(contains(run.report, "name=\"DISABLED_Skipped\" status=\"run\""));
 }
 
+// Run the whole of the first fixture binary with *args* and GTEST_ALSO_RUN_DISABLED_TESTS set to
+// *variable* (unset when nullopt), and check whether its DISABLED_ case was both selected here and
+// run by the child, which is told so by exactly one bare --gtest_also_run_disabled_tests.
+void expectDisabledCasesRun(const std::vector<std::string> &args,
+                            std::optional<std::string> variable, bool expected)
+{
+    FixtureTree tree;
+    RCCL_REQUIRE_TREE(tree, kFirstBinary);
+
+    std::vector<EnvVar> environment = baseEnvironment(tree);
+    environment.push_back({"GTEST_ALSO_RUN_DISABLED_TESTS", variable});
+    std::vector<std::string> fullArgs = {"--gtest_output=xml:" + tree.reportPath()};
+    fullArgs.insert(fullArgs.end(), args.begin(), args.end());
+
+    const DispatchRun run = runFrontDoor(tree, fullArgs, environment);
+
+    const std::string recorded = tree.recordedArguments(kFirstBinary);
+    size_t forwarded = 0;
+    for (size_t at = recorded.find("--gtest_also_run_disabled_tests");
+         at != std::string::npos; at = recorded.find("--gtest_also_run_disabled_tests", at + 1)) {
+        ++forwarded;
+    }
+    // No status check: the whole binary includes FixtureSuite.Fails, so the run is red either way.
+    if (expected) {
+        EXPECT_TRUE(contains(recorded, "--gtest_also_run_disabled_tests\n"));
+        EXPECT_EQ(forwarded, 1u) << recorded;
+        EXPECT_TRUE(contains(run.report, "name=\"DISABLED_Skipped\" status=\"run\""));
+    } else {
+        EXPECT_EQ(forwarded, 0u) << recorded;
+        EXPECT_FALSE(contains(run.report, "name=\"DISABLED_Skipped\" status=\"run\""));
+    }
+}
+
+TEST(HostDispatchEndToEnd, DisabledCasesAreLeftOutByDefault)
+{
+    expectDisabledCasesRun({}, std::nullopt, false);
+}
+
+TEST(HostDispatchEndToEnd, TheDisabledVariableFollowsGtestsRule)
+{
+    // gtest's rule for its boolean variables: "0" is the only false value, unset aside. An empty
+    // value is set, so it is true -- reading it as false would skip the DISABLED_ cases a caller
+    // writing GTEST_ALSO_RUN_DISABLED_TESTS= asked gtest for.
+    for (const char *value : {"1", "", "anything else"}) {
+        SCOPED_TRACE(value);
+        expectDisabledCasesRun({}, value, true);
+    }
+    expectDisabledCasesRun({}, "0", false);
+}
+
+TEST(HostDispatchEndToEnd, TheDisabledFlagIsForwardedOnceWhenTheVariableAgrees)
+{
+    // The flag and the variable say the same thing; a child must not be sent it twice.
+    expectDisabledCasesRun({"--gtest_also_run_disabled_tests"}, "1", true);
+}
+
+TEST(HostDispatchEndToEnd, TheDisabledFlagsValueFollowsGtestsRule)
+{
+    // gtest's rule for the value of a boolean flag: false if it starts with 0, f or F.
+    for (const char *arg : {"--gtest_also_run_disabled_tests=1",
+                            "--gtest_also_run_disabled_tests=true",
+                            "--gtest_also_run_disabled_tests="}) {
+        SCOPED_TRACE(arg);
+        expectDisabledCasesRun({arg}, std::nullopt, true);
+    }
+    for (const char *arg : {"--gtest_also_run_disabled_tests=0",
+                            "--gtest_also_run_disabled_tests=false",
+                            "--gtest_also_run_disabled_tests=F"}) {
+        SCOPED_TRACE(arg);
+        expectDisabledCasesRun({arg}, std::nullopt, false);
+    }
+}
+
+TEST(HostDispatchEndToEnd, AFalseDisabledFlagBeatsTheVariable)
+{
+    expectDisabledCasesRun({"--gtest_also_run_disabled_tests=0"}, "1", false);
+}
+
+TEST(HostDispatchEndToEnd, TheLastDisabledFlagWins)
+{
+    expectDisabledCasesRun({"--gtest_also_run_disabled_tests", "--gtest_also_run_disabled_tests=0"},
+                           std::nullopt, false);
+    expectDisabledCasesRun({"--gtest_also_run_disabled_tests=0", "--gtest_also_run_disabled_tests"},
+                           std::nullopt, true);
+}
+
+TEST(HostDispatchEndToEnd, ARepeatedDisabledFlagIsForwardedOnce)
+{
+    expectDisabledCasesRun({"--gtest_also_run_disabled_tests", "--gtest_also_run_disabled_tests"},
+                           std::nullopt, true);
+}
+
 TEST(HostDispatchEndToEnd, TheListingPublishesEveryBinarysCasesQualified)
 {
     // --gtest_list_tests is how a caller builds a work list, and how the shared category YAML is
@@ -613,6 +705,29 @@ TEST(HostDispatchEndToEnd, AManifestNamingABinaryThatIsNotThereFailsTheRun)
     EXPECT_EQ(run.status, 1) << run.console;
     EXPECT_TRUE(contains(run.report, std::string(kSecondQualifier) + "/HostTestDispatch"));
     EXPECT_TRUE(contains(run.report, "could not list its tests"));
+}
+
+TEST(HostDispatchEndToEnd, ARefusedManifestLineFailsTheRunAndTheListing)
+{
+    // A refused line may have been meant as a binary, whose cases would then be missing from a
+    // run that still passed. It is named in the report, and fails both the run and the listing.
+    FixtureTree tree;
+    RCCL_REQUIRE_TREE(tree, kFirstBinary);
+    std::ofstream(fs::path(tree.micro()) / "host_test_binaries.txt")
+        << kFirstBinary << "\n" << kFirstBinary << "\n";
+
+    const DispatchRun run = runFrontDoor(
+        tree,
+        {"--gtest_output=xml:" + tree.reportPath(), "--gtest_filter=*/FixtureSuite.Passes"},
+        baseEnvironment(tree));
+
+    EXPECT_EQ(run.status, 1) << run.console;
+    EXPECT_TRUE(contains(run.report, "name=\"Passes\" status=\"run\""));
+    EXPECT_TRUE(contains(run.report, std::string(kFirstQualifier) + "/HostTestDispatch"));
+    EXPECT_TRUE(contains(run.report, "was refused: already named"));
+
+    const DispatchRun listing = runFrontDoor(tree, {"--gtest_list_tests"}, baseEnvironment(tree));
+    EXPECT_EQ(listing.status, 1) << listing.console;
 }
 
 TEST(HostDispatchEndToEnd, AReportAboutALogPathFullOfXmlStaysReadable)

@@ -3520,26 +3520,14 @@ class TestExecutor:
                 print(f"WARNING: --host-coverage-lcov not found: {path}")
                 return None
             return path
-        # Otherwise, where it is written, most recent first. When this runner drives
-        # the host binary itself, LLVM_PROFILE_FILE points at rawfiles_dir and the
-        # dispatcher writes the tracefile beside the profiles (host_test_dispatch.cc,
-        # coverageDirectory), so that copy is this run's; the build tree's is
-        # whatever an earlier run_host_tests.sh left there. Then the two roots this
-        # runner already knows: the configured workdir, and the tree the build
-        # directory sits in (<root>/build/<type>). Looked for by path, never searched.
-        candidates = []
+        # Otherwise only this run's: when this runner drives the host binary itself,
+        # LLVM_PROFILE_FILE points at rawfiles_dir and the dispatcher writes the
+        # tracefile beside the profiles (host_test_dispatch.cc, coverageDirectory).
+        # A tracefile anywhere else, such as the one run_host_tests.sh leaves in its
+        # build tree, is from another run, and is used only when named.
         rawfiles = getattr(self, "rawfiles_dir", "")
-        if rawfiles:
-            candidates.append(os.path.join(rawfiles, "host-coverage.lcov"))
-        for root in [self.paths.get("workdir", ""),
-                     os.path.dirname(os.path.dirname(getattr(self, "build_dir", "") or ""))]:
-            if root:
-                candidates.append(os.path.join(root, "test", "host", "build", "coverage",
-                                               "host-coverage.lcov"))
-        for candidate in candidates:
-            if os.path.isfile(candidate):
-                return candidate
-        return None
+        candidate = os.path.join(rawfiles, "host-coverage.lcov") if rawfiles else ""
+        return candidate if candidate and os.path.isfile(candidate) else None
 
     def _merge_host_coverage(self, llvm_cov, merged_profdata, object_files,
                              ignore_regex, host_lcov):
