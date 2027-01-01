@@ -49,11 +49,13 @@
 #include <thread>
 #include <vector>
 
+#include "../../common/LogCapture.hpp"
 #include "ScopedHook.h"
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/rccl_mseg_fakes.h"
 #include "fakes/rma_fakes.h"
+#include "fakes/rocmwrap_fakes.h"
 
 // rma_proxy.cc declares params of its own. Route the generated bodies through
 // g_loadParam so they stay per-test controllable and the real ncclLoadParam is
@@ -124,6 +126,9 @@ gdr_t ncclGdrCopy = NULL;
 // Must follow the include, which brings allocationTracker into scope.
 struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU] = {};
 namespace {
+
+using RcclUnitTesting::CaptureLog;
+using RcclUnitTesting::LogHas;
 
 // Sentinel GDRCopy handle. ncclGdrInit() on AMD returns this exact value for a
 // supported arch (gdrwrap.h), so using it keeps the test honest about what a
@@ -327,12 +332,6 @@ protected:
         g_rmaProxyEnabled      = false;
         g_devrIsOneLsaTeam     = false;
         g_lsaTeamSize          = 1;
-        // DMABUF_ENABLE=0 keeps ncclRmaProxyRegMrSym on its plain regMrSym arm: the
-        // DMA-BUF arm reaches hsa_amd_portable_export_dmabuf through a function
-        // pointer no host-only build can satisfy.
-        g_loadParam = [](const char* env, int64_t deftVal) {
-            return std::strcmp(env, "DMABUF_ENABLE") == 0 ? 0 : deftVal;
-        };
 
         // The GDRCopy-on arm runs ncclGdrCudaCalloc -> ncclCudaCallocDebug,
         // which walks getSideStream() (real getBusId, from src/misc/utils.cc)
@@ -376,9 +375,7 @@ protected:
         ncclMemoryStackConstruct(&comm_->memPermanent);
 
         // A capable NIC, so no registration below can be steered by a missing
-        // capability. The DMA-BUF bit is nonetheless never consulted here:
-        // ncclRmaProxyRegMrSym tests ncclParamDmaBufEnable() first, and the
-        // fixture pins that to 0 (see DMABUF_ENABLE above).
+        // capability. DMA-BUF stays off: comm_->dmaBufSupport is false here.
         props_.ptrSupport = NCCL_PTR_HOST | NCCL_PTR_CUDA | NCCL_PTR_DMABUF;
         // Drives maxInflightRequests and the circular-buffer queue size; 0
         // would leave production sanitizing down to a zero-length queue.
@@ -627,27 +624,9 @@ TEST_F(RmaProxyAllocGraphTest, MaxInflightRequestsTakesTheMultiSegmentCap) {
 }
 
 // ---------------------------------------------------------------------------
-// The RMA_USE_DMABUF=0 default strips DMA-BUF only from a NIC that takes GPU VAs: one without NCCL_PTR_CUDA
-// registers GPU memory only through DMA-BUF. RMA_USE_DMABUF=1 keeps it everywhere.
-// ---------------------------------------------------------------------------
-TEST(RmaProxyStripDmaBufTest, DefaultStripsOnlyWhereTheNicTakesGpuVas) {
-    for (int useDmaBuf : {0, 1}) {
-        ScopedHook param(g_loadParam, ParamOverride({{"RCCL_RMA_USE_DMABUF", useDmaBuf}}));
-        for (int cuda : {0, NCCL_PTR_CUDA}) {
-            SCOPED_TRACE(testing::Message() << "RMA_USE_DMABUF=" << useDmaBuf << " cuda=" << cuda);
-            ncclNetProperties_t props{};
-            props.ptrSupport = NCCL_PTR_HOST | NCCL_PTR_DMABUF | cuda;
-            rcclRmaProxyStripDmaBuf(&props);
-            EXPECT_EQ(useDmaBuf == 0 && cuda != 0, (props.ptrSupport & NCCL_PTR_DMABUF) == 0);
-            EXPECT_EQ(NCCL_PTR_HOST | cuda, props.ptrSupport & ~NCCL_PTR_DMABUF);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Window registration over one RMA comm whose backend supports DMA-BUF. With
-// DMABUF_ENABLE=1 the develop path still registers plain here: the fixture's
-// cuMem-off and RMA_USE_DMABUF=0 defaults strip its DMA-BUF bit, so it never exports.
+// DMABUF_ENABLE=1 the single-segment path still registers plain here: the fixture
+// has cuMem off and no ROCr export, so it never exports.
 // ---------------------------------------------------------------------------
 class RmaProxyRegisterWindowTest : public RmaProxyAllocGraphTest {
 protected:
@@ -956,5 +935,140 @@ TEST_F(RmaProxyAllocGraphTest, DestroyContext_CircularBuffersWithoutIndices_Skip
     // The buffers are freed by the teardown; a crash here is the failure this test pins.
     EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, partial));
 }
+
+// ---------------------------------------------------------------------------
+// ncclRmaProxyRegMrSym's peermem-vs-DMA-BUF choice, with the ROCr export armed.
+// The export arm compiles only for HIP >= 7.0 (getDmaBufFd).
+// ---------------------------------------------------------------------------
+#if HIP_VERSION >= 70000000
+class RmaProxyRegMrSymDmaBufTest : public RmaProxyAllocGraphTest {
+protected:
+    char buf_[8] = {};
+
+    void SetUp() override {
+        RmaProxyAllocGraphTest::SetUp();
+        pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+        rcclRmaProxyDmaBufFallbackWarned = false;
+    }
+    void TearDown() override {
+        ResetRocmWrapFakes();
+        RmaProxyAllocGraphTest::TearDown();
+    }
+
+    ncclResult_t Register(int ptrSupport) {
+        ncclNetProperties_t props = props_;
+        props.ptrSupport = ptrSupport;
+        void* mhandle = nullptr;
+        return ncclRmaProxyRegMrSym(&rma_, &rmaNet_.collH, props, buf_, sizeof(buf_), NCCL_PTR_CUDA, 0, &mhandle);
+    }
+    // Also checks that every exported fd was closed.
+    bool RegistersViaDmaBuf(int ptrSupport) {
+        EXPECT_EQ(ncclSuccess, Register(ptrSupport));
+        for (int fd : g_exportedFds) EXPECT_FALSE(FdOpen(fd)) << "fd " << fd;
+        const Registration* reg = rmaNet_.find(buf_);
+        EXPECT_NE(nullptr, reg);
+        return reg != nullptr && reg->dmaBuf;
+    }
+};
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, PeermemAndDmaBufAvailable_CuMemOff_RegistersPlain) {
+    g_cuMemEnable = [] { return 0; };
+    EXPECT_FALSE(RegistersViaDmaBuf(NCCL_PTR_CUDA | NCCL_PTR_DMABUF));
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, PeermemAndDmaBufAvailable_CuMemOn_RegistersDmaBuf) {
+    g_cuMemEnable = [] { return 1; };
+    EXPECT_TRUE(RegistersViaDmaBuf(NCCL_PTR_CUDA | NCCL_PTR_DMABUF));
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBufOnlyProps_RegistersDmaBuf) {
+    EXPECT_TRUE(RegistersViaDmaBuf(NCCL_PTR_DMABUF));
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, ForceFlag_RegistersDmaBufDespitePeermem) {
+    ScopedHook param(g_loadParam, ParamOverride({{"RCCL_FORCE_ENABLE_DMABUF", 1}}));
+    EXPECT_TRUE(RegistersViaDmaBuf(NCCL_PTR_CUDA | NCCL_PTR_DMABUF));
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, NoRocrExport_RegistersPlainEvenWithCuMemOn) {
+    g_cuMemEnable = [] { return 1; };
+    pfn_hsa_amd_portable_export_dmabuf = nullptr;
+    EXPECT_FALSE(RegistersViaDmaBuf(NCCL_PTR_CUDA | NCCL_PTR_DMABUF));
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, BackendWithoutDmaBufEntry_RegistersPlain) {
+    rma_.regMrSymDmaBuf = nullptr;
+    EXPECT_FALSE(RegistersViaDmaBuf(NCCL_PTR_DMABUF));
+}
+
+// The ROCr export returns where addr sits inside the dmabuf; registering at 0 maps the block start.
+TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBuf_RegistersAtTheExportOffset) {
+    ASSERT_TRUE(RegistersViaDmaBuf(NCCL_PTR_DMABUF));
+    EXPECT_EQ(0x40u, rmaNet_.find(buf_)->offset);  // FakeExportDmaBuf's offset
+}
+
+// As in net.cc: a rejected DMA-BUF registration closes the fd and fails, rather than registering peermem.
+TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBufRegistrationRejected_ClosesTheFdAndFails) {
+    rmaNet_.rejectAfterNReg = 0;
+    EXPECT_EQ(ncclInternalError, Register(NCCL_PTR_DMABUF));
+    ASSERT_EQ(1u, g_exportedFds.size());
+    EXPECT_FALSE(FdOpen(g_exportedFds[0]));
+    EXPECT_EQ(1, rmaNet_.regAttempts);
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, ExportFailure_WarnsOnceAndRegistersPlain) {
+    pfn_hsa_amd_portable_export_dmabuf = FailExportDmaBuf;
+    std::string log = CaptureLog([&] { EXPECT_FALSE(RegistersViaDmaBuf(NCCL_PTR_DMABUF)); });
+    EXPECT_TRUE(LogHas(log, "RMA proxy: DMA-BUF export")) << log;
+    rmaNet_.regs.clear();
+    log = CaptureLog([&] { EXPECT_FALSE(RegistersViaDmaBuf(NCCL_PTR_DMABUF)); });
+    EXPECT_FALSE(LogHas(log, "RMA proxy: DMA-BUF export")) << log;
+}
+
+// Context creation applies the rule to its GPU buffers; the host-memory signals (GDRCopy off) stay plain.
+TEST_F(RmaProxyRegMrSymDmaBufTest, CreateCtx_GpuBuffersFollowTheRule) {
+    for (int ptrSupport : {NCCL_PTR_HOST | NCCL_PTR_DMABUF, NCCL_PTR_HOST | NCCL_PTR_CUDA | NCCL_PTR_DMABUF}) {
+        SCOPED_TRACE(ptrSupport);
+        const bool expectDmaBuf = !(ptrSupport & NCCL_PTR_CUDA);
+        props_.ptrSupport = ptrSupport;
+        ASSERT_EQ(ncclSuccess, CreateCtx());
+        for (void* gpuBuf : {static_cast<void*>(ctx_->signalsDev), static_cast<void*>(ctx_->flushBufDev)}) {
+            const Registration* reg = rmaNet_.find(gpuBuf);
+            ASSERT_NE(nullptr, reg);
+            EXPECT_EQ(expectDmaBuf, reg->dmaBuf);
+            if (reg->dmaBuf) EXPECT_FALSE(FdOpen(reg->fd));
+        }
+        const Registration* host = CpuAccessSignalsReg();
+        ASSERT_NE(nullptr, host);
+        EXPECT_FALSE(host->dmaBuf);
+        DestroyCtx();
+    }
+}
+
+// Window registration takes the same choice, at the export offset.
+TEST_F(RmaProxyRegMrSymDmaBufTest, RegisterWindow_FollowsTheRule) {
+    char window[4096] = {};
+    void* wins[NCCL_GIN_MAX_CONNECTIONS] = {};
+    auto& state        = comm_->rmaState.rmaProxyState;
+    state.rmaCommCount = 1;
+    state.rmaComms[0]  = &rmaNet_.collH;
+    state.props[0]     = props_;
+
+    state.props[0].ptrSupport = NCCL_PTR_HOST | NCCL_PTR_DMABUF;
+    ASSERT_EQ(ncclSuccess, ncclRmaProxyRegister(comm_.get(), window, sizeof(window), wins));
+    const Registration* reg = rmaNet_.find(window);
+    ASSERT_NE(nullptr, reg);
+    EXPECT_TRUE(reg->dmaBuf);
+    EXPECT_EQ(0x40u, reg->offset);
+    EXPECT_FALSE(FdOpen(reg->fd));
+
+    rmaNet_.regs.clear();
+    state.props[0].ptrSupport = NCCL_PTR_HOST | NCCL_PTR_CUDA | NCCL_PTR_DMABUF;
+    ASSERT_EQ(ncclSuccess, ncclRmaProxyRegister(comm_.get(), window, sizeof(window), wins));
+    reg = rmaNet_.find(window);
+    ASSERT_NE(nullptr, reg);
+    EXPECT_FALSE(reg->dmaBuf);
+}
+#endif  // HIP_VERSION >= 70000000
 
 }  // namespace

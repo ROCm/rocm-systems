@@ -58,7 +58,7 @@ enable GIN plugins.
 | `NCCL_GIN_ALLREDUCE_GFX1250_ENABLE` | `0` | Opt in to GinScatter AllReduce on gfx1250 for symmetric `ncclSum` fp32/fp16/bf16 messages from 64 MiB through 4 GiB. `0` leaves gfx1250 on the pre-existing selectors. |
 | `NCCL_GIN_ALLREDUCE_SCRATCH_BYTES` | `536870912` | GinScatter incoming scratch, in bytes (512 MiB, matching CE). `0` skips the allocation and GinScatter is not selected. |
 | `NCCL_CUMEM_ENABLE` | `0` | Required: GIN needs `hipMemCreate`-based allocations |
-| `NCCL_DMABUF_ENABLE` | `0` | Recommended: enables dmabuf-based MR registration |
+| `NCCL_DMABUF_ENABLE` | `1` | Allows dmabuf-based MR registration. Kept on whenever `NCCL_CUMEM_ENABLE=1` |
 | `NCCL_P2P_DISABLE` | `0` | Set to `1` to force inter-GPU traffic over the network (useful for single-node GIN testing) |
 | `NCCL_IB_MERGE_NICS` | `1` | No effect on GIN: every backend keeps using physical devices and never receives a fused vNIC. Fusion applies to the regular transport only, so it does not need to be disabled |
 | `RCCL_IB_WRITE_ONLY` | `-1` | IB-CAST GIN PROXY only. `-1` auto (write-only if a READ or FETCH_ADD probe failed), `0` force native verbs, `1` force WRITE_WITH_IMM emulation of Get/Signal. See [ib-cast-write-only-protocol](../../docs/contrib/GIN/ib-cast-write-only-protocol.md). |

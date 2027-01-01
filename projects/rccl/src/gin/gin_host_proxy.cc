@@ -16,6 +16,9 @@
 #include "compiler.h"
 #include "comm.h"
 #include "proxy_gpucontext/gpucontext.h"
+#include "net.h"
+
+#include <atomic>
 
 NCCL_PARAM(GinProxyQueueSize, "GIN_PROXY_QUEUE_SIZE", -1);
 NCCL_PARAM(GinProxyPollBatch, "GIN_PROXY_POLL_BATCH", 32);
@@ -111,7 +114,10 @@ static void proxyGinFreeOutstandingOp(struct ginProxyHostGpuCtx* hostGpuCtx, str
 }
 
 static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool forceNonDataDirect = false) {
+#if !defined(__HIP_PLATFORM_AMD__)
+  // [RCCL] Not on ROCm: rocmwrap.cc keeps DMA-BUF on whenever cuMem is, and only cuMem buffers are exported here.
   if (ncclParamDmaBufEnable() == 0) return ncclInvalidUsage;
+#endif
 
   // GIN's symmetric windows are cuMem/VMM allocations registered with the NIC via ibv_reg_dmabuf_mr.
   // the cuMem/hipMemGetHandleForAddressRange that exports the DMA-BUF FD requires this HIP version.
@@ -144,6 +150,18 @@ static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool forceNo
 
   return ncclInvalidUsage;
 }
+
+// [RCCL] GIN's GPU buffers are cuMem allocations (gin_host.cc needs symmetricSupport), exported through the VMM
+// export, which needs no ROCr probe. Process-wide, so no comm can change another comm's choice.
+static bool rcclGinProxyCanExportDmaBuf() {
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+  return rmaBackend->regMrSymDmaBuf != nullptr && ncclCuMemEnable() != 0;
+#else
+  return false;
+#endif
+}
+
+static std::atomic<bool> rcclGinProxyDmaBufFallbackWarned{false};
 
 static ncclResult_t proxyGinPollCompletions(void* collComm, struct ginProxyCtx* ctx,
                                             struct ginProxyHostGpuCtx* hostGpuCtx) {
@@ -489,7 +507,7 @@ static ncclResult_t ncclGinProxyRegMrSym(void* ginCtx, void* addr, size_t size, 
     NCCLCHECK(rmaBackend->regMrSym(cComm->collComm, addr, size, type, mrFlags, mhandle));
   } else if (type == NCCL_PTR_CUDA) {
     ncclResult_t dmabufResult = ncclInvalidUsage;
-    if (ncclParamDmaBufEnable() && (cComm->props.ptrSupport & NCCL_PTR_DMABUF)) {
+    if (rcclUseDmaBuf(cComm->props.ptrSupport, rcclGinProxyCanExportDmaBuf())) {
       ncclResult_t registrationResult = ncclSuccess;
       int dmabufFd = -1;
       dmabufResult = getDmaBufFd(addr, size, &dmabufFd);
@@ -504,9 +522,17 @@ static ncclResult_t ncclGinProxyRegMrSym(void* ginCtx, void* addr, size_t size, 
         dmabufFd = -1;
         dmabufResult = getDmaBufFd(addr, size, &dmabufFd, true);
         if (dmabufResult == ncclSuccess) {
-          NCCLCHECK(rmaBackend->regMrSymDmaBuf(cComm->collComm, addr, size, type, 0, dmabufFd, mrFlags, mhandle));
+          registrationResult =
+            rmaBackend->regMrSymDmaBuf(cComm->collComm, addr, size, type, 0, dmabufFd, mrFlags, mhandle);
           close(dmabufFd);
+          NCCLCHECK(registrationResult);
         }
+      }
+      if (dmabufResult != ncclSuccess && !rcclGinProxyDmaBufFallbackWarned.exchange(true)) {
+        WARN("GIN proxy: DMA-BUF export of %p (size %zu) failed, so it registers through peermem. One process must "
+             "not register GPU memory both ways; fix the DMA-BUF export, or set NCCL_CUMEM_ENABLE=0 and "
+             "RCCL_FORCE_ENABLE_DMABUF=0 to use peermem only.",
+             addr, size);
       }
     }
     // Fallback to non-DMA-BUF if the DMA-BUF handle is not supported

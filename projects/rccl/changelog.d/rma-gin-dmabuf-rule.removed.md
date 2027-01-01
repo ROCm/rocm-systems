@@ -1,0 +1,1 @@
+* `RCCL_RMA_USE_DMABUF`. The RMA and GIN proxies now choose peermem or DMA-BUF the way the network transport does: DMA-BUF under `NCCL_CUMEM_ENABLE=1` or `RCCL_FORCE_ENABLE_DMABUF=1`, or when the NIC cannot register GPU memory through peermem; peermem otherwise. They warn once when a DMA-BUF export fails and they fall back to peermem.
