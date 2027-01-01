@@ -3,6 +3,7 @@
 """Workflow wiring and shell syntax; publication behavior runs in local Git tests."""
 
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -193,9 +194,11 @@ def test_report_helper_changes_trigger_their_node_ci_tests():
     for event in ('push', 'pull_request'):
         for path in helper_paths:
             assert path in workflow[True][event]['paths']
-    formatting = yaml.safe_load((WORKFLOWS / 'rocjitsu-formatting.yml').read_text())
+    formatting = yaml.safe_load((WORKFLOWS / 'scoped-formatting.yml').read_text())
+    scopes = formatting['jobs']['pre-commit']['strategy']['matrix']['include']
+    rocjitsu = next(s for s in scopes if s['scope'] == 'rocjitsu')
     for path in helper_paths:
-        assert path in formatting[True]['pull_request']['paths']
+        assert re.search(rocjitsu['include'], path)
     step = next(
         s
         for s in workflow['jobs']['verify']['steps']
