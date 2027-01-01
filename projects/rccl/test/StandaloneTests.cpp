@@ -26,15 +26,14 @@ namespace RcclUnitTesting
 {
   // HIP must stay out of the gtest parent (later tests fork without exec), so device checks
   // run in an isolated child and the GPU count comes from EnvVars' out-of-process probe.
-  // Gate in the parent only: EnvVars reports 0 GPUs in a re-exec'd child, and a skipped
-  // child is scored as a pass.
+  // Gate in the parent only: EnvVars reports 0 GPUs in a re-exec'd child.
   static bool ShouldSkipForNoGpu(int minGpus = 1)
   {
     if (std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr) return false;
     return EnvVars().maxGpus < minGpus;
   }
 
-  // Names the file an Fp8Validation child writes its skip reason to, since a skipped child scores as a pass.
+  // Names the file an Fp8Validation child writes its skip reason to; the parent skips with that reason.
   constexpr char kFp8SkipFileEnv[] = "RCCL_UT_FP8_SKIP_FILE";
   // Names the file an Fp8Validation child writes its generated FP8 bytes to.
   constexpr char kFp8DumpFileEnv[] = "RCCL_UT_FP8_DUMP_FILE";

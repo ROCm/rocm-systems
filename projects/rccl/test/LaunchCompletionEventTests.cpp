@@ -206,7 +206,7 @@ int gpuCount() {
   return hipGetDeviceCount(&n) == hipSuccess ? n : 0;
 }
 
-// The parent scores a GTEST_SKIP in its isolated child as a pass, so the child hands its skip back through this file.
+// Names the file the isolated child writes its skip reason to; the parent skips with that reason.
 constexpr char kSkipFileEnv[] = "RCCL_UT_LAUNCH_EVENT_SKIP_FILE";
 
 // In the child: whether n GPUs are visible; if not, the skip goes to the parent.

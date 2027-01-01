@@ -276,7 +276,7 @@ bool haveEightPeerGpus() {
   return true;
 }
 
-// Gate in the parent only: a skipped isolated child is scored as a pass.
+// Gate in the parent only, so a node without eight peer GPUs skips without starting a child.
 bool shouldSkip() {
   return std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) == nullptr && !haveEightPeerGpus();
 }
