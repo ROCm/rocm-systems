@@ -3970,10 +3970,11 @@ class AMDSMIHelpers:
         itself already enforces this too, so this is a CLI-friendly early exit,
         not the sole enforcement.
 
-        Fails closed when the platform max is unavailable ("N/A"): rather than
-        allowing any positive value through in that degraded-driver scenario, the
-        request is rejected outright here too, matching amdsmi_set_npm_limit()'s
-        own fail-closed behavior for the same condition.
+        An unavailable platform max ("N/A") is reported as NOT_SUPPORTED (exit 2)
+        without calling the library, as validate_and_set_power_cap() does.
+
+        Library failures other than INVAL (exit 198) are recorded for the exit
+        code; NO_PERM raises PermissionError via record_or_raise().
 
         Args:
             node_handle: Node handle obtained via amdsmi_get_node_handle()
@@ -3995,16 +3996,23 @@ class AMDSMIHelpers:
                     hint="Node power limit cannot be set: NPM is disabled on this node",
                 )
             elif max_node_power_limit == "N/A":
-                # Fail closed: the platform max is unreadable (degraded driver /
-                # unavailable sysfs), so there is no bound to validate the
-                # request against. Reject rather than let an unbounded value
-                # through.
-                raise amdsmi_cli_exceptions.AmdSmiInvalidParameterValueException(
-                    sys.argv[1] if len(sys.argv) > 1 else "unknown",
-                    f"{requested_limit}",
-                    self.get_output_format(),
-                    hint="Node power limit cannot be validated: platform maximum is unavailable",
+                # Same as validate_and_set_power_cap(): an unavailable bound is not a bad value.
+                self.error_collector.record_library_error(
+                    amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
                 )
+                error_info = "AMDSMI_STATUS_NOT_SUPPORTED"
+                error_msg = (
+                    f"[{error_info}] Unable to set node power limit to {requested_limit} W: "
+                    "platform maximum is unavailable"
+                )
+                if logger.is_json_format() or logger.is_csv_format():
+                    return {
+                        "status": "error",
+                        "requested_limit": f"{requested_limit}",
+                        "error": error_info,
+                        "message": error_msg,
+                    }
+                return error_msg
             elif not 0 < requested_limit <= max_node_power_limit:
                 # Raise so the caller exits with a non-zero return code
                 raise amdsmi_cli_exceptions.AmdSmiInvalidParameterValueException(
@@ -4023,8 +4031,6 @@ class AMDSMIHelpers:
                 }
             return f"Successfully set node power limit to {requested_limit} W."
         except amdsmi_exception.AmdSmiLibraryException as e:
-            if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
-                raise PermissionError("Command requires elevation") from e
             if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
                 # Raise so the caller exits with a non-zero return code, same as
                 # the CLI-side bound checks above.
@@ -4034,6 +4040,7 @@ class AMDSMIHelpers:
                     self.get_output_format(),
                     hint=e.get_error_info(detailed=False),
                 ) from e
+            self.record_or_raise(e)
             error_msg = f"[{e.get_error_info(detailed=False)}] Unable to set node power limit to {requested_limit} W"
             if logger.is_json_format() or logger.is_csv_format():
                 return {
