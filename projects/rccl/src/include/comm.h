@@ -1212,6 +1212,8 @@ struct ncclComm {
   int unroll;
   // custom collective [RCCL]
   bool enableCustColl;
+  // set once a direct AllGather has connected this communicator's per-peer P2P mesh [RCCL]
+  bool directAllGatherConnected;
   int
     pxnDisable; // per-comm PXN-disable cache: RCCL_VALUE_UNSET uninit, RCCL_VALUE_INVALID = arch/env override, otherwise 0/1
   int p2pNetChunkSize; // per-comm P2P NET chunk size cache: RCCL_VALUE_UNSET uninit

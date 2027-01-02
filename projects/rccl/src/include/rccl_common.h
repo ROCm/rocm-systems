@@ -266,6 +266,11 @@ NCCL_API(ncclResult_t, rcclSymKGetInfo, struct ncclComm* comm, ncclFunc_t coll, 
 NCCL_API(ncclResult_t, rcclGetAlgoName, int algo, const char** algoName);
 NCCL_API(ncclResult_t, rcclGetProtocolName, int protocol, const char** algoName);
 bool rcclUseAllGatherDirect(struct ncclComm* comm, size_t& msgSize);
+// Smallest AllGather (total bytes) that may set up the direct AllGather's per-peer connections on a communicator:
+// RCCL_DIRECT_ALLGATHER_MIN_BYTES when set (>= 0), else kDirectAllGatherMinBytesDefault. A smaller one takes the
+// direct path only once an earlier direct AllGather on the communicator has connected them.
+constexpr size_t kDirectAllGatherMinBytesDefault = 1048576;  // 1 MiB
+size_t rcclDirectAllGatherMinBytes(const struct ncclComm* comm);
 bool rcclUseHierarchicalAllGather(struct ncclComm* comm, size_t msgSize);
 bool rcclUseReduceScatterDirect(struct ncclComm* comm, size_t& msgSize);
 bool rcclUseHierarchicalReduceScatter(struct ncclComm* comm, size_t msgSize);

@@ -21,7 +21,9 @@
 #include <utility>
 
 #define DDA_IPC_MAXBLOCKS 24
-#define DDA_IPC_BUFFER_SIZE 268435456
+// Default size of the single-node DDA IPC scratch (RCCL_DDA_IPC_BUFFER_SIZE unset): 144 MiB, the largest DDA IPC limit
+// in the gfx950 and gfx942 tables (128 MiB) plus the two staging banks at the top.
+#define DDA_IPC_BUFFER_SIZE 150994944
 static_assert(DDA_IPC_MAXBLOCKS <= dda::common::kIpcEpochMaxBlocks, "every IPC barrier block needs an epoch word");
 
 #define DDA_FABRIC_MAXBLOCKS 256
@@ -91,7 +93,29 @@ inline DdaFabricRegionLayout ddaFabricRegionLayout(const int64_t (&requested)[kD
 constexpr size_t kDdaIpcStagingBankBytes = size_t{8} << 20;  // larger in-kernel staging runs unbanked
 static_assert(DDA_IPC_BUFFER_SIZE > 2 * kDdaIpcStagingBankBytes, "the staging banks must leave IPC payload scratch");
 
-// Device peer table entries: scratch bases, then the bank 0 and bank 1 bases at 240 and 248 MiB.
+// RCCL_DDA_IPC_BUFFER_SIZE: the bytes this rank asks for. Negative (unset) is DDA_IPC_BUFFER_SIZE, 0 turns the DDA IPC
+// path off, and any other value is rounded up to kDdaIpcBufferAlign.
+constexpr size_t kDdaIpcBufferAlign = 4096;
+inline size_t ddaIpcScratchRequestBytes(int64_t param) {
+  if (param < 0) return DDA_IPC_BUFFER_SIZE;
+  const size_t want = static_cast<size_t>(param);
+  return (want + kDdaIpcBufferAlign - 1) / kDdaIpcBufferAlign * kDdaIpcBufferAlign;
+}
+
+// The size every rank allocates: the smallest request. Eligibility compares a message with ddaScratchBytes, and the
+// staging banks sit at the top of the scratch, so the ranks must agree on it.
+inline size_t ddaIpcAgreedScratchBytes(const uint64_t* requests, int nRanks) {
+  uint64_t bytes = nRanks > 0 ? requests[0] : 0;
+  for (int r = 1; r < nRanks; ++r) bytes = std::min(bytes, requests[r]);
+  return static_cast<size_t>(bytes);
+}
+
+// Banked scratch needs both staging banks and some payload below them; a smaller scratch runs unbanked.
+inline bool ddaIpcScratchFitsBanks(size_t allocBytes) {
+  return allocBytes > 2 * kDdaIpcStagingBankBytes;
+}
+
+// Device peer table entries: scratch bases, then the bank 0 and bank 1 bases in the top 16 MiB of the scratch.
 constexpr int kDdaIpcStagingBankPeerIndex = kDdaNranks;
 constexpr int kDdaIpcPeerTableEntries = 3 * kDdaNranks;
 
