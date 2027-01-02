@@ -28,8 +28,8 @@
 // tests below are the ones that specifically exercise the *absence* of that
 // registration call, and must not call amdsmi_test_register_node_handle().
 //
-// Permission failures are tested with file modes, as in ras_features_test.cc: see
-// SetNpmLimitUnwritableLimitFileIsNoPerm. The board directory is a FakeSysfsTree, since
+// Read-only limit files are tested with file modes, as in ras_features_test.cc: see
+// SetNpmLimitReadOnlyLimitFileIsNotSupported. The board directory is a FakeSysfsTree, since
 // set_npm_board_limit()/rsmi_dev_npm_limit_set() take an arbitrary board_path string.
 
 #include <gtest/gtest.h>
@@ -44,6 +44,7 @@
 #include "amd_smi/impl/amd_smi_drm.h"
 #include "amd_smi/impl/amd_smi_gpu_device.h"
 #include "amd_smi/impl/amd_smi_test_internal.h"
+#include "amd_smi/impl/amd_smi_utils.h"
 #include "config/amd_smi_config.h"
 #include "test_fixture_utils.h"
 
@@ -124,22 +125,29 @@ TEST(GpuUnit, SetNpmLimitNullHandleIsInval) {
   EXPECT_EQ(amdsmi_set_npm_limit(nullptr, 100), AMDSMI_STATUS_INVAL);
 }
 
-TEST(GpuUnit, SetNpmLimitUnwritableLimitFileIsNoPerm) {
+// amdgpu exposes cur_node_power_limit 0444 when the host cannot set the limit. MI4xx puts the NPM
+// files under board/npm/, MI350 directly under board/; resolve_npm_dir() picks the layout.
+TEST(GpuUnit, SetNpmLimitReadOnlyLimitFileIsNotSupported) {
   NpmTestEnv env;
 
-  FakeSysfsTree board;
-  board.WriteFile("npm_status", "enabled");
-  board.WriteFile("max_node_power_limit", "6400");
-  board.WriteFile("cur_node_power_limit", "6000");
-  board.SetPermissions("cur_node_power_limit", 0444);
-  std::string board_path = board.root();
-  amdsmi_node_handle handle = reinterpret_cast<amdsmi_node_handle>(&board_path);
-  ASSERT_EQ(amdsmi_test_register_node_handle(handle), AMDSMI_STATUS_SUCCESS);
+  for (const std::string npm_dir : {"", "npm/"}) {
+    SCOPED_TRACE("layout: board/" + npm_dir);
+    FakeSysfsTree board;
+    board.WriteFile(npm_dir + "npm_status", "enabled");
+    board.WriteFile(npm_dir + "max_node_power_limit", "6400");
+    board.WriteFile(npm_dir + "cur_node_power_limit", "6000");
+    board.SetPermissions(npm_dir + "cur_node_power_limit", 0444);
+    std::string board_path = board.root();
+    amdsmi_node_handle handle = reinterpret_cast<amdsmi_node_handle>(&board_path);
+    ASSERT_EQ(amdsmi_test_register_node_handle(handle), AMDSMI_STATUS_SUCCESS);
 
-  auto set_limit = [&] { return amdsmi_set_npm_limit(handle, 100); };
-  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(set_limit), AMDSMI_STATUS_NO_PERM);
-  // A rejected write leaves the file unchanged.
-  EXPECT_EQ(board.ReadFile("cur_node_power_limit"), "6000");
+    const amdsmi_status_t status = amdsmi_set_npm_limit(handle, 100);
+    EXPECT_EQ(status, AMDSMI_STATUS_NOT_SUPPORTED)
+        << "amdsmi_set_npm_limit(100), 0444 board/" << npm_dir
+        << "cur_node_power_limit, max 6400: expected AMDSMI_STATUS_NOT_SUPPORTED, got "
+        << smi_amdgpu_get_status_string(status, false);
+    EXPECT_EQ(board.ReadFile(npm_dir + "cur_node_power_limit"), "6000");
+  }
 }
 
 TEST(GpuUnit, SetNpmLimitSuccessWritesValue) {
@@ -200,6 +208,58 @@ TEST(GpuUnit, SetNpmLimitRejectsWhenNpmDisabled) {
   EXPECT_EQ(amdsmi_set_npm_limit(handle, 250), AMDSMI_STATUS_INVAL);
   // A rejected write leaves the file unchanged.
   EXPECT_EQ(board.ReadFile("cur_node_power_limit"), "0");
+}
+
+// The read-only check runs before the max and range checks: a read-only limit is NOT_SUPPORTED
+// whatever the requested value or the state of max_node_power_limit.
+TEST(GpuUnit, SetNpmLimitReadOnlyLimitFileBeatsValidation) {
+  NpmTestEnv env;
+
+  struct Case {
+    const char* scenario;
+    const char* max_content;
+    uint64_t limit;
+  };
+  for (const Case& c :
+       {Case{"limit 6401 over max 6400", "6400", 6401}, Case{"corrupted max \"-1\"", "-1", 250}}) {
+    SCOPED_TRACE(c.scenario);
+    FakeSysfsTree board;
+    board.WriteFile("npm_status", "enabled");
+    board.WriteFile("max_node_power_limit", c.max_content);
+    board.WriteFile("cur_node_power_limit", "6000");
+    board.SetPermissions("cur_node_power_limit", 0444);
+    std::string board_path = board.root();
+    amdsmi_node_handle handle = reinterpret_cast<amdsmi_node_handle>(&board_path);
+    ASSERT_EQ(amdsmi_test_register_node_handle(handle), AMDSMI_STATUS_SUCCESS);
+
+    const amdsmi_status_t status = amdsmi_set_npm_limit(handle, c.limit);
+    EXPECT_EQ(status, AMDSMI_STATUS_NOT_SUPPORTED)
+        << "amdsmi_set_npm_limit(" << c.limit << "), 0444 cur_node_power_limit, " << c.scenario
+        << ": expected AMDSMI_STATUS_NOT_SUPPORTED, got "
+        << smi_amdgpu_get_status_string(status, false);
+    EXPECT_EQ(board.ReadFile("cur_node_power_limit"), "6000");
+  }
+}
+
+// NPM enabled is the API's precondition and is checked before writability.
+TEST(GpuUnit, SetNpmLimitReadOnlyLimitFileWithNpmDisabledIsInval) {
+  NpmTestEnv env;
+
+  FakeSysfsTree board;
+  board.WriteFile("npm_status", "disabled");
+  board.WriteFile("max_node_power_limit", "6400");
+  board.WriteFile("cur_node_power_limit", "6000");
+  board.SetPermissions("cur_node_power_limit", 0444);
+  std::string board_path = board.root();
+  amdsmi_node_handle handle = reinterpret_cast<amdsmi_node_handle>(&board_path);
+  ASSERT_EQ(amdsmi_test_register_node_handle(handle), AMDSMI_STATUS_SUCCESS);
+
+  const amdsmi_status_t status = amdsmi_set_npm_limit(handle, 250);
+  EXPECT_EQ(status, AMDSMI_STATUS_INVAL)
+      << "amdsmi_set_npm_limit(250), NPM disabled, 0444 cur_node_power_limit: expected "
+         "AMDSMI_STATUS_INVAL, got "
+      << smi_amdgpu_get_status_string(status, false);
+  EXPECT_EQ(board.ReadFile("cur_node_power_limit"), "6000");
 }
 
 // ---------------------------------------------------------------------

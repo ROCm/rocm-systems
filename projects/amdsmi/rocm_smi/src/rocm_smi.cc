@@ -3411,6 +3411,18 @@ rsmi_status_t rsmi_dev_npm_limit_set(uint32_t dv_ind, uintptr_t node_handle, uin
     return RSMI_STATUS_INVALID_ARGS;
   }
 
+  // The driver marks cur_node_power_limit read-only when the host cannot set the node limit. Check
+  // mode bits, not access(): root passes access(W_OK), but kernfs still refuses the write.
+  bool limit_read_only = false;
+  const std::string limit_path =
+      (amd::smi::resolve_npm_dir(*board_path_str) / "cur_node_power_limit").string();
+  if (amd::smi::isReadOnlyForAll(limit_path, &limit_read_only) == 0 && limit_read_only) {
+    ss << __PRETTY_FUNCTION__ << " | " << limit_path << " is read-only -> returning "
+       << getRSMIStatusString(RSMI_STATUS_NOT_SUPPORTED);
+    LOG_ERROR(ss);
+    return RSMI_STATUS_NOT_SUPPORTED;
+  }
+
   // Mirror rsmi_dev_power_cap_set(): query the platform bound before ever
   // touching sysfs, and reject out-of-range requests with
   // RSMI_STATUS_INVALID_ARGS. Fail closed if the bound itself can't be
