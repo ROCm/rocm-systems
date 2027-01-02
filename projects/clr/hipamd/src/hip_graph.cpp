@@ -3478,6 +3478,11 @@ hipError_t hipDeviceGraphMemTrim(int device) {
         continue;
       }
       auto* alloc_node = static_cast<hip::GraphMemAllocNode*>(node);
+      // Only trim matched alloc+free pairs. Unmatched allocs (no same-exec free
+      // node) may still be in active use by the app — trimming them would unmap
+      // a live VA. Their physical memory will be returned when the exec is
+      // destroyed or when the app calls hipFreeAsync on the dptr.
+      if (!alloc_node->HasMatchingFree()) continue;
       alloc_node->ReleaseCachedMapping(pool);
     }
   }

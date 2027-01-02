@@ -1499,8 +1499,14 @@ static void* addAllocFillNodes(hipGraph_t graph, int device, size_t bytes, float
 }
 
 static void requireFilled(const void* dptr, size_t bytes, float expected) {
+  // Graph pool VAs don't support direct D2H on some platforms (e.g. Windows PAL).
+  // Stage through a regular device allocation instead.
+  void* staging = nullptr;
+  HIP_CHECK(hipMalloc(&staging, bytes));
+  HIP_CHECK(hipMemcpy(staging, dptr, bytes, hipMemcpyDeviceToDevice));
   std::vector<float> host(bytes / sizeof(float));
-  HIP_CHECK(hipMemcpy(host.data(), dptr, bytes, hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(host.data(), staging, bytes, hipMemcpyDeviceToHost));
+  HIP_CHECK(hipFree(staging));
   REQUIRE(std::all_of(host.begin(), host.end(), [&](float v) { return v == expected; }));
 }
 

@@ -3913,6 +3913,8 @@ class GraphMemAllocNode final : public GraphNode {
 
   virtual GraphNode* clone() const final { return new GraphMemAllocNode(*this); }
 
+  bool HasMatchingFree() const { return has_matching_free_; }
+
   // Physical allocation currently mapped at this node's address, or nullptr if the VA is unmapped.
   amd::Memory* MappedPhysMemory() const {
     // Stale VA guard: if the physical was freed externally (cross-exec FreeNode or
@@ -3964,7 +3966,16 @@ class GraphMemAllocNode final : public GraphNode {
       if (phys != nullptr) {
         if (has_matching_free_) {
           // Same-exec pair: balance IncrementRefCount called in submit().
+          // Clear vaddr_mem_obj first: the VA is already unmapped above, so
+          // FreeMemory must not issue a second HSA unmap (returns error 4099).
+          phys->getUserData().vaddr_mem_obj = nullptr;
           if (pool != nullptr) pool->DecrementRefCount(phys);
+          // After DecrementRefCount the refcount is 0, but the physical stays in
+          // busy_heap_ until FreeMemory is called. Without this call, trim's
+          // TrimTo(0) cannot release it because it only clears free_heap_.
+          auto* device = g_devices[phys->getUserData().deviceId];
+          constexpr bool kSkipEvent = true;
+          device->FreeMemory(phys, stream, nullptr, kSkipEvent);
         } else {
           // Cross-exec alloc: IncrementRefCount was never called in submit(), so
           // DecrementRefCount would underflow refcount_ from 0 → 0xFFFFFFFF,
