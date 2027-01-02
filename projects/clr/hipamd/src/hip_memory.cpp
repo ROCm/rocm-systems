@@ -166,6 +166,8 @@ hipError_t ihipFree(void* ptr) {
   size_t offset = 0;
   amd::Memory* memory_object = getMemoryObject(hip::getCurrentDevice(), ptr, offset);
   if (memory_object != nullptr) {
+    // Release the owning graph exec's claim so it can be relaunched without AutoFreeOnLaunch.
+    hip::NotifyGraphExternalFree(ptr);
     auto device_id = memory_object->getUserData().deviceId;
 
     // Find out if memory belongs to any memory pool

@@ -513,7 +513,7 @@ class GraphNode : public hipGraphNodeDOTAttribute {
     }
     return hipSuccess;
   }
-  Graph* GetParentGraph() { return parentGraph_; }
+  Graph* GetParentGraph() const { return parentGraph_; }
   GraphNode* GetOriginalNode() const { return originalNode_; }
   void SetCaptureOrigin(const void* stream, uint64_t seq) {
     captureStream_ = stream;
@@ -703,6 +703,20 @@ class Graph {
   std::unordered_set<void*> memAllocNodePtrs_;
   static std::unordered_set<Graph*> graphSet_;
   static amd::Monitor graphSetLock_;
+  //! Maps VA dptr to the exec graph whose AllocNode currently has it mapped. Set by
+  //! VirtualMemAllocNode::submit(); erased by a cross-exec FreeNode, an external
+  //! hipFree/hipFreeAsync, or destruction of the owning graph. Guarded by graphSetLock_.
+  static std::unordered_map<void*, Graph*> va_alloc_owner_;
+
+  //! Returns true if this exec graph has a MemFreeNode for the given VA dptr.
+  //! Used for exec-local has_matching_free and TopologicalOrder() checks.
+  //! Defined after GraphMemFreeNode to allow the static_cast.
+  bool HasMatchingFreeNode(void* dptr) const;
+
+  //! Erases dptr's va_alloc_owner_ entry and decrements the owning exec's memalloc counter.
+  //! Called from hipFreeAsync / ihipFree so an exec launched without AutoFreeOnLaunch can
+  //! be relaunched once the application has freed its escaped allocations.
+  static void NotifyExternalFreeIfGraphOwned(void* dptr);
 
   //! Records a graph allocation that has no matching free node yet. Shared by the
   //! explicit and stream-capture paths so their bookkeeping cannot diverge.
@@ -753,6 +767,10 @@ class Graph {
     }
     amd::ScopedLock lock(graphSetLock_);
     graphSet_.erase(this);
+    for (auto it = va_alloc_owner_.begin(); it != va_alloc_owner_.end(); ) {
+      if (it->second == this) it = va_alloc_owner_.erase(it);
+      else ++it;
+    }
     for (auto& userobj : graphUserObj_) {
       // Graph is destorying so remove it from user object's graph list.
       userobj.first->owning_graphs_.erase(this);
@@ -1032,18 +1050,21 @@ class Graph {
     return false;
   }
 
-  void FreeAllMemory(hip::Stream* stream) { mem_pool_->FreeAllMemory(stream); }
-
   bool IsGraphInstantiated() const { return graphInstantiated_; }
 
   void SetGraphInstantiated(bool graphInstantiate) { graphInstantiated_ = graphInstantiate; }
 
   //! returns count of unreleased memalloc nodes
-  uint32_t GetMemAllocNodeCount() const { return memalloc_nodes_; }
+  uint32_t GetMemAllocNodeCount() const { return memalloc_nodes_.load(); }
   //! Increments the graph memory alloc node count
-  void IncrementMemAllocNodeCount() { memalloc_nodes_++; }
-  //! Decrements the graph memory alloc node count
-  void DecrementMemAllocNodeCount() { memalloc_nodes_ -= (memalloc_nodes_ > 0); }
+  void IncrementMemAllocNodeCount() { memalloc_nodes_.fetch_add(1); }
+  //! Decrements the graph memory alloc node count, saturating at zero
+  void DecrementMemAllocNodeCount() {
+    uint32_t cur = memalloc_nodes_.load();
+    while (cur > 0 && !memalloc_nodes_.compare_exchange_weak(cur, cur - 1)) {
+    }
+  }
+  void ResetMemAllocNodeCount() { memalloc_nodes_.store(0); }
   //! returns device object
   hip::Device* Device() { return device_; }
   bool IsLeafNodeSyncRequired() const {
@@ -1128,7 +1149,9 @@ class Graph {
   unsigned int id_;
   static std::atomic<int> nextID;
   unsigned int nextNodeID_ = 0;
-  uint32_t memalloc_nodes_ = 0;  //!< Count of unreleased Memalloc nodes
+  //!< Count of unreleased Memalloc nodes. Atomic: updated from launching threads, queue
+  //!< worker threads, and external hipFree/hipFreeAsync callers.
+  std::atomic<uint32_t> memalloc_nodes_{0};
   std::vector<Node> roots_;      //!< Root nodes, used in parallel launches
   std::vector<Node> leafs_;      //!< The list of leaf nodes on every parallel stream
   //!< Used as a temporary storage for the waiting nodes
@@ -1270,10 +1293,16 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   }
 
  protected:
+  //! hipGraphInstantiateFlagAutoFreeOnLaunch: frees this exec's previous-launch allocations
+  //! and resets the memalloc counter. Shared by the classic and segmented Run().
+  void AutoFreeOnLaunch(Node firstNode, hip::Stream* launch_stream);
+
   uint64_t flags_ = 0;
   bool repeatLaunch_ = false;
   //! MemAlloc nodes of topoOrder_, in order. Filled by TopologicalOrder() at Init time.
   std::vector<GraphMemAllocNode*> memAllocNodes_;
+  //! True when this exec contains any MemAlloc or MemFree node. Set in TopologicalOrder().
+  bool hasMemAllocOrFreeNodes_ = false;
   //! parallel streams per device
   std::unordered_map<int, std::vector<hip::Stream*>> parallel_streams_;
   //! Extra capture-device stream created on first cross-device launch, covering
@@ -3685,6 +3714,10 @@ class GraphMemAllocNode final : public GraphNode {
   amd::Memory* va_ = nullptr;          // Memory object, which holds a virtual address
   bool mapped_ = false;                // True after first successful VA map with matching free
   void* phys_ptr_ = nullptr;           // Physical memory dev_ptr for targeted FindMemory reuse
+  // True iff submit() called IncrementRefCount for this node (same-exec pair).
+  // ReleaseCachedMapping calls DecrementRefCount only when this is set, to avoid underflowing
+  // pool refcount_ for cross-exec allocs where IncrementRefCount was never called.
+  bool has_matching_free_ = false;
 
   // Derive the new class for VirtualMapCommand,
   // so runtime can allocate memory during the execution of command
@@ -3692,12 +3725,13 @@ class GraphMemAllocNode final : public GraphNode {
    public:
     VirtualMemAllocNode(amd::HostQueue& queue, const amd::Event::EventWaitList& eventWaitList,
                         amd::Memory* va, size_t size, amd::Memory* memory, Graph* graph,
-                        bool* mapped_ref, void** phys_ptr_ref)
+                        bool* mapped_ref, void** phys_ptr_ref, bool* has_matching_free_ref)
         : VirtualMapCommand(queue, eventWaitList, va->getSvmPtr(), size, memory),
           va_(va),
           graph_(graph),
           mapped_ref_(mapped_ref),
-          phys_ptr_ref_(phys_ptr_ref) {}
+          phys_ptr_ref_(phys_ptr_ref),
+          has_matching_free_ref_(has_matching_free_ref) {}
 
     virtual void submit(device::VirtualDevice& device) final {
       size_t aligned_size = 0;
@@ -3743,6 +3777,30 @@ class GraphMemAllocNode final : public GraphNode {
         // remapped from the old physical address to the new one.
         remap_needed = relaunch && (dptr != *phys_ptr_ref_);
 
+        // Cross-exec free: if VA is no longer owned by this exec, the external
+        // FreeNode (eB) already called hsa_amd_vmem_unmap on this VA when its
+        // refcount dropped to 0 through FreeMemory. The MemObjMap entry may still
+        // be stale. Remove it and treat this as a fresh map (not a remap) to avoid
+        // submitting a second unmap on an already-unmapped VA (HSA returns 4099).
+        // This also covers dptr==*phys_ptr_ref_: even if the same physical came
+        // back from the pool, the VA is unmapped so we still need to map it again.
+        if (relaunch) {
+          bool va_owned_by_this = false;
+          {
+            amd::ScopedLock va_lock(Graph::graphSetLock_);
+            auto va_it = Graph::va_alloc_owner_.find(va_->getSvmPtr());
+            va_owned_by_this = (va_it != Graph::va_alloc_owner_.end() &&
+                                 va_it->second == graph_);
+          }
+          if (!va_owned_by_this) {
+            if (amd::MemObjMap::FindMemObj(va_->getSvmPtr())) {
+              amd::MemObjMap::RemoveMemObj(va_->getSvmPtr());
+            }
+            remap_needed = false;
+            relaunch = false;
+          }
+        }
+
         if (!relaunch || remap_needed) {
           if (remap_needed) {
             // Unmap old VA→old_phys before mapping to new physical memory.
@@ -3766,10 +3824,16 @@ class GraphMemAllocNode final : public GraphNode {
         queue()->device().SetMemAccess(vaddr_sub_obj->getSvmPtr(), aligned_size,
                                        amd::Device::VmmAccess::kReadWrite);
 
-        bool has_matching_free = (graph_->memAllocNodePtrs_.find(va_->getSvmPtr())
-                                  == graph_->memAllocNodePtrs_.end());
+        // Exec-local: true only when this exec itself contains a FreeNode for this VA. A
+        // FreeNode in another exec must not count, or the alloc would be treated as a pair
+        // and left out of memAllocNodes_/AutoFreeOnLaunch.
+        bool has_matching_free = graph_->HasMatchingFreeNode(va_->getSvmPtr());
         if (has_matching_free) {
           auto* pool = graph_->Device()->GetGraphMemoryPool();
+          // Same-exec pair: hold one refcount while the VA stays mapped to this physical.
+          // The FreeNode only returns the physical to free_heap_; refcount > 0 keeps the
+          // mapping alive for the remap-skip on relaunch. Released by the remap below or
+          // by ReleaseCachedMapping() on destroy.
           if (remap_needed) {
             // Release the old graph's refcount claim on the stolen physical memory.
             // The old memory is in busy_heap_ (owned by whoever took it from free_heap_).
@@ -3781,22 +3845,30 @@ class GraphMemAllocNode final : public GraphNode {
             }
           }
           pool->IncrementRefCount(memory_);
-          *phys_ptr_ref_ = dptr;
-          *mapped_ref_ = true;
+          *has_matching_free_ref_ = true;
         }
+        // Always track the physical regardless of has_matching_free: AutoFreeOnLaunch needs
+        // phys_ptr_ to free cross-exec allocs that have no same-exec FreeNode.
+        *phys_ptr_ref_ = dptr;
+        *mapped_ref_ = true;
       }
 
       graph_->IncrementMemAllocNodeCount();
+      {
+        amd::ScopedLock lock(Graph::graphSetLock_);
+        Graph::va_alloc_owner_[va_->getSvmPtr()] = graph_;
+      }
       ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM_POOL, "Graph MemAlloc execute [%p-%p], %p",
               va_->getSvmPtr(),
               reinterpret_cast<char*>(va_->getSvmPtr()) + aligned_size, memory());
     }
 
    private:
-    amd::Memory* va_;       // Memory object with the new virtual address for mapping
-    Graph* graph_;          // Graph which allocates/maps memory
-    bool* mapped_ref_;      // Pointer to owning GraphMemAllocNode::mapped_
-    void** phys_ptr_ref_;   // Pointer to owning GraphMemAllocNode::phys_ptr_
+    amd::Memory* va_;              // Memory object with the new virtual address for mapping
+    Graph* graph_;                 // Graph which allocates/maps memory
+    bool* mapped_ref_;             // Pointer to owning GraphMemAllocNode::mapped_
+    void** phys_ptr_ref_;          // Pointer to owning GraphMemAllocNode::phys_ptr_
+    bool* has_matching_free_ref_;  // Pointer to owning GraphMemAllocNode::has_matching_free_
   };
 
  protected:
@@ -3821,7 +3893,14 @@ class GraphMemAllocNode final : public GraphNode {
   virtual ~GraphMemAllocNode() final {
     if (va_ != nullptr) {
       auto graph = GetParentGraph();
-      ReleaseCachedMapping(graph ? graph->Device()->GetGraphMemoryPool() : nullptr);
+      // Only unmap on destroy for same-exec alloc+free pairs (has_matching_free_).
+      // Escaped allocations (no matching FreeNode) must remain valid after destroy:
+      // the application still holds the pointer and frees it explicitly. For
+      // cross-exec allocs the partner FreeNode will unmap the VA. AutoFreeOnLaunch
+      // sets mapped_=false before relaunch so the destructor is a no-op there anyway.
+      if (has_matching_free_) {
+        ReleaseCachedMapping(graph ? graph->Device()->GetGraphMemoryPool() : nullptr);
+      }
       if (va_->referenceCount() == 1 && graph != nullptr) {
         graph->FreeAddress(va_->getSvmPtr());
       }
@@ -3834,8 +3913,37 @@ class GraphMemAllocNode final : public GraphNode {
 
   virtual GraphNode* clone() const final { return new GraphMemAllocNode(*this); }
 
+  bool HasMatchingFree() const { return has_matching_free_; }
+
+  // Physical allocation currently mapped at this node's address, or nullptr if the VA is unmapped.
+  amd::Memory* MappedPhysMemory() const {
+    // Stale VA guard: if the physical was freed externally (cross-exec FreeNode or
+    // hipFreeAsync), va_alloc_owner_ won't have an entry for this VA. Return nullptr
+    // so FreeNodeAllocations doesn't free a physical owned by another exec.
+    {
+      amd::ScopedLock lock(Graph::graphSetLock_);
+      auto it = Graph::va_alloc_owner_.find(node_params_.dptr);
+      if (it == Graph::va_alloc_owner_.end() || it->second != GetParentGraph()) {
+        return nullptr;
+      }
+    }
+    auto* sub_obj = amd::MemObjMap::FindMemObj(node_params_.dptr);
+    return (sub_obj != nullptr) ? sub_obj->getUserData().phys_mem_obj : nullptr;
+  }
+
   void ReleaseCachedMapping(MemoryPool* pool, hip::Stream* launch_stream = nullptr) {
     if (!mapped_) return;
+    // Stale VA guard: if the physical was externally freed (cross-exec FreeNode ran before
+    // AutoFreeOnLaunch), skip the unmap command and DecrementRefCount to avoid double-free.
+    {
+      amd::ScopedLock lock(Graph::graphSetLock_);
+      auto it = Graph::va_alloc_owner_.find(node_params_.dptr);
+      if (it == Graph::va_alloc_owner_.end() || it->second != GetParentGraph()) {
+        mapped_ = false;
+        phys_ptr_ = nullptr;
+        return;
+      }
+    }
     auto sub_obj = amd::MemObjMap::FindMemObj(node_params_.dptr);
     if (sub_obj != nullptr) {
       auto* phys = sub_obj->getUserData().phys_mem_obj;
@@ -3855,8 +3963,28 @@ class GraphMemAllocNode final : public GraphNode {
         cmd->awaitCompletion();
       }
       cmd->release();
-      if (phys != nullptr && pool != nullptr) {
-        pool->DecrementRefCount(phys);
+      if (phys != nullptr) {
+        if (has_matching_free_) {
+          // Same-exec pair: balance IncrementRefCount called in submit().
+          // Clear vaddr_mem_obj first: the VA is already unmapped above, so
+          // FreeMemory must not issue a second HSA unmap (returns error 4099).
+          phys->getUserData().vaddr_mem_obj = nullptr;
+          if (pool != nullptr) pool->DecrementRefCount(phys);
+          // After DecrementRefCount the refcount is 0, but the physical stays in
+          // busy_heap_ until FreeMemory is called. Without this call, trim's
+          // TrimTo(0) cannot release it because it only clears free_heap_.
+          auto* device = g_devices[phys->getUserData().deviceId];
+          constexpr bool kSkipEvent = true;
+          device->FreeMemory(phys, stream, nullptr, kSkipEvent);
+        } else {
+          // Cross-exec alloc: IncrementRefCount was never called in submit(), so
+          // DecrementRefCount would underflow refcount_ from 0 → 0xFFFFFFFF,
+          // corrupting the pool and leaking the physical forever.
+          // The VA is already unmapped above; clear vaddr_mem_obj so FreeMemory's
+          // "refcount==0 → HSA unmap" branch does not issue a second unmap on the
+          // same VA (which would return HSA error 4099 / heap corruption).
+          phys->getUserData().vaddr_mem_obj = nullptr;
+        }
       }
     }
     mapped_ = false;
@@ -3875,7 +4003,7 @@ class GraphMemAllocNode final : public GraphNode {
         // Create command for memory mapping
         auto cmd = new VirtualMemAllocNode(*stream, amd::Event::EventWaitList{}, va_,
                                            node_params_.bytesize, nullptr, graph,
-                                           &mapped_, &phys_ptr_);
+                                           &mapped_, &phys_ptr_, &has_matching_free_);
         commands_.push_back(cmd);
         {
           amd::ScopedLock lock(AMD_DIRECT_DISPATCH ? nullptr : &WorkerThreadLock_);
@@ -3942,6 +4070,8 @@ class GraphMemAllocNode final : public GraphNode {
   void GetParams(hipMemAllocNodeParams* params) const {
     std::memcpy(params, &node_params_, sizeof(hipMemAllocNodeParams));
   }
+
+  void* GetDptr() const { return node_params_.dptr; }
 };
 
 // ================================================================================================
@@ -3977,10 +4107,34 @@ class GraphMemFreeNode : public GraphNode {
       bool kSkipEvent =  !AMD_DIRECT_DISPATCH;
       if (!g_devices[device_id]->FreeMemory(phys_mem_obj,
               static_cast<hip::Stream*>(queue()), nullptr, kSkipEvent)) {
-        LogError("Memory didn't belong to any pool!");
+        // Expected in cross-exec AutoFreeOnLaunch races; not an error.
+        ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM_POOL,
+                "Graph MemFree: memory already freed (concurrent AutoFreeOnLaunch?)");
       }
-      // Skip MemObjMap::AddMemObj -- sub_obj is the active entry for this VA
-      graph_->DecrementMemAllocNodeCount();
+      // For cross-exec alloc/free: decrement the alloc exec's counter, not this exec's.
+      // va_alloc_owner_ maps the VA dptr to the graph that called IncrementMemAllocNodeCount.
+      {
+        Graph* alloc_graph = nullptr;
+        amd::ScopedLock lock(Graph::graphSetLock_);
+        auto it = Graph::va_alloc_owner_.find(const_cast<void*>(ptr()));
+        if (it != Graph::va_alloc_owner_.end()) {
+          alloc_graph = it->second;
+          // Only erase for cross-exec case. For a same-exec pair the VA stays mapped
+          // (refcount > 0), so the entry must stay: the AllocNode's ownership check on
+          // relaunch relies on it to skip the remap, and ReleaseCachedMapping() relies on
+          // it to drop that refcount on destroy (otherwise trim can never release it).
+          if (alloc_graph != graph_) {
+            Graph::va_alloc_owner_.erase(it);
+          }
+          // Safety: verify alloc_graph wasn't destroyed between AllocNode and FreeNode.
+          if (!Graph::graphSet_.count(alloc_graph)) alloc_graph = nullptr;
+        }
+        if (alloc_graph != nullptr) {
+          alloc_graph->DecrementMemAllocNodeCount();
+        } else {
+          graph_->DecrementMemAllocNodeCount();
+        }
+      }
       ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM_POOL, "Graph MemFree execute: %p, %p", ptr(),
               vaddr_sub_obj);
     }
@@ -4032,7 +4186,19 @@ class GraphMemFreeNode : public GraphNode {
   }
 
   void GetParams(void** params) const { *params = device_ptr_; }
+  void* GetDevicePtr() const { return device_ptr_; }
 };
+
+// Defined here so it can static_cast to GraphMemFreeNode.
+inline bool Graph::HasMatchingFreeNode(void* dptr) const {
+  for (auto* node : vertices_) {
+    if (node->GetType() == hipGraphNodeTypeMemFree &&
+        static_cast<GraphMemFreeNode*>(node)->GetDevicePtr() == dptr) {
+      return true;
+    }
+  }
+  return false;
+}
 
 class GraphDrvMemcpyNode : public GraphNode {
   HIP_MEMCPY3D copyParams_;

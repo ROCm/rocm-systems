@@ -954,5 +954,9 @@ namespace hip {
   extern amd::Monitor g_captureStreamsLock;
   extern amd::Monitor g_streamSetLock;
   extern std::unordered_set<hip::Stream*> g_allCapturingStreams;
+
+  //! If dptr is a graph allocation, decrement the owning exec's memalloc counter so an exec
+  //! instantiated without AutoFreeOnLaunch can be relaunched after the application frees it.
+  void NotifyGraphExternalFree(void* dptr);
 } // namespace hip
 #endif  // HIP_SRC_HIP_INTERNAL_H

@@ -2227,7 +2227,40 @@ graph:
       targets: [gfx1251]
       reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunchKeepsOtherExecMemory:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAllocNodeMemReuse_CaptureEscapedUseAfterDestroy:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegression:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeReclaimsUsedCurrent:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeIsolation:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_ExternalFreeAllowsRelaunch:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_FreeInDifferentGraph:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeWithUnlaunchedFreeGraph:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeUnsyncedRelaunches:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeWithExternalFree:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeNoAllocNodesWithPendingFree:
     <<: *level_default
     tags: [node]
   Unit_hipGraph_SimpleGraphWithKernel_kernel_arg_prefetch:
