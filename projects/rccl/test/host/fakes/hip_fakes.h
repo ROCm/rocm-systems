@@ -252,6 +252,13 @@ extern std::function<hipError_t(const void* /*function*/, dim3 /*grid*/, dim3 /*
 extern std::function<hipError_t(const void* /*fn*/, dim3 /*grid*/, dim3 /*block*/, void** /*args*/,
                                 size_t /*shmem*/, hipStream_t /*stream*/)>
     g_hipLaunchKernel;
+// The module launches of ncclLaunchKernel, with and without a stop event. Same fail-loud default.
+extern std::function<hipError_t(hipFunction_t, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int,
+                                unsigned int, hipStream_t, void**, void**)>
+    g_hipModuleLaunchKernel;
+extern std::function<hipError_t(hipFunction_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, size_t, hipStream_t,
+                                void**, void**, hipEvent_t, hipEvent_t, uint32_t)>
+    g_hipExtModuleLaunchKernel;
 
 // Event-record seam. The default delegates to g_hipAsyncOpsResult so the CE
 // proxy-progress tests keep the existing behaviour, but exposing it as a hook

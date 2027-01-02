@@ -110,6 +110,7 @@ test_categories:
       - "Teardown.*"
       - "GraphCaptureStreamOrdering.*"
       - "DoneEventOrdering.Fp8WidenedReduceScatterStreamAlternation"
+      - "DoneEventOrdering.MultiStreamGroupFollowsPendingLaunch"
       - "LaunchCompletionEvent.*"
       - "Register.*"
       - "CeBatchCaptureRma.*"

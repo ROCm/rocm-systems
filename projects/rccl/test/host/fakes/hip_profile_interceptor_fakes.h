@@ -59,7 +59,14 @@
 #define RCCL_HIP_PROFILE_INTERCEPTORS_HOOKED(X)                               \
   X(hipExtLaunchKernel, (const void*, dim3, dim3, void**, size_t, hipStream_t, \
                          hipEvent_t, hipEvent_t, int))                         \
-  X(hipLaunchKernel, (const void*, dim3, dim3, void**, size_t, hipStream_t))
+  X(hipLaunchKernel, (const void*, dim3, dim3, void**, size_t, hipStream_t))   \
+  /* module launch -- the two enqueue.cc reaches from ncclLaunchKernel */      \
+  X(hipModuleLaunchKernel,                                                     \
+    (hipFunction_t, unsigned int, unsigned int, unsigned int, unsigned int,    \
+     unsigned int, unsigned int, unsigned int, hipStream_t, void**, void**))   \
+  X(hipExtModuleLaunchKernel,                                                  \
+    (hipFunction_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, \
+     size_t, hipStream_t, void**, void**, hipEvent_t, hipEvent_t, uint32_t))
 
 // Defined in hip_fakes.cc as plain fail-loud stubs.
 #define RCCL_HIP_PROFILE_INTERCEPTORS_FAIL_LOUD(X)                                \
@@ -72,14 +79,6 @@
     (const void*, dim3, dim3, void**, uint32_t, hipStream_t))                      \
   X(hipLaunchCooperativeKernelMultiDevice, (hipLaunchParams*, int, unsigned int))  \
   X(hipExtLaunchMultiKernelMultiDevice, (hipLaunchParams*, int, unsigned int))     \
-  /* module launch -- hipModuleLaunchKernel is the one enqueue.cc actually        \
-     reaches, via CUCHECKGOTO(cuLaunchKernel(...)) at src/enqueue.cc:2253/:2339 */ \
-  X(hipModuleLaunchKernel,                                                         \
-    (hipFunction_t, unsigned int, unsigned int, unsigned int, unsigned int,        \
-     unsigned int, unsigned int, unsigned int, hipStream_t, void**, void**))       \
-  X(hipExtModuleLaunchKernel,                                                      \
-    (hipFunction_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,    \
-     size_t, hipStream_t, void**, void**, hipEvent_t, hipEvent_t, uint32_t))       \
   /* graph launch */                                                              \
   X(hipGraphLaunch, (hipGraphExec_t, hipStream_t))                                 \
   X(hipGraphLaunch_spt, (hipGraphExec_t, hipStream_t))                             \

@@ -529,6 +529,12 @@ static hipError_t DefaultHipLaunchKernel(const void*, dim3, dim3, void**, size_t
 }
 std::function<hipError_t(const void*, dim3, dim3, void**, size_t, hipStream_t)> g_hipLaunchKernel =
     DefaultHipLaunchKernel;
+std::function<hipError_t(hipFunction_t, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int,
+                         unsigned int, hipStream_t, void**, void**)>
+    g_hipModuleLaunchKernel;
+std::function<hipError_t(hipFunction_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, size_t, hipStream_t,
+                         void**, void**, hipEvent_t, hipEvent_t, uint32_t)>
+    g_hipExtModuleLaunchKernel;
 
 // --- the working host-memory VMM stand-in (opt-in) -----------------------
 // A reserved VA range mirrors cuMemAddressReserve with an uncommitted anonymous
@@ -809,6 +815,8 @@ void ResetHipFakes()
     g_hipGetLastError               = DefaultHipGetLastError;
     g_hipExtLaunchKernel            = DefaultHipExtLaunchKernel;
     g_hipLaunchKernel               = DefaultHipLaunchKernel;
+    g_hipModuleLaunchKernel         = nullptr;
+    g_hipExtModuleLaunchKernel      = nullptr;
     g_hipEventRecord                = DefaultHipEventRecord;
     g_hipStreamWaitEvent            = DefaultHipStreamWaitEvent;
     g_hipEventSynchronize           = DefaultHipEventSynchronize;
@@ -1223,6 +1231,20 @@ hipError_t hipExtLaunchKernel(const void* function, dim3 grid, dim3 block, void*
 hipError_t hipLaunchKernel(const void* function, dim3 grid, dim3 block, void** args, size_t sharedMemBytes,
                            hipStream_t stream) {
   return g_hipLaunchKernel(function, grid, block, args, sharedMemBytes, stream);
+}
+hipError_t hipModuleLaunchKernel(hipFunction_t f, unsigned int gridX, unsigned int gridY, unsigned int gridZ,
+                                 unsigned int blockX, unsigned int blockY, unsigned int blockZ,
+                                 unsigned int sharedMemBytes, hipStream_t stream, void** params, void** extra) {
+  if (!g_hipModuleLaunchKernel) FailLoudUnfaked("hip_fakes", "hipModuleLaunchKernel");
+  return g_hipModuleLaunchKernel(f, gridX, gridY, gridZ, blockX, blockY, blockZ, sharedMemBytes, stream, params, extra);
+}
+hipError_t hipExtModuleLaunchKernel(hipFunction_t f, uint32_t globalX, uint32_t globalY, uint32_t globalZ,
+                                    uint32_t localX, uint32_t localY, uint32_t localZ, size_t sharedMemBytes,
+                                    hipStream_t stream, void** params, void** extra, hipEvent_t startEvent,
+                                    hipEvent_t stopEvent, uint32_t flags) {
+  if (!g_hipExtModuleLaunchKernel) FailLoudUnfaked("hip_fakes", "hipExtModuleLaunchKernel");
+  return g_hipExtModuleLaunchKernel(f, globalX, globalY, globalZ, localX, localY, localZ, sharedMemBytes, stream,
+                                    params, extra, startEvent, stopEvent, flags);
 }
 #ifndef RCCL_HIP_FAKES_OMIT_hipLaunchHostFunc
 hipError_t hipLaunchHostFunc(hipStream_t, hipHostFn_t, void*) { FailLoudUnfaked("hip_fakes", "hipLaunchHostFunc"); }

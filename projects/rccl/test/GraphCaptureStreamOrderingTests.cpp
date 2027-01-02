@@ -145,6 +145,26 @@ void allReduceOp(Harness& h, BufSel buf, StreamSel st, size_t count = kCount)
     ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
 }
 
+// Buffer `a` of a second harness, on its stream s but on the communicators of `h`.
+void allReduceOther(Harness& h, Harness& other)
+{
+    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+    for(int r = 0; r < h.nRanks; r++)
+        EXPECT_EQ(ncclAllReduce(other.a[r], other.a[r], kCount, ncclUint32, ncclSum, h.comms[r], other.s[r]),
+                  ncclSuccess);
+    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+}
+
+void expectNotCapturing(Harness& h, StreamSel st, const std::string& name)
+{
+    for(int r = 0; r < h.nRanks; r++)
+    {
+        hipStreamCaptureStatus status = hipStreamCaptureStatusActive;
+        HIP_CHECK(hipStreamIsCapturing((h.*st)[r], &status));
+        EXPECT_EQ(status, hipStreamCaptureStatusNone) << "rank " << r << ": " << name << " joined the capture of s";
+    }
+}
+
 void syncAll(Harness& h)
 {
     for(int r = 0; r < h.nRanks; r++)
@@ -842,6 +862,125 @@ TEST_F(GraphCaptureStreamOrdering, EagerAroundCapture)
                                     isolated("Mixing", oneStream, {{"NCCL_GRAPH_MIXING_SUPPORT", "1"}}),
                                     isolated("StreamOrdering0", oneStream, {{"NCCL_GRAPH_STREAM_ORDERING", "0"}}),
                                     isolated("TwoStreamEager", [=] { body(true); }));
+}
+
+// Eager launches on streams t and u while stream s is still being captured. They must run right away, and the graph
+// must hold only the captured AllReduce: a stream that waits on an event of an open capture joins that capture.
+TEST_F(GraphCaptureStreamOrdering, EagerDuringCapture)
+{
+    // groupBefore: the launch ahead of the capture is a group too, whose kernels run on s, the stream added last. HIP
+    // refuses waits on an event last recorded with hipEventRecord on s while s is capturing.
+    auto body = [](bool twoStreams, bool groupBefore) {
+        withHarness(kRanks, [&](Harness& h) {
+            // A second set of streams and buffers: `a` of this one is c, on its stream s, which is u.
+            Harness more;
+            ASSERT_NO_FATAL_FAILURE(initHarness(more, h.nRanks));
+            ASSERT_NO_FATAL_FAILURE(fillOp(h, &Harness::a, &Harness::s, [](int r) { return r + 1; }));
+            ASSERT_NO_FATAL_FAILURE(fillOp(h, &Harness::b, &Harness::t, [](int r) { return 10 * (r + 1); }));
+            ASSERT_NO_FATAL_FAILURE(fillOp(more, &Harness::a, &Harness::s, [](int r) { return 100 * (r + 1); }));
+
+            ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+            if(groupBefore) allReduceOther(h, more);  // c = 300
+            allReduceOp(h, &Harness::a, &Harness::s); // a = 3
+            ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+
+            Graphs g;
+            ASSERT_NO_FATAL_FAILURE(capture(h, hipStreamCaptureModeThreadLocal, [&] {
+                allReduceOp(h, &Harness::a, &Harness::s);
+                ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+                allReduceOp(h, &Harness::b, &Harness::t); // b = 30
+                if(twoStreams) allReduceOther(h, more);   // c = 300, or 600
+                ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+                expectNotCapturing(h, &Harness::t, "t");
+            }, g));
+
+            ASSERT_NO_FATAL_FAILURE(syncAll(h));
+            ASSERT_NO_FATAL_FAILURE(syncAll(more));
+            const uint32_t c = 300 * (groupBefore && twoStreams ? 2 : 1);
+            expectBuffer(h, &Harness::a, 3, "a before the replay");
+            expectBuffer(h, &Harness::b, 30, "b before the replay");
+            if(twoStreams || groupBefore) expectBuffer(more, &Harness::a, c, "c before the replay");
+
+            ASSERT_NO_FATAL_FAILURE(launchGraphs(h, g, &Harness::s));
+            ASSERT_NO_FATAL_FAILURE(syncAll(h));
+            expectBuffer(h, &Harness::a, 6, "a");
+            expectBuffer(h, &Harness::b, 30, "b");
+            if(twoStreams || groupBefore) expectBuffer(more, &Harness::a, c, "c");
+        });
+    };
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(parallelOptions(), isolated("TwoStreams", [=] { body(true, false); }),
+                                    isolated("TwoStreamsAfterGroup", [=] { body(true, true); }),
+                                    isolated("OneStream", [=] { body(false, false); }),
+                                    isolated("OneStreamAfterGroup", [=] { body(false, true); }));
+}
+
+// A group launched on s, held back there, then a graph with an AllReduce captured on s, then a second capture on s.
+// An eager launch on t during the second capture must still be accepted and stay behind the group.
+TEST_F(GraphCaptureStreamOrdering, EagerDuringRecapture)
+{
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(parallelOptions(), isolated("OneStreamAfterGroup", [] {
+        withHarness(kRanks, [](Harness& h) {
+            for(int r = 0; r < h.nRanks; r++)
+            {
+                int canWait = 0;
+                HIP_CHECK(hipDeviceGetAttribute(&canWait, hipDeviceAttributeCanUseStreamWaitValue, r));
+                if(!canWait) GTEST_SKIP() << "Requires hipStreamWaitValue32";
+            }
+            Harness more;
+            ASSERT_NO_FATAL_FAILURE(initHarness(more, h.nRanks));
+            // Connect first: the first launch of a communicator waits for the GPU, which the gate below would block.
+            ASSERT_NO_FATAL_FAILURE(allReduceOp(h, &Harness::a, &Harness::s));
+            // Same for the first launch of the add kernel, which loads its code.
+            ASSERT_NO_FATAL_FAILURE(addOp(h, &Harness::a, &Harness::s, 1));
+            ASSERT_NO_FATAL_FAILURE(syncAll(h));
+            ASSERT_NO_FATAL_FAILURE(fillOp(h, &Harness::a, &Harness::s, [](int r) { return r + 1; }));
+            ASSERT_NO_FATAL_FAILURE(fillOp(h, &Harness::b, &Harness::t, [](int r) { return 10 * (r + 1); }));
+            ASSERT_NO_FATAL_FAILURE(fillOp(more, &Harness::a, &Harness::s, [](int r) { return 100 * (r + 1); }));
+
+            int32_t* gate = nullptr;
+            HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&gate), sizeof(*gate),
+                                    hipHostMallocMapped | hipHostMallocCoherent));
+            __atomic_store_n(gate, 0, __ATOMIC_RELEASE);
+            for(int r = 0; r < h.nRanks; r++)
+            {
+                void* devGate = nullptr;
+                HIP_CHECK(hipSetDevice(r));
+                HIP_CHECK(hipHostGetDevicePointer(&devGate, gate, 0));
+                HIP_CHECK(hipStreamWaitValue32(h.s[r], devGate, 1, hipStreamWaitValueEq, 0xffffffff));
+            }
+
+            // From here until the gate opens nothing may return early: the streams could not drain.
+            EXPECT_EQ(ncclGroupStart(), ncclSuccess);
+            allReduceOther(h, more);                  // c = 300
+            allReduceOp(h, &Harness::a, &Harness::s); // a = 3; added last, so the group's kernels run on s
+            EXPECT_EQ(ncclGroupEnd(), ncclSuccess);
+
+            Graphs g1, g2;
+            capture(h, hipStreamCaptureModeThreadLocal, [&] { allReduceOp(h, &Harness::a, &Harness::s); }, g1);
+            capture(h, hipStreamCaptureModeThreadLocal, [&] {
+                addOp(h, &Harness::a, &Harness::s, 1);
+                allReduceOp(h, &Harness::b, &Harness::t); // b = 30
+                expectNotCapturing(h, &Harness::t, "t");
+            }, g2);
+
+            // Without the edge nothing holds t back and it finishes within milliseconds.
+            bool       overtook = false;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while(!overtook && std::chrono::steady_clock::now() < deadline)
+                for(int r = 0; r < h.nRanks; r++) overtook |= hipStreamQuery(h.t[r]) == hipSuccess;
+            EXPECT_FALSE(overtook) << "t finished before the group launched ahead of it could start";
+
+            __atomic_store_n(gate, 1, __ATOMIC_RELEASE);
+            ASSERT_NO_FATAL_FAILURE(syncAll(h));
+            ASSERT_NO_FATAL_FAILURE(syncAll(more));
+            HIP_CHECK(hipHostFree(gate));
+            expectBuffer(h, &Harness::a, 3, "a before the replays");
+            expectBuffer(h, &Harness::b, 30, "b");
+            expectBuffer(more, &Harness::a, 300, "c");
+            replayAndExpect(h, g1, &Harness::s, {{&Harness::a, 6}});
+            replayAndExpect(h, g2, &Harness::s, {{&Harness::a, 7}});
+        });
+    }));
 }
 
 // Two graphs captured from the same communicators at the same time on different

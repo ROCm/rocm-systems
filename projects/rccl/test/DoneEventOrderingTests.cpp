@@ -519,6 +519,146 @@ TEST_F(DoneEventOrdering, GroupedPathBaseline)
             .withTimeout(std::chrono::seconds(kDoneEventTimeoutSeconds)));
 }
 
+// An ungrouped AllReduce held back on stream A, then one group on streams B and C of the same comm. The group must
+// stay behind the first AllReduce, which only doneEvent covers, so B may not finish while A is still held. The same
+// holds when A captures another AllReduce into a graph in between.
+TEST_F(DoneEventOrdering, MultiStreamGroupFollowsPendingLaunch)
+{
+    ProcessIsolatedTestRunner::ExecutionOptions options;
+    options.stopOnFirstFailure = false;
+    options.verboseLogging     = true;
+
+    auto config = [](const char* name, bool capture) {
+        return ProcessIsolatedTestRunner::TestConfig(
+            name,
+            [capture]()
+            {
+                int devCount = 0;
+                HIP_CHECK(hipGetDeviceCount(&devCount));
+                const int nGpus = std::min(devCount, kMaxGpus);
+                if(nGpus < 2)
+                    GTEST_SKIP() << "Requires >= 2 GPUs; found " << devCount;
+                for(int i = 0; i < nGpus; ++i)
+                {
+                    int canWait = 0;
+                    HIP_CHECK(hipDeviceGetAttribute(&canWait, hipDeviceAttributeCanUseStreamWaitValue, i));
+                    if(!canWait)
+                        GTEST_SKIP() << "Requires hipStreamWaitValue32";
+                }
+
+                std::vector<int> devices(nGpus);
+                std::iota(devices.begin(), devices.end(), 0);
+                std::vector<ncclComm_t> comms(nGpus, nullptr);
+                {
+                    ncclResult_t res = ncclCommInitAll(comms.data(), nGpus, devices.data());
+                    ASSERT_EQ(res, ncclSuccess) << ncclGetErrorString(res);
+                }
+                std::vector<RCCLTestGuards::NcclCommAutoGuard> commGuards;
+                for(int i = 0; i < nGpus; ++i)
+                    commGuards.push_back(RCCLTestGuards::makeCommAutoGuard(comms[i]));
+
+                constexpr int kStreams = 3;
+                std::vector<RCCLTestGuards::HipStreamAutoGuard>    streamGuards;
+                std::vector<RCCLTestGuards::DeviceBufferAutoGuard> bufGuards;
+                std::vector<std::vector<hipStream_t>> stream(nGpus, std::vector<hipStream_t>(kStreams));
+                std::vector<std::vector<float*>>      sendbuf(nGpus, std::vector<float*>(kStreams));
+                std::vector<std::vector<float*>>      recvbuf(nGpus, std::vector<float*>(kStreams));
+                for(int i = 0; i < nGpus; ++i)
+                {
+                    HIP_CHECK(hipSetDevice(devices[i]));
+                    for(int s = 0; s < kStreams; ++s)
+                    {
+                        HIP_CHECK(hipStreamCreate(&stream[i][s]));
+                        streamGuards.push_back(RCCLTestGuards::makeStreamAutoGuard(stream[i][s]));
+                        HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&sendbuf[i][s]), kBufferBytes));
+                        bufGuards.push_back(RCCLTestGuards::makeDeviceBufferAutoGuard(sendbuf[i][s]));
+                        HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&recvbuf[i][s]), kBufferBytes));
+                        bufGuards.push_back(RCCLTestGuards::makeDeviceBufferAutoGuard(recvbuf[i][s]));
+                        HIP_CHECK(RCCLTestHelpers::initializeBufferWithPattern<float>(
+                            sendbuf[i][s], kElemCount,
+                            [i, s](size_t) { return static_cast<float>((i + 1) * (s + 1)); }));
+                        HIP_CHECK(RCCLTestHelpers::zeroInitializeBuffer<float>(recvbuf[i][s], kElemCount));
+                    }
+                }
+
+                auto launch = [&](int i, int s) {
+                    ncclResult_t res = ncclAllReduce(sendbuf[i][s], recvbuf[i][s], kElemCount, ncclFloat, ncclSum,
+                                                     comms[i], stream[i][s]);
+                    EXPECT_EQ(res, ncclSuccess) << "rank " << i << " stream " << s << ": " << ncclGetErrorString(res);
+                };
+
+                // Warm up, so that connection setup and first-use costs are not part of the check below.
+                for(int i = 0; i < nGpus; ++i) launch(i, 0);
+                for(int i = 0; i < nGpus; ++i) HIP_CHECK(hipStreamSynchronize(stream[i][0]));
+
+                int32_t* gate = nullptr;
+                HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&gate), sizeof(*gate),
+                                        hipHostMallocMapped | hipHostMallocCoherent));
+                __atomic_store_n(gate, 0, __ATOMIC_RELEASE);
+                for(int i = 0; i < nGpus; ++i)
+                {
+                    HIP_CHECK(hipSetDevice(devices[i]));
+                    void* devGate = nullptr;
+                    HIP_CHECK(hipHostGetDevicePointer(&devGate, gate, 0));
+                    HIP_CHECK(hipStreamWaitValue32(stream[i][0], devGate, 1, hipStreamWaitValueEq, 0xffffffff));
+                }
+                for(int i = 0; i < nGpus; ++i) launch(i, 0);
+                if(capture)
+                {
+                    for(int i = 0; i < nGpus; ++i)
+                    {
+                        HIP_CHECK(hipSetDevice(devices[i]));
+                        HIP_CHECK(hipStreamBeginCapture(stream[i][0], hipStreamCaptureModeThreadLocal));
+                    }
+                    for(int i = 0; i < nGpus; ++i) launch(i, 0);
+                }
+                EXPECT_EQ(ncclGroupStart(), ncclSuccess);
+                for(int i = 0; i < nGpus; ++i)
+                    for(int s = 1; s < kStreams; ++s) launch(i, s);
+                EXPECT_EQ(ncclGroupEnd(), ncclSuccess);
+                for(int i = 0; capture && i < nGpus; ++i)
+                {
+                    hipGraph_t graph = nullptr;
+                    HIP_CHECK(hipSetDevice(devices[i]));
+                    HIP_CHECK(hipStreamEndCapture(stream[i][0], &graph));
+                    HIP_CHECK(hipGraphDestroy(graph));
+                }
+
+                // Without the edge nothing holds the group back and it finishes within milliseconds.
+                bool       overtook = false;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                while(!overtook && std::chrono::steady_clock::now() < deadline)
+                    for(int i = 0; i < nGpus; ++i) overtook |= hipStreamQuery(stream[i][1]) == hipSuccess;
+                EXPECT_FALSE(overtook) << "the group finished before the AllReduce launched ahead of it could start";
+
+                __atomic_store_n(gate, 1, __ATOMIC_RELEASE);
+                for(int i = 0; i < nGpus; ++i)
+                    for(int s = 0; s < kStreams; ++s) HIP_CHECK(hipStreamSynchronize(stream[i][s]));
+                HIP_CHECK(hipHostFree(gate));
+
+                for(int i = 0; i < nGpus; ++i)
+                {
+                    for(int s = 0; s < kStreams; ++s)
+                    {
+                        const float expected = static_cast<float>((s + 1) * nGpus * (nGpus + 1) / 2);
+                        size_t      errIdx   = 0;
+                        float       expVal = 0.0f, actVal = 0.0f;
+                        EXPECT_TRUE(RCCLTestHelpers::verifyBufferData<float>(
+                            recvbuf[i][s], kElemCount, [expected](size_t) { return expected; }, kElemCount, 0.0,
+                            &errIdx, &expVal, &actVal))
+                            << "rank " << i << " stream " << s << ": wrong at index " << errIdx << " expected "
+                            << expVal << " got " << actVal;
+                    }
+                }
+            })
+            .withNumGpus(kMaxGpus)
+            .withEnvironment({{"NCCL_DEBUG", "WARN"}})
+            .withTimeout(std::chrono::seconds(kDoneEventTimeoutSeconds));
+    };
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(options, config("MultiStreamGroupFollowsPendingLaunch", false),
+                                    config("MultiStreamGroupFollowsPendingLaunchAcrossCapture", true));
+}
+
 // Default stream first, named stream second. Tests the default-stream tag (1) vs the no-launch sentinel (0).
 TEST_F(DoneEventOrdering, DefaultStreamToNamedStream)
 {
