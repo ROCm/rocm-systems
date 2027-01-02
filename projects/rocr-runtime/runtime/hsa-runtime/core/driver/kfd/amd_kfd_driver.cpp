@@ -789,9 +789,8 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
   core::DriverMemoryHandle targetHandle = {};
   hsa_status_t ret = ImportMemoryHandle(agent, &targetHandle, core::ShareType::DMABUF_FD,
                                         &source_handle, mem);
-#if defined(__linux__) || defined(__FreeBSD__)
+  // The export is caller-owned on every platform and the import does not keep it.
   rocr::os::DmaBufClose(&source_fd);
-#endif
   if (ret != HSA_STATUS_SUCCESS)
     return ret;
   assert(targetHandle.size == size);
@@ -800,7 +799,6 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
 
   // handle->handle is replaced by the imported BO; handle->size carries over from allocation.
   handle->handle = targetHandle.handle;
-#if defined(__linux__) || defined(__FreeBSD__)
   /*
    * Keep the original KFD allocation alive in handle->vaddr; DestroyMemoryHandle releases it.
    *
@@ -810,12 +808,11 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
    * buffer would leave the exporting agent with stale page table entries. While the KFD allocation
    * exists the buffer carries KFD's eviction fence, so the migration goes through KFD
    * evict/restore, which also revalidates the mappings KFD does not manage.
+   *
+   * On Windows the import returns the same thunk allocation as mem and hsaKmtMemHandleFree leaves
+   * it alone, so this hsaKmtFreeMemory is what releases the backing memory.
    */
   handle->vaddr = mem;
-#else
-  // Windows KFD and DRM handles are equivalent, so targetHandle already owns the allocation.
-  handle->vaddr = nullptr;
-#endif
   /*
    * Do not hold a shareable dmabuf_fd open for the lifetime of the handle. It is created lazily
    * (and closed again) when access is set in Runtime::VMemorySetAccessPerHandle.

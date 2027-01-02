@@ -4838,7 +4838,7 @@ Runtime::MappedHandleAllowedAgent::MappedHandleAllowedAgent(MappedHandle* _mappe
 
   /* Avoid creating multiple amdgpu bos in the same gpu agent that was used
   for drm import of host memory during the creation of a shareable_handle */
-  if (memHandle->drm_owner == targetAgent) {
+  if (memHandle->UsesOwnDriverHandle(targetAgent)) {
     driver_handle = memHandle->driver_handle;
     owns_driver_handle = false;
     return;
@@ -5045,8 +5045,21 @@ hsa_status_t Runtime::VMemorySetAccessPerHandle(void* va, MappedHandle& mappedHa
    * holding an fd open for the lifetime of the handle. Export it lazily here so the target agents
    * can import the memory below, then close it again before returning.
    */
+  bool needs_export = true;
+#if !defined(__linux__) && !defined(__FreeBSD__)
+  // Only agents that import the memory need the exported handle.
+  needs_export = false;
+  for (size_t i = 0; i < desc_cnt; i++) {
+    const Agent* targetAgent = Agent::Convert(desc[i].agent_handle);
+    if (targetAgent->device_type() != Agent::DeviceType::kAmdCpuDevice &&
+        !memHandle->UsesOwnDriverHandle(targetAgent)) {
+      needs_export = true;
+      break;
+    }
+  }
+#endif
   bool created_dmabuf_fd = false;
-  if (!memHandle->imported && memHandle->driver_handle.dmabuf_fd == -1) {
+  if (needs_export && !memHandle->imported && memHandle->driver_handle.dmabuf_fd == -1) {
     /* For host memory, agentOwner() is the CPU agent which cannot perform DRM exports.
      * Use drm_owner (the GPU agent used during CreateShareableHandle) instead. */
     Agent* exportAgent = memHandle->drmAgent();
