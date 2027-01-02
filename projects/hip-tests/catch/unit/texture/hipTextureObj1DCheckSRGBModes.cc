@@ -14,16 +14,20 @@ template <bool normalizedCoords> __global__ void tex1DRGBAKernel(float4* outputD
                                                                  int width, float offsetX) {
 #if !__HIP_NO_IMAGE_SUPPORT
   int x = blockIdx.x * blockDim.x + threadIdx.x;
-  outputData[x] =
-      tex1D<float4>(textureObject, normalizedCoords ? (x + offsetX) / width : x + offsetX);
+  if (x < width) {
+    outputData[x] =
+        tex1D<float4>(textureObject, normalizedCoords ? (x + offsetX) / width : x + offsetX);
+  }
 #endif
 }
 
 __global__ void tex1DRGBAKernelFetch(float4* outputData, hipTextureObject_t textureObject,
-                                     float offsetX) {
+                                     int width, float offsetX) {
 #if !__HIP_NO_IMAGE_SUPPORT
   int x = blockIdx.x * blockDim.x + threadIdx.x;
-  outputData[x] = tex1Dfetch<float4>(textureObject, int(x + offsetX));
+  if (x < width) {
+    outputData[x] = tex1Dfetch<float4>(textureObject, int(x + offsetX));
+  }
 #endif
 }
 
@@ -101,7 +105,7 @@ static void runTest(const int width, const float offsetX = 0) {
                        textureObject, width, offsetX);
     HIP_CHECK(hipGetLastError());
   } else {
-    hipLaunchKernelGGL(tex1DRGBAKernelFetch, dimGrid, dimBlock, 0, 0, dData, textureObject,
+    hipLaunchKernelGGL(tex1DRGBAKernelFetch, dimGrid, dimBlock, 0, 0, dData, textureObject, width,
                        offsetX);
     HIP_CHECK(hipGetLastError());
   }
