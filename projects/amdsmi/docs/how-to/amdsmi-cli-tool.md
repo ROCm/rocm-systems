@@ -2011,6 +2011,15 @@ NODE:
         CURRENT_NODE_POWER: 5800 W
 ```
 
+Run as root on a node whose node power limit is read-only, `amd-smi set -n`
+reports `AMDSMI_STATUS_NOT_SUPPORTED` and exits with code 2. The node power
+limit may then be managed through another interface, for example AMPP
+(`amd-smi set --ampp-configure`) on MI450X/MI455X with amdgpu 7.2.4. When the
+platform maximum is unavailable, `amd-smi set -n` also reports
+`AMDSMI_STATUS_NOT_SUPPORTED` and exits with code 2, whether or not it is run
+as root. A value above an available maximum exits with code 198 before the
+library is called.
+
 ### Supported ASICs
 
 | Feature | Hardware | Status |

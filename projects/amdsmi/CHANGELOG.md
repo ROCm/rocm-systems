@@ -13,6 +13,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_set_npm_limit()` and `amd-smi set -n` reporting a permission or invalid-value error when the node power limit cannot be set**.  
+  - Called as root, `amdsmi_set_npm_limit()` now returns `AMDSMI_STATUS_NOT_SUPPORTED` when the driver exposes `cur_node_power_limit` read-only, instead of `AMDSMI_STATUS_NO_PERM`, `AMDSMI_STATUS_INVAL` or the platform maximum's read error. A non-root caller still gets `AMDSMI_STATUS_NO_PERM`. The node power limit may then be managed through another interface, for example AMPP on MI450X/MI455X with amdgpu 7.2.4.
+  - `amd-smi set -n` run as root now exits with code 2 (`AMDSMI_STATUS_NOT_SUPPORTED`) on such a node for a value within the platform maximum, instead of code 10 (`AMDSMI_STATUS_NO_PERM`). An unavailable platform maximum now exits with code 2 instead of 198. A value above an available maximum still exits with code 198.
+  - `amd-smi set -n` now exits with the library status when the library call fails with a status other than `AMDSMI_STATUS_INVAL` (exit 198) or `AMDSMI_STATUS_NO_PERM`, and with code 2 when no NPM-capable node is found. Both previously exited with code 0.
+
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 
