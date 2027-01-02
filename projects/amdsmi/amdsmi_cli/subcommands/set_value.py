@@ -2799,6 +2799,9 @@ class SetValueCommands:
                     "[AMDSMI_STATUS_NOT_SUPPORTED - Feature not supported] "
                     "Unable to set node power limit: no NPM-capable node found"
                 )
+                self.helpers.error_collector.record_library_error(
+                    amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+                )
                 self.logger.print_output()
                 return
             result = self.helpers.validate_and_set_node_power_limit(

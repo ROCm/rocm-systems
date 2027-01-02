@@ -6248,18 +6248,25 @@ def amdsmi_set_npm_limit(node_handle: processor_handle_t, limit: int) -> None:
     (AMDSMI_STATUS_INVAL) if NPM is disabled on the node
     (amdsmi_get_npm_info()'s "status" == AMDSMI_NPM_STATUS_DISABLED), since
     writing board/cur_node_power_limit while NPM is disabled has no defined
-    effect. It also validates `limit` against the platform max bound
-    (amdsmi_get_npm_info()'s "max_node_power_limit", sourced from
-    board/max_node_power_limit) internally before ever issuing the write,
-    raising AmdSmiLibraryException with AMDSMI_STATUS_INVAL if `limit` is `0`
-    or greater than that bound. If the platform max bound itself cannot be
-    read (e.g. the sysfs interface is missing or returns unexpected data),
-    this function fails closed and raises that underlying error rather than
-    silently allowing an unbounded `limit` through. The amd-smi CLI's
-    `set --node-power-limit` additionally performs the same checks itself
-    ahead of calling this function, purely to fail fast and present a
-    friendlier, earlier user-facing error message; it is not the only
-    validation and is not required for correctness.
+    effect. If the driver exposes board/cur_node_power_limit read-only, it
+    raises AmdSmiLibraryException with AMDSMI_STATUS_NOT_SUPPORTED (called as
+    root; a non-root caller gets AMDSMI_STATUS_NO_PERM first), checked before
+    the max bound and range checks; on such platforms the node power limit may
+    be managed through another interface, for example AMPP on MI450X/MI455X
+    with amdgpu 7.2.4. This function also validates `limit` against the
+    platform max bound (amdsmi_get_npm_info()'s "max_node_power_limit",
+    sourced from board/max_node_power_limit) internally before ever issuing
+    the write, raising AmdSmiLibraryException with AMDSMI_STATUS_INVAL if
+    `limit` is `0` or greater than that bound. If the platform max bound
+    itself cannot be read (e.g. the sysfs interface is missing or returns
+    unexpected data), this function fails closed and raises that underlying
+    error rather than silently allowing an unbounded `limit` through. The
+    amd-smi CLI's `set --node-power-limit` additionally performs the
+    NPM-status and max-bound checks itself (not the read-only check) ahead of
+    calling this function, purely to fail fast and present a friendlier,
+    earlier user-facing error message, and reports an unavailable maximum as
+    AMDSMI_STATUS_NOT_SUPPORTED; it is not the only validation and is not
+    required for correctness.
 
     Parameters:
         node_handle(node_handle_t): Node handle obtained via
@@ -6277,15 +6284,18 @@ def amdsmi_set_npm_limit(node_handle: processor_handle_t, limit: int) -> None:
         None: This function raises an exception if the call did not succeed
         (e.g. AmdSmiLibraryException with AMDSMI_STATUS_INVAL if `limit` is
         `0` or exceeds the platform max bound, AMDSMI_STATUS_NOT_SUPPORTED if
-        the sysfs interface is unavailable, or AMDSMI_STATUS_NO_PERM if the
-        write was rejected)
+        the sysfs interface is unavailable or cur_node_power_limit is
+        read-only, or AMDSMI_STATUS_NO_PERM if the write was rejected)
 
     Raises:
         AmdSmiParameterException: If `node_handle` or `limit` is the wrong
             type, or `limit` is outside `0 < limit <= UINT64_MAX`.
         AmdSmiLibraryException: If the underlying library call fails,
             including AMDSMI_STATUS_INVAL when `limit` is `0` or exceeds the
-            platform max bound (or when that bound itself cannot be read).
+            platform max bound, AMDSMI_STATUS_NOT_SUPPORTED when
+            cur_node_power_limit is read-only, or the max bound read's own
+            error (e.g. AMDSMI_STATUS_NOT_SUPPORTED,
+            AMDSMI_STATUS_UNEXPECTED_DATA) when that bound cannot be read.
     """
     if not isinstance(node_handle, amdsmi_wrapper.amdsmi_node_handle):
         raise AmdSmiParameterException(node_handle, amdsmi_wrapper.amdsmi_node_handle)

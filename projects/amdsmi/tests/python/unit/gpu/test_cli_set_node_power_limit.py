@@ -15,7 +15,8 @@ Two layers are covered here:
     ``--gtt``/``--gpu`` argparse-level guard's runtime-level counterpart).
   * ``self.node_handle is None`` (no NPM-capable node resolved at startup,
     e.g. the pre-existing ``oam_id != 0`` gate on current mock hardware)
-    short-circuits to a NOT_SUPPORTED-style message without calling the API.
+    short-circuits to a NOT_SUPPORTED-style message without calling the API,
+    and records NOT_SUPPORTED (exit 2).
   * A successful set reports "Successfully set node power limit to <value> W."
   * ``AMDSMI_STATUS_NO_PERM`` from the library is translated into a raised
     ``PermissionError`` (so the CLI's elevation-prompt wrapper can catch it),
@@ -33,8 +34,7 @@ Two layers are covered here:
 
 * ``TestValidateAndSetNodePowerLimit`` drives the real
   ``amdsmi_helpers.AMDSMIHelpers.validate_and_set_node_power_limit()``
-  directly (added for the original F-1 fix, and updated for the F-2 fix
-  below), against a real import of ``amdsmi_helpers`` with only the C library
+  directly, against a real import of ``amdsmi_helpers`` with only the C library
   faked -- this is the validation logic itself, previously exercised nowhere
   in the tree:
 
@@ -43,10 +43,11 @@ Two layers are covered here:
   * a request of ``0`` is rejected.
   * an in-range request succeeds and calls ``amdsmi_set_npm_limit()`` with
     the requested value verbatim.
-  * an unreadable platform max (``max_node_power_limit == "N/A"``) now fails
-    *closed*: the request is rejected, not allowed through on a bare
-    positivity check. (Previously this class of degraded-driver scenario
-    was fail-open; see the F-2 handoff finding this test locks in.)
+  * library failures other than INVAL and NO_PERM, including an
+    ``amdsmi_get_npm_info()`` failure, are recorded for the exit code;
+    NO_PERM raises ``PermissionError`` without recording; an unavailable
+    platform max (``max_node_power_limit == "N/A"``) reports NOT_SUPPORTED
+    (exit 2) without calling the library.
 
 * ``TestNodePowerLimitGuestRegistration`` drives ``AMDSMIParser`` directly
   (loaded the same way as ``test_output_file_stdin.py``): commit 567bed2f89d
@@ -179,6 +180,11 @@ class _FakeLogger:
         return False
 
 
+class _FakeJsonLogger(_FakeLogger):
+    def is_json_format(self):
+        return True
+
+
 class _StubHelpers:
     """Minimal ``self.helpers`` stub for the node-power-limit dispatch block.
 
@@ -235,6 +241,8 @@ class TestCliSetNodePowerLimit(unittest.TestCase):
         cmd.logger = _FakeLogger()
         cmd.node_handle = node_handle
         cmd.helpers = _StubHelpers()
+        # The real module, imported by set_value.py from _CLI_DIR in setUpClass.
+        cmd.helpers.error_collector = sys.modules["amdsmi_cli_exceptions"].AmdSmiErrorCollector()
         return cmd
 
     def _make_args(self, node_power_limit, gpu=None):
@@ -265,6 +273,13 @@ class TestCliSetNodePowerLimit(unittest.TestCase):
         message = cmd.logger.output["set_node_power_limit"]
         self.assertIn("NOT_SUPPORTED", message)
         self.assertIn("no NPM-capable node found", message)
+        exit_code = cmd.helpers.error_collector.resolve_exit_code()
+        self.assertEqual(
+            exit_code,
+            _STATUS_NOT_SUPPORTED,
+            msg=f"set -n 250 with no node handle: expected exit {_STATUS_NOT_SUPPORTED} "
+            f"(AMDSMI_STATUS_NOT_SUPPORTED), got {exit_code}",
+        )
 
     def test_success_reports_value_in_watts(self):
         calls = []
@@ -370,6 +385,7 @@ class TestValidateAndSetNodePowerLimit(unittest.TestCase):
         cls.validate = staticmethod(
             amdsmi_helpers_module.AMDSMIHelpers.validate_and_set_node_power_limit
         )
+        cls.helpers_class = amdsmi_helpers_module.AMDSMIHelpers
         cls.exceptions_module = sys.modules["amdsmi_cli_exceptions"]
 
     @classmethod
@@ -381,18 +397,39 @@ class TestValidateAndSetNodePowerLimit(unittest.TestCase):
         self.calls = []
         self.interface.amdsmi_set_npm_limit = lambda h, l: self.calls.append((h, l))
 
-    def _validate(self, requested_limit, max_node_power_limit, npm_status=_NPM_STATUS_ENABLED):
-        self.interface.amdsmi_get_npm_info = lambda _h: {
-            "max_node_power_limit": max_node_power_limit,
-            "status": npm_status,
-        }
-        # A lightweight duck-typed ``self`` -- exercises the real, unbound
-        # ``validate_and_set_node_power_limit`` method body without paying for
-        # ``AMDSMIHelpers.__init__``'s platform/hypervisor probing, which is
-        # irrelevant to this validation logic.
-        fake_self = types.SimpleNamespace(get_output_format=lambda: "human")
-        logger = _FakeLogger()
-        return self.validate(fake_self, object(), requested_limit, logger)
+    def _validate(
+        self,
+        requested_limit,
+        max_node_power_limit,
+        npm_status=_NPM_STATUS_ENABLED,
+        npm_info_error=None,
+        logger=None,
+    ):
+        def _npm_info(_h):
+            if npm_info_error is not None:
+                raise npm_info_error
+            return {"max_node_power_limit": max_node_power_limit, "status": npm_status}
+
+        self.interface.amdsmi_get_npm_info = _npm_info
+        # A duck-typed ``self``: the real method body without AMDSMIHelpers.__init__'s
+        # platform probing. record_or_raise is the real AMDSMIHelpers method, bound to this object.
+        self.fake_self = types.SimpleNamespace(
+            get_output_format=lambda: "human",
+            error_collector=self.exceptions_module.AmdSmiErrorCollector(),
+        )
+        self.fake_self.record_or_raise = types.MethodType(
+            self.helpers_class.record_or_raise, self.fake_self
+        )
+        return self.validate(self.fake_self, object(), requested_limit, logger or _FakeLogger())
+
+    def _set_raises(self, code, message):
+        def _raise(_handle, _limit):
+            raise _FakeLibraryException(code, message)
+
+        self.interface.amdsmi_set_npm_limit = _raise
+
+    def _exit_code(self):
+        return self.fake_self.error_collector.resolve_exit_code()
 
     def test_over_max_rejects(self):
         with self.assertRaises(self.exceptions_module.AmdSmiInvalidParameterValueException) as ctx:
@@ -424,13 +461,38 @@ class TestValidateAndSetNodePowerLimit(unittest.TestCase):
         self.assertIn("NPM is disabled", str(ctx.exception))
         self.assertEqual(self.calls, [], "API must not be called when NPM is disabled")
 
-    def test_na_max_now_rejects(self):
-        # F-2 fail-closed fix: an unreadable platform max ("N/A") must reject
-        # the request outright, not fall back to a bare "> 0" check that would
-        # let an unbounded value through in a degraded-driver scenario.
-        with self.assertRaises(self.exceptions_module.AmdSmiInvalidParameterValueException) as ctx:
-            self._validate(requested_limit=250, max_node_power_limit="N/A")
-        self.assertIn("platform maximum is unavailable", str(ctx.exception))
+    def test_na_max_reports_not_supported(self):
+        result = self._validate(requested_limit=250, max_node_power_limit="N/A")
+        self.assertTrue(
+            result.startswith("[AMDSMI_STATUS_NOT_SUPPORTED] "),
+            msg=f"set -n 250, max N/A, human: expected a message starting with "
+            f"'[AMDSMI_STATUS_NOT_SUPPORTED] ', got {result!r}",
+        )
+        self.assertIn("platform maximum is unavailable", result)
+        self.assertEqual(self.calls, [], "API must not be called when the platform max is unknown")
+        self.assertEqual(
+            self._exit_code(),
+            _STATUS_NOT_SUPPORTED,
+            msg=f"set -n 250, max N/A: expected exit {_STATUS_NOT_SUPPORTED} "
+            f"(AMDSMI_STATUS_NOT_SUPPORTED), got {self._exit_code()}",
+        )
+
+    def test_na_max_json_reports_not_supported(self):
+        expected = {
+            "status": "error",
+            "requested_limit": "250",
+            "error": "AMDSMI_STATUS_NOT_SUPPORTED",
+            "message": "[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set node power limit to 250 W: "
+            "platform maximum is unavailable",
+        }
+        result = self._validate(
+            requested_limit=250, max_node_power_limit="N/A", logger=_FakeJsonLogger()
+        )
+        self.assertEqual(
+            result,
+            expected,
+            msg=f"set -n 250 --json, max N/A: expected {expected!r}, got {result!r}",
+        )
         self.assertEqual(self.calls, [], "API must not be called when the platform max is unknown")
 
     def test_library_inval_raises_instead_of_returning(self):
@@ -443,6 +505,58 @@ class TestValidateAndSetNodePowerLimit(unittest.TestCase):
         )
         with self.assertRaises(self.exceptions_module.AmdSmiInvalidParameterValueException):
             self._validate(requested_limit=250, max_node_power_limit=6400)
+
+    def test_library_not_supported_is_recorded(self):
+        self._set_raises(
+            _STATUS_NOT_SUPPORTED, "AMDSMI_STATUS_NOT_SUPPORTED - Feature not supported"
+        )
+        result = self._validate(requested_limit=6000, max_node_power_limit=6400)
+        self.assertIn("AMDSMI_STATUS_NOT_SUPPORTED", result)
+        self.assertEqual(
+            self._exit_code(),
+            _STATUS_NOT_SUPPORTED,
+            msg=f"set -n 6000, max 6400, library AMDSMI_STATUS_NOT_SUPPORTED: expected exit "
+            f"{_STATUS_NOT_SUPPORTED} (AMDSMI_STATUS_NOT_SUPPORTED), got {self._exit_code()}",
+        )
+
+    def test_other_library_failure_is_recorded(self):
+        self._set_raises(_STATUS_UNEXPECTED_DATA, "AMDSMI_STATUS_UNEXPECTED_DATA - Unexpected data")
+        self._validate(requested_limit=6000, max_node_power_limit=6400)
+        self.assertEqual(
+            self._exit_code(),
+            _STATUS_UNEXPECTED_DATA,
+            msg=f"set -n 6000, max 6400, library AMDSMI_STATUS_UNEXPECTED_DATA: expected exit "
+            f"{_STATUS_UNEXPECTED_DATA} (AMDSMI_STATUS_UNEXPECTED_DATA), got {self._exit_code()}",
+        )
+
+    def test_npm_info_failure_is_recorded(self):
+        self._validate(
+            requested_limit=6000,
+            max_node_power_limit=6400,
+            npm_info_error=_FakeLibraryException(
+                _STATUS_NOT_SUPPORTED, "AMDSMI_STATUS_NOT_SUPPORTED - Feature not supported"
+            ),
+        )
+        self.assertEqual(
+            self.calls, [], "amdsmi_set_npm_limit must not run when amdsmi_get_npm_info fails"
+        )
+        self.assertEqual(
+            self._exit_code(),
+            _STATUS_NOT_SUPPORTED,
+            msg=f"set -n 6000, amdsmi_get_npm_info AMDSMI_STATUS_NOT_SUPPORTED: expected exit "
+            f"{_STATUS_NOT_SUPPORTED} (AMDSMI_STATUS_NOT_SUPPORTED), got {self._exit_code()}",
+        )
+
+    def test_library_no_perm_raises_without_recording(self):
+        self._set_raises(_STATUS_NO_PERM, "AMDSMI_STATUS_NO_PERM - Permission Denied")
+        with self.assertRaises(PermissionError):
+            self._validate(requested_limit=6000, max_node_power_limit=6400)
+        self.assertEqual(
+            self._exit_code(),
+            0,
+            msg=f"set -n 6000, library AMDSMI_STATUS_NO_PERM: expected nothing recorded (0), "
+            f"got {self._exit_code()}",
+        )
 
 
 # ---------------------------------------------------------------------------
