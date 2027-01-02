@@ -112,6 +112,8 @@ ONE_STEP_RANKS = 8
 STORE_BELOW = {"gfx950": 8 * MIB, "gfx1250": MIB // 2}
 STORE_THREADS = 256
 STORE_MAX_BLOCKS = 64
+# A chunk takes a CTA per peer, so with more ranks even one chunk takes too many.
+STORE_MAX_RANKS = STORE_MAX_BLOCKS + 1
 STORE_UNROLLS = (8, 4, 2, 1)
 # Kernel parameter block, int64 each. BASES: per CTA, the rail signal count
 # before this launch, then the host one. TIMES: per CTA, end tick, then start;
@@ -136,12 +138,14 @@ def steps_for(steps, nranks, cross):
     return 1 if cross == "sdma" and nranks <= ONE_STEP_RANKS else 2
 
 
-def copy_for(copy, size, steps, arch, lsa_all):
-    """``copy``, or what ``auto`` picks: stores need one step and every rank in the LSA team."""
+def copy_for(copy, size, steps, arch, lsa_all, nranks):
+    """``copy``, or what ``auto`` picks: stores need one step, every rank in the LSA team and at
+    most ``STORE_MAX_RANKS`` of them."""
     if copy != "auto":
         return copy
     below = max((b for a, b in STORE_BELOW.items() if arch.startswith(a)), default=0)
-    return "store" if steps == 1 and lsa_all and size < below else "sdma"
+    fits = steps == 1 and lsa_all and nranks <= STORE_MAX_RANKS
+    return "store" if fits and size < below else "sdma"
 
 
 def store_shape(size, nranks):
@@ -465,7 +469,7 @@ def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_bloc
         return elapsed(g.store_times, STORE_MAX_BLOCKS, blocks)
 
     for size in sizes:
-        how = copy_for(copy, size, steps, arch, g.lsa_all)
+        how = copy_for(copy, size, steps, arch, g.lsa_all, nranks)
         zero_(g.buf[:g.flags])
         g.buf[rank * size:(rank + 1) * size].copy_(pattern(rank, size, g.device))
         torch.cuda.synchronize()
@@ -548,6 +552,9 @@ def main():
         return 1
     if steps == 2 and args.copy == "store":
         print("--copy store needs one step")
+        return 1
+    if args.copy == "store" and args.nranks > STORE_MAX_RANKS:
+        print(f"--copy store takes at most {STORE_MAX_RANKS} ranks, got {args.nranks}")
         return 1
     if args.nranks < 2:
         print(f"needs 2 or more ranks, got {args.nranks}")

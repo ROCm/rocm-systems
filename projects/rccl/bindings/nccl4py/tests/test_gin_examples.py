@@ -329,13 +329,29 @@ def test_two_level_allgather_store_shape(monkeypatch):
     """Every chunk is a whole number of the loop's rounds: a partial unrolled round would store
     past the chunk. At most STORE_MAX_BLOCKS CTAs, which the flags and times are sized for."""
     ag = _load_example(TWO_LEVEL_AG, monkeypatch)
-    for nranks in range(2, 65):
+    for nranks in range(2, ag.STORE_MAX_RANKS + 1):
         for size in (1 << i for i in range(3, 31)):
             chunks, vec, unroll = ag.store_shape(size, nranks)
             assert size % chunks == 0 and size // chunks % vec == 0
             assert size // chunks % (ag.STORE_THREADS * unroll * vec) == 0 or unroll == 1
             assert unroll == max(ag.STORE_UNROLLS) or size // chunks < 32 * 1024
             assert chunks * (nranks - 1) <= ag.STORE_MAX_BLOCKS
+
+
+def test_two_level_allgather_store_rank_limit(monkeypatch, capsys):
+    """One chunk for 65 peers is more CTAs than the store kernel's times hold: auto puts instead,
+    and --copy store is refused before any rank starts."""
+    ag = _load_example(TWO_LEVEL_AG, monkeypatch)
+    most = ag.STORE_MAX_RANKS
+    assert ag.store_shape(8, most)[0] * (most - 1) == ag.STORE_MAX_BLOCKS
+    for arch in ag.STORE_BELOW:
+        assert [ag.copy_for("auto", 8, 1, arch, True, n) for n in (most, most + 1)] == \
+            ["store", "sdma"]
+    # Stubbed, or main without its check would start every rank on this node.
+    monkeypatch.setattr(ag, "run_ranks", lambda *a, **k: pytest.fail("ranks were started"))
+    monkeypatch.setattr(sys, "argv", [TWO_LEVEL_AG, "--nranks", str(most + 1), "--steps", "1",
+                                      "--copy", "store"])
+    assert ag.main() == 1 and f"at most {most} ranks" in capsys.readouterr().out
 
 
 def test_two_level_allgather_rejects_uneven_fake_hosts():
