@@ -61,6 +61,7 @@ SIG_DATA = 0
 SIG_ACK = 1
 SIG_BLOCK0 = 2          # all-pairs kernel: block b waits on SIG_BLOCK0 + b
 MAX_BLOCKS = 16
+BLOCK_BYTES = 256 * 1024        # all-gathers: one CTA per this much of a contribution
 NUM_SIGNALS = SIG_BLOCK0 + MAX_BLOCKS
 
 # cuda::memory_order / cuda::thread_scope / ncclGinSignalOp_t as RCCL's
@@ -553,6 +554,25 @@ def pattern(rank: int, nbytes: int, device) -> torch.Tensor:
     x = (x * 0x7FEB352D) & 0xFFFFFFFF
     x = x ^ (x >> 15)
     return ((x + rank * 29 + 1) & 0xFF).to(torch.uint8)
+
+
+def blocks_for(size, cap):
+    """CTAs for a contribution of ``size`` bytes: one per BLOCK_BYTES, a power of two up to cap."""
+    blocks = 1
+    while blocks * 2 <= cap and size // (blocks * 2) >= BLOCK_BYTES:
+        blocks *= 2
+    return blocks
+
+
+def gin_reqs(gin_type, signals):
+    """Requirements for a device communicator pinned to one GIN backend."""
+    return nccl.NCCLDevCommRequirements(
+        gin_connection_type=nccl.NcclGinConnectionType.FULL,
+        gin_context_count=1,
+        gin_signal_count=signals,
+        gin_counter_count=1,
+        gin_type=gin_type,
+    )
 
 
 def devcomm_to_device(dev_comm, device):

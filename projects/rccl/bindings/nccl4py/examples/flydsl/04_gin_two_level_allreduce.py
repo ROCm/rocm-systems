@@ -71,8 +71,8 @@ from nccl.core.device import flydsl as rccl_fly
 from gin_harness import (BACKENDS, COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, MO_RELAXED, NET_BYTES,
                          GinRank, GinUnavailable, _clock, _halves, _load_u64, _put, _read_flag,
                          _setup, _store_lsa_time, _u64, _wait, _write_flag, add_node_args,
-                         devcomm_to_device, node_kwargs, on_host, ops, probe_devcomm, run_ranks,
-                         work_device, zero_, zeros)
+                         devcomm_to_device, gin_reqs, node_kwargs, on_host, ops, probe_devcomm,
+                         run_ranks, work_device, zero_, zeros)
 
 KIB, MIB = 1 << 10, 1 << 20
 THREADS = 256
@@ -411,9 +411,9 @@ class TwoLevelRank:
         self.hwin = self.host.register_window(self.hbuf)
         self.wwin = self.world.register_window(self.wbuf)
         say("windows registered")
-        self.wdev = self.world.create_dev_comm(requirements=self._reqs(cross_type, WORLD_SIGNALS))
+        self.wdev = self.world.create_dev_comm(requirements=gin_reqs(cross_type, WORLD_SIGNALS))
         say("world device communicator up")
-        self.hdev = self.host.create_dev_comm(requirements=self._reqs(SDMA, HOST_SIGNALS))
+        self.hdev = self.host.create_dev_comm(requirements=gin_reqs(SDMA, HOST_SIGNALS))
         say("host device communicator up")
 
         self.wdc, nbytes = devcomm_to_device(self.wdev, self.device)
@@ -445,16 +445,6 @@ class TwoLevelRank:
         self.probe = dict(world=probe_devcomm(self.out, self.wdc, nbytes),
                           host=probe_devcomm(self.out, self.hdc, nbytes))
         self._check_layout()
-
-    @staticmethod
-    def _reqs(gin_type, signals):
-        return nccl.NCCLDevCommRequirements(
-            gin_connection_type=nccl.NcclGinConnectionType.FULL,
-            gin_context_count=1,
-            gin_signal_count=signals,
-            gin_counter_count=1,
-            gin_type=gin_type,
-        )
 
     def _check_layout(self):
         """Ranks as expected; world LSA whole hosts, and one host when NCCL_HOSTID splits it."""

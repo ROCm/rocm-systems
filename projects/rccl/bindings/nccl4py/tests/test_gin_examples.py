@@ -3,8 +3,8 @@
 #
 # See LICENSE.txt for more license information
 
-"""GIN examples 01, 03 and 07 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
-launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
+"""GIN examples 01, 03 and 07 per backend and with GIN_HOST_OPS=1, 04 and 08 across both, 02 over
+two launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
 at init; and the harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
 
 from __future__ import annotations
@@ -169,17 +169,27 @@ def test_two_level_rejects_too_many_hosts():
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
-@pytest.mark.parametrize("missing", sorted(GIN_TYPES))
-def test_two_level_checks_bitcode_first(missing, monkeypatch):
-    """A bitcode without proxy or SDMA stops TwoLevelRank before it creates a communicator."""
+def _load_example(path, monkeypatch):
+    monkeypatch.syspath_prepend(EXAMPLES_DIR)
+    spec = importlib.util.spec_from_file_location("two_level", path)
+    two_level = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(two_level)
+    return two_level
+
+
+def _example_without_backend(path, missing, monkeypatch):
+    """The example at ``path`` as a module, with a bitcode that lacks the ``missing`` backend."""
     from nccl.core.device.flydsl import _bitcode
     mask = sum(1 << int(t) for b, t in GIN_TYPES.items() if b != missing)
     monkeypatch.setattr(_bitcode, "find_bitcode", lambda: "fake.bc")
     monkeypatch.setattr(_bitcode, "bitcode_gin_backend_mask", lambda bc=None: mask)
-    monkeypatch.syspath_prepend(EXAMPLES_DIR)
-    spec = importlib.util.spec_from_file_location("two_level", TWO_LEVEL)
-    two_level = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(two_level)
+    return _load_example(path, monkeypatch)
+
+
+@pytest.mark.parametrize("missing", sorted(GIN_TYPES))
+def test_two_level_checks_bitcode_first(missing, monkeypatch):
+    """A bitcode without proxy or SDMA stops TwoLevelRank before it creates a communicator."""
+    two_level = _example_without_backend(TWO_LEVEL, missing, monkeypatch)
     with pytest.raises(rccl_fly.RcclBitcodeError, match="is not compiled"):
         two_level.TwoLevelRank(0, 4, 2, None, 4096, barrier=None)
 
@@ -227,6 +237,154 @@ def test_two_level_two_launchers(tmp_path):
     info = json.loads((tmp_path / "node0.json").read_text())["info"]
     assert (info["host"], info["local_rank"]) == (0, 0), _report(logs)
     assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
+
+
+TWO_LEVEL_AG = os.path.join(EXAMPLES_DIR, "08_gin_two_level_allgather.py")
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
+@pytest.mark.parametrize("layout", ["halves", "pairs", "fake-hosts-proxy",
+                                    "halves-host-ops", "one-step", "one-step-local",
+                                    "one-step-sdma", "one-step-store"])
+def test_two_level_allgather(layout, tmp_path):
+    """Example 08 on one node. In two steps: two hosts of half the GPUs and hosts of two, both
+    levels on SDMA (--local, no NCCL_HOSTID); two emulated hosts whose rail crosses the NIC over
+    proxy; and the halves with GIN_HOST_OPS=1. In one step, which --steps auto picks: no layout
+    option, --local, which one step ignores, and each --copy. The banner and --out report the
+    layout that ran."""
+    nranks = 8 if torch.cuda.device_count() >= 8 else 4
+    if layout == "pairs" and nranks == 4:
+        pytest.skip("with 4 ranks, hosts of two are the halves")
+    args, env = {
+        "halves": (["--local", str(nranks // 2), "--steps", "2"], {}),
+        "pairs": (["--local", "2", "--steps", "2"], {}),
+        "fake-hosts-proxy": (["--fake-hosts", "2", "--cross", "proxy"], {}),
+        "halves-host-ops": (["--local", str(nranks // 2), "--steps", "2", "--max", str(1 << 16)],
+                            {"GIN_HOST_OPS": "1"}),
+        "one-step": ([], {}),
+        "one-step-local": (["--local", str(nranks // 2)], {}),
+        "one-step-sdma": (["--copy", "sdma"], {}),
+        "one-step-store": (["--copy", "store"], {}),
+    }[layout]
+    _require_gin_backends(*(("proxy", "sdma") if "proxy" in args else ("sdma",)))
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", str(nranks), "--max", str(1 << 20),
+           *args, "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
+           "--out", str(tmp_path / "out.json")]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300, env=dict(os.environ, **env))
+    assert r.returncode == 0 and "PASS: two-level all-gather" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    steps = 1 if layout.startswith("one-step") else 2
+    local = nranks if steps == 1 else 2 if layout == "pairs" else nranks // 2
+    hosts = "one host" if steps == 1 else f"{nranks // local} hosts"
+    assert f"{nranks} ranks, {hosts} of {local}, " in r.stdout, r.stdout[-6000:]
+    assert f"{steps} step(s) =====" in r.stdout, r.stdout[-6000:]
+    out = json.loads((tmp_path / "out.json").read_text())
+    assert (out["hosts"], out["local"], out["steps"]) == (nranks // local, local, steps)
+    copies = {r["copy"] for r in out["results"]}
+    if layout in ("one-step-sdma", "one-step-store"):
+        assert copies == {layout.rpartition("-")[2]}
+    elif steps == 2:
+        assert copies == {"sdma"}
+    if steps == 1:
+        assert {r["blocks"] for r in out["results"] if r["copy"] == "sdma"} <= {1}
+
+
+def test_two_level_allgather_needs_two_hosts():
+    """Two steps with one host of every rank have no rail; 08 refuses them before init."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "4", "--local", "4", "--steps", "2",
+           "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "two steps need 2 or more hosts" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_needs_two_ranks():
+    """One rank has nobody to gather from, in one step either; 08 refuses it before init."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "1", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "needs 2 or more ranks" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_one_step_needs_sdma():
+    """One step reaches the other hosts over SDMA only; 08 refuses it with a proxy rail."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "4", "--local", "2", "--steps", "1",
+           "--cross", "proxy", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "needs --cross sdma" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_store_needs_one_step():
+    """Stores have no second step; 08 refuses them in two."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "4", "--local", "2", "--steps", "2",
+           "--copy", "store", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "--copy store needs one step" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_auto_steps(monkeypatch):
+    """--steps auto takes one step up to 16 ranks over SDMA, two with more ranks or over proxy."""
+    ag = _load_example(TWO_LEVEL_AG, monkeypatch)
+    assert [ag.steps_for("auto", n, "sdma") for n in (2, 8, 16, 20, 32)] == [1, 1, 1, 2, 2]
+    assert ag.steps_for("auto", 8, "proxy") == 2
+    assert [ag.steps_for(s, n, "sdma") for s, n in (("1", 32), ("2", 8))] == [1, 2]
+
+
+def test_two_level_allgather_store_shape(monkeypatch):
+    """Every chunk is a whole number of the loop's rounds: a partial unrolled round would store
+    past the chunk. At most STORE_MAX_BLOCKS CTAs, which the flags and times are sized for."""
+    ag = _load_example(TWO_LEVEL_AG, monkeypatch)
+    for nranks in range(2, ag.STORE_MAX_RANKS + 1):
+        for size in (1 << i for i in range(3, 31)):
+            chunks, vec, unroll = ag.store_shape(size, nranks)
+            assert size % chunks == 0 and size // chunks % vec == 0
+            assert size // chunks % (ag.STORE_THREADS * unroll * vec) == 0 or unroll == 1
+            assert unroll == max(ag.STORE_UNROLLS) or size // chunks < 32 * 1024
+            assert chunks * (nranks - 1) <= ag.STORE_MAX_BLOCKS
+
+
+def test_two_level_allgather_store_below(monkeypatch):
+    """--copy auto stores below STORE_BELOW up to 8 ranks, and below half of it with 16."""
+    ag = _load_example(TWO_LEVEL_AG, monkeypatch)
+    for arch, below in ag.STORE_BELOW.items():
+        for nranks, limit in ((2, below), (8, below), (16, below // 2)):
+            assert [ag.copy_for("auto", s, 1, arch, True, nranks) for s in (limit // 2, limit)] == \
+                ["store", "sdma"]
+
+
+def test_two_level_allgather_store_rank_limit(monkeypatch, capsys):
+    """One chunk for 65 peers is more CTAs than the store kernel's times hold: auto puts instead,
+    and --copy store is refused before any rank starts."""
+    ag = _load_example(TWO_LEVEL_AG, monkeypatch)
+    most = ag.STORE_MAX_RANKS
+    assert ag.store_shape(8, most)[0] * (most - 1) == ag.STORE_MAX_BLOCKS
+    for arch in ag.STORE_BELOW:
+        assert [ag.copy_for("auto", 8, 1, arch, True, n) for n in (most, most + 1)] == \
+            ["store", "sdma"]
+    # Stubbed, or main without its check would start every rank on this node.
+    monkeypatch.setattr(ag, "run_ranks", lambda *a, **k: pytest.fail("ranks were started"))
+    monkeypatch.setattr(sys, "argv", [TWO_LEVEL_AG, "--nranks", str(most + 1), "--steps", "1",
+                                      "--copy", "store"])
+    assert ag.main() == 1 and f"at most {most} ranks" in capsys.readouterr().out
+
+
+def test_two_level_allgather_rejects_uneven_fake_hosts():
+    """Three hosts do not divide 8 ranks; 08 refuses rather than run 4 hosts of 2."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "8", "--fake-hosts", "3", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "--fake-hosts 3 does not divide" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+@pytest.mark.parametrize("missing", sorted(GIN_TYPES))
+def test_two_level_allgather_checks_bitcode_first(missing, monkeypatch):
+    """The same for 08's TwoLevelRank, which needs both backends with the rail over proxy."""
+    two_level = _example_without_backend(TWO_LEVEL_AG, missing, monkeypatch)
+    with pytest.raises(rccl_fly.RcclBitcodeError, match="is not compiled"):
+        two_level.TwoLevelRank(0, 4, 2, None, 4096, cross="proxy", max_blocks=1)
 
 
 PINGPONG = os.path.join(EXAMPLES_DIR, "02_gin_pingpong.py")
